@@ -5,7 +5,6 @@ these tests use httpx's built-in MockTransport to simulate HTTP interactions wit
 Open Library API without making actual network requests or requiring external mocking suites.
 """
 
-from typing import List
 import httpx
 import pytest
 
@@ -98,7 +97,7 @@ def test_get_by_isbn_invalid_isbn_returns_none_without_network_call():
 
 def test_get_by_isbn_success_full_data():
     """Successful retrieval with full metadata (title, author, subjects, cover)."""
-    requested_urls: List[str] = []
+    requested_urls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requested_urls.append(str(request.url))
@@ -132,7 +131,7 @@ def test_get_by_isbn_success_full_data():
 
 def test_get_by_isbn_cleans_formatted_isbn():
     """Hyphenated or spaced ISBNs are cleaned before dispatching the request."""
-    captured_paths: List[str] = []
+    captured_paths: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured_paths.append(request.url.path)
