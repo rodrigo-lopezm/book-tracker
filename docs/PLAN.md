@@ -1,0 +1,77 @@
+# Development Plan (Technical Roadmap) — Book Tracker
+
+This document merges the original milestones from `context.md` with the long-term roadmap. Work strictly one milestone at a time following **Pacing & Simplicity First**.
+
+---
+
+## Milestone 0: Project & Agentic Setup (Completed)
+- [x] Initialize environment with `uv`, `pyproject.toml`, and `uv.lock`.
+- [x] Configure `.gitignore`, `.aiignore`, `.env`, and `.env.example` (including `USER_AGENT`).
+- [ ] Consolidate `context.md` into `AGENTS.md` + `docs/PLAN.md` and move `guide-cli-interactions.md` into `docs/guides/cli-interaction.md`.
+
+---
+
+## Milestone 1: Core Domain & Open Library Client (Mostly Completed)
+- [x] **ISBN Utilities (`src/core/utils.py`):** `clean_isbn`, `_validate_isbn10`, `_validate_isbn13`, and `validate_isbn`.
+- [x] **Domain Models & Contracts (`src/core/models.py`, `src/core/interfaces.py`):** `Book` dataclass and `BookProvider` interface.
+- [x] **Open Library Client (`src/infrastructure/open_library.py`):** Implements `BookProvider` via Open Library's ISBN and author endpoints, enforcing `USER_AGENT` from `.env` and handling HTTP/network errors gracefully.
+- [x] **Core Unit Tests (`tests/`):** Pure tests for ISBN cleaning and checksum validation in `tests/test_utils.py`; provider tests remain in `tests/test_open_library.py`.
+
+---
+
+## Milestone 2: Interactive CLI (`add-cli-interaction` — Completed)
+*Detailed walkthrough: [`docs/guides/cli-interaction.md`](guides/cli-interaction.md)*
+- [x] **Step 1:** Build the interactive `input()` loop skeleton in `main.py` with clean exit (`q`, empty line, `Ctrl+C`, `Ctrl+D`) and `WARNING` logging.
+- [x] **Step 2:** Wire `OpenLibraryClient` startup (`try/except ConfigurationError` for `USER_AGENT`), local `validate_isbn`, and `get_by_isbn` lookup into the loop.
+- [x] **Step 3:** Add a pure formatting helper to display title, authors, and publish date (with `"Unknown"` fallbacks), add a pure unit test in `tests/`, and verify with tests and CLI smoke checks.
+
+**Acceptance Criteria:** [x] Running `uv run python main.py` handles valid, hyphenated, invalid, and unknown ISBNs cleanly without tracebacks.
+
+---
+
+## Milestone 3: Local Relational Persistence (SQLite MVP)
+**Goal:** Persist fetched books locally to avoid redundant network calls and begin tracking personal reading records.
+- [ ] Create `src/infrastructure/database.py` (or `sqlite_repo.py`) storing the database in `data/books.db` (ignored by Git).
+- [ ] Implement normalized tables:
+  - `books_catalog` (`id`, `isbn` `UNIQUE`, `title`, `authors`, `publish_date`, `genres`, `cover_url`, `created_at`).
+  - `user_books` (`id`, `user_id`, `book_id` FK, `status`, `rating`, `rereads`, `notes`, `read_date`).
+- [ ] Use atomic catalog inserts (`INSERT ... ON CONFLICT(isbn)`) so looking up an already-saved ISBN hits SQLite instead of Open Library.
+- [ ] Add B-Tree index on `isbn` and **SQLite FTS5** for fast title search.
+- [ ] Add integration tests using in-memory SQLite (`:memory:`).
+
+---
+
+## Milestone 4: Extended Tracking, Fallback & Data Normalization
+**Goal:** Add personal reading metadata, improve catalog coverage, and standardize inconsistent API data.
+- [ ] Support reading status (`to_read`, `reading`, `completed`, `abandoned`), personal ratings, reread count, and notes.
+- [ ] Add **Google Books API** adapter (`src/infrastructure/google_books.py`) implementing `BookProvider`.
+- [ ] Implement fallback chain: `Local DB -> Open Library -> Google Books -> Manual Entry`.
+- [ ] Normalize author names (`"Last, First"` -> `"First Last"`) and map BISAC/subject tags to a clean canonical genre list.
+- [ ] Introduce mocked HTTP tests for both API providers.
+
+---
+
+## Milestone 5: Decoupled Backend API (FastAPI)
+**Goal:** Expose a paginated, filterable, and secured REST API.
+- [ ] Create `src/api/` with FastAPI endpoints (`GET/POST/PUT/DELETE /api/books`).
+- [ ] Support combined filters (`title`, `author`, `genre`, `min_rating`) and mandatory server-side pagination (`limit`, `offset`).
+- [ ] Add *rate limiting* (`slowapi`) and strict CORS configuration.
+- [ ] Support switching between SQLite (local/self-hosted) and PostgreSQL (cloud) via `DATABASE_URL` in `.env`.
+
+---
+
+## Milestone 6: Interactive Frontend & Views
+**Goal:** Build a visual library interface on top of the API.
+- [ ] Rapid prototype (Streamlit) or direct decoupled web frontend (React/Next.js).
+- [ ] Toggleable views: **Cover Grid (YouTube-thumbnail style)** and **Sortable Table View**.
+- [ ] Reactive search bar and combined filter controls.
+
+---
+
+## Milestone 7: Analytics, Security, Deployment & GDPR
+**Goal:** Publish the official hosted instance safely and sustainably alongside self-hosting docs.
+- [ ] Reading analytics dashboard (top authors, genre breakdown, monthly/yearly pace, rereads).
+- [ ] User authentication: **Argon2** password hashing and JWT sessions in `HttpOnly` + `Secure` + `SameSite` cookies.
+- [ ] Environment-driven quotas (active only when `OFFICIAL_CLOUD_MODE=true`; unrestricted for personal self-hosting).
+- [ ] Legal compliance (Spain / EU): cookie consent banner, Privacy Policy (GDPR/ARCO), Terms & Conditions, and non-commercial license in `docs/LEGAL_GDPR.md`.
+- [ ] Complete self-hosting guide (`Docker Compose`) and free-tier deployment (Supabase/Neon, Render/Fly.io, Vercel/Netlify + Cloudflare).
