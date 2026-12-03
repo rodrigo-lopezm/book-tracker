@@ -7,11 +7,11 @@ This document merges the original milestones from `context.md` with the long-ter
 ## Milestone 0: Project & Agentic Setup (Completed)
 - [x] Initialize environment with `uv`, `pyproject.toml`, and `uv.lock`.
 - [x] Configure `.gitignore`, `.aiignore`, `.env`, and `.env.example` (including `USER_AGENT`).
-- [ ] Consolidate `context.md` into `AGENTS.md` + `docs/PLAN.md` and move `guide-cli-interactions.md` into `docs/guides/cli-interaction.md`.
+- [x] Consolidate `context.md` into `AGENTS.md` + `docs/PLAN.md` and move `guide-cli-interactions.md` into `docs/guides/cli-interaction.md`.
 
 ---
 
-## Milestone 1: Core Domain & Open Library Client (Mostly Completed)
+## Milestone 1: Core Domain & Open Library Client (Completed)
 - [x] **ISBN Utilities (`src/core/utils.py`):** `clean_isbn`, `_validate_isbn10`, `_validate_isbn13`, and `validate_isbn`.
 - [x] **Domain Models & Contracts (`src/core/models.py`, `src/core/interfaces.py`):** `Book` dataclass and `BookProvider` interface.
 - [x] **Open Library Client (`src/infrastructure/open_library.py`):** Implements `BookProvider` via Open Library's ISBN and author endpoints, enforcing `USER_AGENT` from `.env` and handling HTTP/network errors gracefully.
