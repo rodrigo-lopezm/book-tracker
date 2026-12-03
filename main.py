@@ -4,6 +4,7 @@ from src.core.errors import ConfigurationError
 from src.core.interfaces import BookProvider
 from src.core.models import Book
 from src.core.utils import validate_isbn
+from src.infrastructure.database import CachedBookProvider, SQLiteBookRepository
 from src.infrastructure.open_library import OpenLibraryClient
 
 
@@ -48,7 +49,11 @@ def main() -> None:
         )
         return
 
-    run_cli(provider)
+    repository = SQLiteBookRepository()
+    try:
+        run_cli(CachedBookProvider(provider, repository))
+    finally:
+        repository.close()
 
 
 if __name__ == "__main__":

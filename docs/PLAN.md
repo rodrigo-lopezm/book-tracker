@@ -29,15 +29,15 @@ This document merges the original milestones from `context.md` with the long-ter
 
 ---
 
-## Milestone 3: Local Relational Persistence (SQLite MVP)
+## Milestone 3: Local Relational Persistence (SQLite MVP — Completed)
 **Goal:** Persist fetched books locally to avoid redundant network calls and begin tracking personal reading records.
-- [ ] Create `src/infrastructure/database.py` (or `sqlite_repo.py`) storing the database in `data/books.db` (ignored by Git).
-- [ ] Implement normalized tables:
+- [x] Create `src/infrastructure/database.py` storing the database in `data/books.db` (ignored by Git) and add a cached `BookProvider`.
+- [x] Implement the documented tables:
   - `books_catalog` (`id`, `isbn` `UNIQUE`, `title`, `authors`, `publish_date`, `genres`, `cover_url`, `created_at`).
   - `user_books` (`id`, `user_id`, `book_id` FK, `status`, `rating`, `rereads`, `notes`, `read_date`).
-- [ ] Use atomic catalog inserts (`INSERT ... ON CONFLICT(isbn)`) so looking up an already-saved ISBN hits SQLite instead of Open Library.
-- [ ] Add B-Tree index on `isbn` and **SQLite FTS5** for fast title search.
-- [ ] Add integration tests using in-memory SQLite (`:memory:`).
+- [x] Use atomic catalog inserts (`INSERT ... ON CONFLICT(isbn)`) so cached ISBN lookups avoid Open Library requests.
+- [x] Add the unique B-Tree index on `isbn`, supporting indexes for user records, and **SQLite FTS5** title search.
+- [x] Add integration tests using in-memory SQLite (`:memory:`).
 
 ---
 
