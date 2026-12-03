@@ -2,6 +2,7 @@ def clean_isbn(raw_isbn: str) -> str:
     raw_isbn = raw_isbn.strip()
     return raw_isbn.replace("-", "").replace(" ", "")
 
+
 def _validate_isbn10(isbn: str) -> bool:
     if isbn[0:9].isdigit():
         checksum10 = 0
@@ -18,6 +19,7 @@ def _validate_isbn10(isbn: str) -> bool:
             return True
     return False
 
+
 def _validate_isbn13(isbn: str) -> bool:
     checksum13 = 0
     if isbn.isdigit():
@@ -29,6 +31,7 @@ def _validate_isbn13(isbn: str) -> bool:
         if checksum13 % 10 == 0:
             return True
     return False
+
 
 def validate_isbn(isbn: str) -> bool:
     isbn = clean_isbn(isbn)

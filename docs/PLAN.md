@@ -14,18 +14,18 @@ This document merges the original milestones from `context.md` with the long-ter
 ## Milestone 1: Core Domain & Open Library Client (Mostly Completed)
 - [x] **ISBN Utilities (`src/core/utils.py`):** `clean_isbn`, `_validate_isbn10`, `_validate_isbn13`, and `validate_isbn`.
 - [x] **Domain Models & Contracts (`src/core/models.py`, `src/core/interfaces.py`):** `Book` dataclass and `BookProvider` interface.
-- [x] **Open Library Client (`src/infrastructure/open_library.py`):** Implements `BookProvider` via `/api/books?bibkeys=ISBN:{isbn}&format=json&jscmd=data`, enforcing `USER_AGENT` from `.env` and handling HTTP/network errors gracefully.
-- [x] **Core Unit Tests (`tests/`):** Pure tests covering ISBN cleaning and checksums *(tip: rename `tests/test_.py` to `tests/test_utils.py` for clarity)*.
+- [x] **Open Library Client (`src/infrastructure/open_library.py`):** Implements `BookProvider` via Open Library's ISBN and author endpoints, enforcing `USER_AGENT` from `.env` and handling HTTP/network errors gracefully.
+- [x] **Core Unit Tests (`tests/`):** Pure tests for ISBN cleaning and checksum validation in `tests/test_utils.py`; provider tests remain in `tests/test_open_library.py`.
 
 ---
 
-## Milestone 2: Interactive CLI (`add-cli-interaction` — Active)
+## Milestone 2: Interactive CLI (`add-cli-interaction` — Completed)
 *Detailed walkthrough: [`docs/guides/cli-interaction.md`](guides/cli-interaction.md)*
 - [x] **Step 1:** Build the interactive `input()` loop skeleton in `main.py` with clean exit (`q`, empty line, `Ctrl+C`, `Ctrl+D`) and `WARNING` logging.
-- [ ] **Step 2:** Wire `OpenLibraryClient` startup (`try/except ValueError` for `USER_AGENT`), local `validate_isbn`, and `get_by_isbn` lookup into the loop.
-- [ ] **Step 3:** Add a pure formatting helper to display title, authors, and publish date (with `"Unknown"` fallbacks), add one pure unit test in `tests/`, and verify manually with `uv run python main.py`.
+- [x] **Step 2:** Wire `OpenLibraryClient` startup (`try/except ConfigurationError` for `USER_AGENT`), local `validate_isbn`, and `get_by_isbn` lookup into the loop.
+- [x] **Step 3:** Add a pure formatting helper to display title, authors, and publish date (with `"Unknown"` fallbacks), add a pure unit test in `tests/`, and verify with tests and CLI smoke checks.
 
-**Acceptance Criteria:** Running `uv run python main.py` handles valid, hyphenated, invalid, and unknown ISBNs cleanly without tracebacks.
+**Acceptance Criteria:** [x] Running `uv run python main.py` handles valid, hyphenated, invalid, and unknown ISBNs cleanly without tracebacks.
 
 ---
 

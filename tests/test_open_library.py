@@ -8,6 +8,7 @@ Open Library API without making actual network requests or requiring external mo
 import httpx
 import pytest
 
+from src.core.errors import ConfigurationError
 from src.core.models import Book
 from src.infrastructure.open_library import (
     COVER_SIZE,
@@ -30,7 +31,7 @@ def set_valid_user_agent(monkeypatch):
 
 
 def build_mock_client(handler) -> httpx.Client:
-    """Helper to create an httpx.Client configured with MockTransport and base_url."""
+    """Helper to create a httpx.Client configured with MockTransport and base_url."""
     return httpx.Client(
         transport=httpx.MockTransport(handler),
         base_url=OpenLibraryClient.BASE_URL,
@@ -45,7 +46,7 @@ def build_mock_client(handler) -> httpx.Client:
 def test_init_raises_error_when_user_agent_unconfigured(monkeypatch):
     """OpenLibraryClient must fail to initialize if USER_AGENT is not configured."""
     monkeypatch.delenv("USER_AGENT", raising=False)
-    with pytest.raises(ValueError, match="User-Agent header is not configured"):
+    with pytest.raises(ConfigurationError, match="User-Agent header is not configured"):
         OpenLibraryClient()
 
 
