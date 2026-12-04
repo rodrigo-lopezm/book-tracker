@@ -11,12 +11,13 @@ Use this skill whenever you work on `src/infrastructure/` (database repositories
 * **Strict table separation:**
   * `books_catalog`: Shared global book metadata (`id`, `isbn UNIQUE NOT NULL`, `title`, `authors`, `genres`, `publish_date`, `cover_url`, `created_at`).
   * `user_books`: Private per-user reading records (`id`, `user_id`, `book_id` FK to `books_catalog.id`, `status`, `rating`, `rereads`, `notes`, `read_date`).
-* **Atomic inserts:** Always use `INSERT INTO books_catalog (...) VALUES (...) ON CONFLICT(isbn) DO NOTHING` (or `RETURNING id`) to prevent race conditions and duplicate rows.
+* **Atomic inserts:** Always use `INSERT INTO books_catalog (...) VALUES (...) ON CONFLICT(isbn) DO NOTHING` followed by a parameterized `SELECT id` (or `RETURNING id`) to prevent race conditions and duplicate rows.
 * **Query performance:**
   * Maintain a B-Tree index on `isbn` ($\mathcal{O}(\log N)$ lookups) plus indexes on `user_id`, `book_id`, and `rating`.
   * Use **SQLite FTS5** for local full-text search by title.
-  * Enforce **mandatory pagination** (`limit` capped e.g. `<= 100`, plus `offset`) on all list endpoints.
-* **Local vs. Cloud portability:** Read `DATABASE_URL` from `.env` so the app runs on local SQLite (`data/books.db`) for personal/self-hosted use and PostgreSQL (Supabase/Neon) in production.
+  * *(Milestone 5+)* Enforce **mandatory pagination** (`limit` capped e.g. `<= 100`, plus `offset`) on all list endpoints.
+* **Domain validation & schema evolution (Milestone 4+):** Validate `user_books.status` (`to_read`, `reading`, `completed`, `abandoned`) and rating bounds in `src/core/` / repository methods. Remember `CREATE TABLE IF NOT EXISTS` does not alter an existing local `data/books.db`, so handle new constraints or migrations safely.
+* **Local vs. Cloud portability (Milestone 5+):** Read `DATABASE_URL` from `.env` so the app runs on local SQLite (`data/books.db`) for personal/self-hosted use and PostgreSQL (Supabase/Neon) in production.
 
 ## 2. Backend Cybersecurity (Milestone 5 & 7)
 * **Secrets management:** Never hardcode credentials, personal emails (`USER_AGENT`), or API keys. Keep them in `.env` (excluded in both `.gitignore` and `.aiignore`) with safe dummy values in `.env.example`.

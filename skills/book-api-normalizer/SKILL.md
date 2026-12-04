@@ -14,13 +14,13 @@ Implemented in `src/core/utils.py`:
    * **ISBN-13:** Alternating weights $1$ and $3$, verifying $\sum_{i=1}^{13} w_i d_i \equiv 0 \pmod{10}$.
    * **ISBN-10:** Weights from $10$ down to $1$ (`'X'`/`'x'` = 10), verifying $\sum_{i=1}^{10} (11-i) d_i \equiv 0 \pmod{11}$.
 3. Always validate before hitting the database or external APIs.
-4. *(Milestone 3+)* When storing in `books_catalog`, normalize valid ISBN-10 values to **ISBN-13** (or store a canonical key) to prevent duplicates between ISBN-10 and ISBN-13 editions of the same book.
+4. *(Milestone 4+)* If normalizing valid ISBN-10 values to **ISBN-13** before storing in `books_catalog`, apply the exact same canonicalization in `CachedBookProvider` and `SQLiteBookRepository` so lookups and returned-ISBN validation match.
 
 ## 2. Provider Contract (`BookProvider`) & Current Open Library Adapter
 * All external providers must implement `BookProvider` in `src/core/interfaces.py` and return `Optional[Book]` (from `src/core/models.py`).
 * **Primary Provider (`src/infrastructure/open_library.py`):**
-  * Uses `https://openlibrary.org/api/books?bibkeys=ISBN:{isbn}&format=json&jscmd=data`.
-  * Enforces a non-default `USER_AGENT` loaded from `.env` (raises `ValueError` at initialization if missing).
+  * Uses `GET https://openlibrary.org/isbn/{clean_isbn}.json?default=false`, resolves author keys via `GET {author_key}.json`, and builds cover URLs from `https://covers.openlibrary.org/b/id/{cover_id}-M.jpg`.
+  * Enforces a non-default `USER_AGENT` loaded from `.env` (raises `ConfigurationError`, a `ValueError` subclass, at initialization if missing or default).
   * Uses `httpx` with explicit timeouts and redirect following; returns `None` cleanly on invalid ISBN, `404`, or network errors while logging at `WARNING`/`ERROR`.
 
 ## 3. Fallback Chain (Milestone 4+)
@@ -35,5 +35,5 @@ Resolve in this strict order:
 * **Genres / Categories:** Lowercase and strip accents from Open Library subjects or Google Books BISAC paths (e.g., `"Fiction / Science Fiction / Cyberpunk"`), mapping them to a finite canonical taxonomy (e.g., *Science Fiction*, *Fantasy*, *Non-Fiction*, *Finance & Business*, *Technology*, *Classics*, *Other*). Discard noisy tags such as `"Protected DAISY"` or `"In library"`.
 
 ## 5. Testing Policy
-* **Current stage (Milestones 1–2):** Pure unit tests only (ISBN cleaning/checksums and CLI formatting helpers). Defer network mocks until Milestone 4.
-* **Milestone 4+:** Add mocked HTTP payload tests covering Open Library success, fallback to Google Books on `404`/timeout, and total miss behavior.
+* **Core & CLI:** Keep pure unit tests for ISBN cleaning/checksums, normalization helpers, and CLI formatting in `tests/`.
+* **API Providers (Active):** `tests/test_open_library.py` uses injected `httpx.MockTransport` clients; follow the same pattern for `GoogleBooksClient` and fallback chain tests in Milestone 4+.
