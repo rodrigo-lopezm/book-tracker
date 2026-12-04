@@ -15,7 +15,7 @@ This document merges the original milestones from `context.md` with the long-ter
 - [x] **ISBN Utilities (`src/core/utils.py`):** `clean_isbn`, `_validate_isbn10`, `_validate_isbn13`, and `validate_isbn`.
 - [x] **Domain Models & Contracts (`src/core/models.py`, `src/core/interfaces.py`):** `Book` dataclass and `BookProvider` interface.
 - [x] **Open Library Client (`src/infrastructure/open_library.py`):** Implements `BookProvider` via Open Library's ISBN and author endpoints, enforcing `USER_AGENT` from `.env` and handling HTTP/network errors gracefully.
-- [x] **Core Unit Tests (`tests/`):** Pure tests for ISBN cleaning and checksum validation in `tests/test_utils.py`; provider tests remain in `tests/test_open_library.py`.
+- [x] **Core Unit Tests (`tests/`):** Pure tests for ISBN cleaning and checksum validation in `tests/test_utils.py`; provider tests in `tests/test_open_library.py`.
 
 ---
 
@@ -42,12 +42,11 @@ This document merges the original milestones from `context.md` with the long-ter
 ---
 
 ## Milestone 4: Extended Tracking, Fallback & Data Normalization
-**Goal:** Add personal reading metadata, improve catalog coverage, and standardize inconsistent API data.
-- [ ] Support reading status (`to_read`, `reading`, `completed`, `abandoned`), personal ratings, reread count, and notes.
-- [ ] Add **Google Books API** adapter (`src/infrastructure/google_books.py`) implementing `BookProvider`.
-- [ ] Implement fallback chain: `Local DB -> Open Library -> Google Books -> Manual Entry`.
-- [ ] Normalize author names (`"Last, First"` -> `"First Last"`) and map BISAC/subject tags to a clean canonical genre list.
-- [ ] Introduce mocked HTTP tests for both API providers.
+**Goal:** Add personal reading metadata, improve catalog coverage, and standardize inconsistent API data across small, verifiable increments.
+- [ ] **4.1 — Pure Normalization & Domain Rules (`src/core/`):** Normalize author names (`"Last, First"` -> `"First Last"`, whitespace cleanup, deduplication), map BISAC/subject tags to a clean canonical genre list, define allowed reading statuses (`to_read`, `reading`, `completed`, `abandoned`) and rating validation, and decide on ISBN-10 -> ISBN-13 canonicalization with pure unit tests.
+- [ ] **4.2 — Google Books Provider (`src/infrastructure/google_books.py`):** Implement `GoogleBooksClient(BookProvider)` with local ISBN validation, optional `GOOGLE_BOOKS_API_KEY` support, author/genre normalization, and mocked HTTP tests (`httpx.MockTransport`).
+- [ ] **4.3 — Provider Fallback Chain & Manual Entry (`src/core/`, `src/infrastructure/`, `main.py`):** Wire `Local DB -> Open Library -> Google Books -> Manual Entry`, prompting for manual book metadata only when all providers miss, with fallback-order unit tests.
+- [ ] **4.4 — Personal Reading Records in DB & CLI (`src/infrastructure/database.py`, `main.py`):** Extend `SQLiteBookRepository` and the CLI flow to save, update, and list `user_books` (status, rating, rereads, notes, `read_date`) plus local title search, with integration and CLI tests.
 
 ---
 

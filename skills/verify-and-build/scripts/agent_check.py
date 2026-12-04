@@ -45,9 +45,11 @@ def main() -> int:
         ROOT / "pyproject.toml",
         ROOT / "uv.lock",
         ROOT / "main.py",
+        SRC / "core" / "errors.py",
         SRC / "core" / "interfaces.py",
         SRC / "core" / "models.py",
         SRC / "core" / "utils.py",
+        SRC / "infrastructure" / "database.py",
         SRC / "infrastructure" / "open_library.py",
     ]
     missing = [str(p.relative_to(ROOT)) for p in required if not p.exists()]
@@ -67,8 +69,8 @@ def main() -> int:
             sys.executable,
             "-c",
             (
-                "import src.core.interfaces, src.core.models, src.core.utils, "
-                "src.infrastructure.open_library; "
+                "import src.core.errors, src.core.interfaces, src.core.models, src.core.utils, "
+                "src.infrastructure.database, src.infrastructure.open_library; "
                 "print('All core and infrastructure modules imported successfully.')"
             ),
         ],

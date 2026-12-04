@@ -9,7 +9,7 @@ Follow these steps whenever modifying code in this repository:
 
 ## 1. Environment & Dependency Check
 - Ensure dependencies are synced with `uv sync`.
-- If a new library is required (e.g., `fastapi`, `aiosqlite`, `argon2-cffi`), install it using `uv add <package>` (or `uv add --dev <tool>` for development tools).
+- If a new library is required (e.g., `fastapi`, `slowapi`, `argon2-cffi`), install it using `uv add <package>` (or `uv add --dev <tool>` for development tools).
 
 ## 2. Implementation Standards
 - Keep `main.py` thin (terminal/UI interaction only).

@@ -12,7 +12,7 @@ Follow these steps strictly in order:
    ```bash
    git branch --show-current
    ```
-2. **Protect `main` / `master`:** Never commit feature work, fixes, or refactors directly to `main` (unless the user explicitly instructs a direct commit to `main`).
+2. **Protect `main` / `master` & Linear History:** Never commit feature work, fixes, or refactors directly to `main` (unless the user explicitly instructs a direct commit to `main`). The `protect-main` ruleset enforces **required linear history**—never merge `main` into a feature branch (always use `git rebase origin/main`), and merge PRs via **Squash and merge** or **Rebase and merge**.
 3. If currently on `main` (or starting a new unit of work), create and switch to a descriptive branch first:
    * `feat/<short-kebab-summary>` (e.g., `feat/cli-interaction`, `feat/sqlite-catalog`)
    * `fix/<short-kebab-summary>` (e.g., `fix/isbn10-checksum`)
@@ -42,7 +42,7 @@ Ensure **none** of the following are tracked or staged:
 * `.venv/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`, `.idea/`
 
 ## 4. Atomic Conventional Commit
-Stage only relevant source, test, documentation, and configuration files (`main.py`, `src/`, `tests/`, `docs/`, `skills/`, `scripts/`, `pyproject.toml`, `uv.lock`, `AGENTS.md`, `README.md`, `.gitignore`, `.aiignore`, `.env.example`).
+Stage only relevant source, test, documentation, and configuration files (`main.py`, `src/`, `tests/`, `docs/`, `skills/`, `scripts/`, `.github/`, `pyproject.toml`, `uv.lock`, `AGENTS.md`, `README.md`, `.gitignore`, `.aiignore`, `.env.example`).
 
 Write a concise **Conventional Commit** message matching the branch scope:
 * `feat(cli): implement interactive ISBN lookup loop`
@@ -56,7 +56,7 @@ Write a concise **Conventional Commit** message matching the branch scope:
    ```bash
    git push -u origin HEAD
    ```
-2. If working on a feature branch (not `main`) and GitHub CLI is authenticated (`gh auth status`), check for an existing PR or create one targeting `main`:
+2. If working on a feature branch (not `main`) and GitHub CLI is authenticated (`gh auth status`; on Windows check `C:\Program Files\GitHub CLI\gh.exe` if `gh` is not on `PATH`), check for an existing PR or create one targeting `main` (or the parent branch if stacked on an open PR):
    ```bash
    gh pr view || gh pr create --base main --title "<Conventional Commit title>" --body "## Summary\n- ...\n\n## Verification\n- \`uv run python skills/verify-and-build/scripts/agent_check.py\` passed"
    ```
