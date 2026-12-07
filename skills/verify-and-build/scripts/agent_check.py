@@ -70,6 +70,7 @@ def main() -> int:
             "-c",
             (
                 "import src.core.errors, src.core.interfaces, src.core.models, src.core.utils, "
+                "src.core.normalizers, src.core.validators, "
                 "src.infrastructure.database, src.infrastructure.open_library; "
                 "print('All core and infrastructure modules imported successfully.')"
             ),
