@@ -389,3 +389,55 @@ def test_get_by_isbn_malformed_json_returns_none():
     book = client.get_by_isbn(VALID_ISBN13)
 
     assert book is None
+
+
+def test_get_by_isbn_non_dict_json_returns_none():
+    """Non-object JSON payloads return None instead of raising AttributeError."""
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=["unexpected", "list"])
+
+    client = OpenLibraryClient(client=build_mock_client(handler))
+    assert client.get_by_isbn(VALID_ISBN13) is None
+
+
+def test_get_by_isbn_ignores_malformed_author_and_cover_entries():
+    """Malformed author dicts and non-integer covers are skipped cleanly."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/isbn/{VALID_ISBN13}.json":
+            return httpx.Response(
+                200,
+                json={
+                    "title": "Resilient Book",
+                    "authors": ["not-a-dict", {"missing_key": 1}, {"key": "/authors/OL1A"}],
+                    "covers": [True, "bad", -1, 42],
+                    "subjects": ["Fantasy", 123, None],
+                },
+            )
+        if request.url.path == "/authors/OL1A.json":
+            return httpx.Response(200, json={"name": "Known Author"})
+        return httpx.Response(404)
+
+    client = OpenLibraryClient(client=build_mock_client(handler))
+    book = client.get_by_isbn(VALID_ISBN13)
+
+    assert book is not None
+    assert book.authors == ["Known Author"]
+    assert book.cover_url == f"{COVERS_URL}/42-{COVER_SIZE}.jpg"
+    assert book.genres == ["Fantasy"]
+
+
+def test_context_manager_closes_only_owned_client():
+    """Closing OpenLibraryClient closes its own httpx.Client, not an injected one."""
+    with OpenLibraryClient() as owned:
+        assert not owned.client.is_closed
+    assert owned.client.is_closed
+
+    injected = httpx.Client(base_url=OpenLibraryClient.BASE_URL)
+    try:
+        with OpenLibraryClient(client=injected) as wrapper:
+            assert not wrapper.client.is_closed
+        assert not injected.is_closed
+    finally:
+        injected.close()

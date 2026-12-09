@@ -1,5 +1,7 @@
 import logging
 import os
+from types import TracebackType
+from typing import Self
 
 import httpx
 from dotenv import load_dotenv
@@ -26,6 +28,7 @@ class OpenLibraryClient(BookProvider):
                 "User-Agent header is not configured, check your environment variables."
             )
 
+        self._owns_client = client is None
         self.client = client or httpx.Client(
             base_url=self.BASE_URL,
             headers={"User-Agent": user_agent, "Accept": "application/json"},
@@ -33,15 +36,35 @@ class OpenLibraryClient(BookProvider):
             timeout=10.0,
         )
 
+    def close(self) -> None:
+        if self._owns_client:
+            self.client.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
     def _author_name(self, author_key: str) -> str | None:
         """Resolve an author key (e.g. "/authors/OL23919A") to a name; None if the lookup fails."""
         try:
             response = self.client.get(f"{author_key}.json")
             response.raise_for_status()
-            return response.json().get("name")
+            payload = response.json()
         except (httpx.HTTPError, ValueError) as e:
             logger.warning("Author lookup failed for %s: %s", author_key, e)
             return None
+
+        if not isinstance(payload, dict):
+            return None
+        name = payload.get("name")
+        return name if isinstance(name, str) else None
 
     def get_by_isbn(self, isbn: str) -> Book | None:
         if not utils.validate_isbn(isbn):
@@ -54,7 +77,7 @@ class OpenLibraryClient(BookProvider):
             logger.debug("Fetching book data from Open Library for URL: %s", url)
             response = self.client.get(url)
             if response.status_code == 404:
-                logger.error("Book not found in Open Library for ISBN: %s", clean_isbn)
+                logger.info("Book not found in Open Library for ISBN: %s", clean_isbn)
                 return None
             response.raise_for_status()
             data = response.json()
@@ -62,25 +85,55 @@ class OpenLibraryClient(BookProvider):
             logger.error("Request failed for URL %s: %s", url, e)
             return None
 
-        names = (self._author_name(a["key"]) for a in data.get("authors", []))
-        cover_id = next((c for c in data.get("covers", []) if c > 0), None)  # -1 means "no cover"
+        if not isinstance(data, dict):
+            logger.error("Unexpected non-object JSON payload for URL %s", url)
+            return None
+
+        raw_authors = data.get("authors")
+        author_entries = raw_authors if isinstance(raw_authors, list) else []
+        names = (
+            self._author_name(entry["key"])
+            for entry in author_entries
+            if isinstance(entry, dict) and isinstance(entry.get("key"), str)
+        )
+
+        raw_covers = data.get("covers")
+        cover_entries = raw_covers if isinstance(raw_covers, list) else []
+        cover_id = next(
+            (c for c in cover_entries if isinstance(c, int) and not isinstance(c, bool) and c > 0),
+            None,
+        )  # -1 means "no cover"
+
+        raw_title = data.get("title")
+        title = raw_title if isinstance(raw_title, str) and raw_title.strip() else "Unknown title"
+
+        raw_publish_date = data.get("publish_date")
+        publish_date = raw_publish_date if isinstance(raw_publish_date, str) else None
+
+        raw_subjects = data.get("subjects")
+        genres = (
+            [subject for subject in raw_subjects if isinstance(subject, str)]
+            if isinstance(raw_subjects, list)
+            else []
+        )
+
         return Book(
             isbn=clean_isbn,
-            title=data.get("title", "Unknown title"),
-            publish_date=data.get("publish_date"),
+            title=title,
+            publish_date=publish_date,
             authors=[n for n in names if n],
-            genres=data.get("subjects", []),
+            genres=genres,
             cover_url=f"{COVERS_URL}/{cover_id}-{COVER_SIZE}.jpg" if cover_id else None,
         )
 
 
-def main(isbn: str) -> Book | None:
+def main(isbn: str = "9780044403371") -> Book | None:
     logging.basicConfig(
         level=logging.DEBUG,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
-    client = OpenLibraryClient()
-    return client.get_by_isbn(isbn)
+    with OpenLibraryClient() as client:
+        return client.get_by_isbn(isbn)
 
 
 if __name__ == "__main__":
