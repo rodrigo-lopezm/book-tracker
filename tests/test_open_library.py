@@ -111,6 +111,9 @@ def test_get_by_isbn_success_full_data():
                     "authors": [{"key": "/authors/OL26320A"}],
                     "subjects": ["Fantasy", "Adventure"],
                     "covers": [12345],
+                    "works": [{"key": "/works/OL27448W"}],
+                    "languages": [{"key": "/languages/eng"}],
+                    "publishers": ["George Allen & Unwin,"],
                 },
             )
         if request.url.path == "/authors/OL26320A.json":
@@ -126,6 +129,9 @@ def test_get_by_isbn_success_full_data():
     assert book.publish_date == "1954"
     assert book.authors == ["J. R. R. Tolkien"]
     assert book.genres == ["Fantasy"]
+    assert book.work_id == "openlibrary:/works/OL27448W"
+    assert book.language == "en"
+    assert book.publisher == "George Allen & Unwin"
     assert book.cover_url == f"{COVERS_URL}/12345-{COVER_SIZE}.jpg"
     assert len(requested_urls) == 2
 
@@ -415,7 +421,7 @@ def test_get_by_isbn_non_dict_json_returns_none():
 
 
 def test_get_by_isbn_ignores_malformed_author_and_cover_entries():
-    """Malformed author dicts and non-integer covers are skipped cleanly."""
+    """Malformed author dicts, covers, works, languages, and publishers are skipped cleanly."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == f"/isbn/{VALID_ISBN13}.json":
@@ -426,6 +432,9 @@ def test_get_by_isbn_ignores_malformed_author_and_cover_entries():
                     "authors": ["not-a-dict", {"missing_key": 1}, {"key": "/authors/OL1A"}],
                     "covers": [True, "bad", -1, 42],
                     "subjects": ["Fantasy", 123, None],
+                    "works": ["bad-entry", {}],
+                    "languages": [123, {"missing": "key"}],
+                    "publishers": [456, "   "],
                 },
             )
         if request.url.path == "/authors/OL1A.json":
@@ -439,6 +448,9 @@ def test_get_by_isbn_ignores_malformed_author_and_cover_entries():
     assert book.authors == ["Known Author"]
     assert book.cover_url == f"{COVERS_URL}/42-{COVER_SIZE}.jpg"
     assert book.genres == ["Fantasy"]
+    assert book.work_id is None
+    assert book.language is None
+    assert book.publisher is None
 
 
 def test_context_manager_closes_only_owned_client():

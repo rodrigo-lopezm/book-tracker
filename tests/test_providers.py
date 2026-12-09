@@ -120,6 +120,8 @@ def test_open_library_and_google_books_produce_matching_normalized_fields(
                     "publish_date": "August 1, 1965",
                     "authors": [{"key": "/authors/OL1A"}],
                     "subjects": ["Fiction", "Dark", "Science Fiction", "Protected DAISY"],
+                    "languages": [{"key": "/languages/eng"}],
+                    "publishers": ["Chilton Books"],
                 },
             )
         if request.url.path == "/authors/OL1A.json":
@@ -137,6 +139,8 @@ def test_open_library_and_google_books_produce_matching_normalized_fields(
                             "title": "Dune",
                             "authors": ["Frank Herbert"],
                             "publishedDate": "1965-08-01",
+                            "language": "en-US",
+                            "publisher": "  Chilton Books, ",
                             "categories": [
                                 "Fiction / Science Fiction / Space Opera",
                                 "Grim",
@@ -175,4 +179,6 @@ def test_open_library_and_google_books_produce_matching_normalized_fields(
         genres=["Horror & Dark", "Science Fiction"],
         publish_date="1965-08-01",
         cover_url=None,
+        language="en",
+        publisher="Chilton Books",
     )

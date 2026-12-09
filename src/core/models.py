@@ -14,6 +14,30 @@ class Book:
     work_id: str | None = None
     cover_url: str | None = None
     literary_form: str | None = None
+    language: str | None = None
+    publisher: str | None = None
+
+
+@dataclass
+class Work:
+    id: int
+    canonical_title: str
+    authors: list[str] = field(default_factory=list)
+    genres: list[str] = field(default_factory=list)
+    first_publish_date: str | None = None
+    external_key: str | None = None
+    match_key: str = ""
+
+
+@dataclass
+class WorkRanking:
+    work: Work
+    edition_count: int
+    tracked_editions: int
+    best_rating: int | None
+    average_rating: float | None
+    total_rereads: int
+    isbns: list[str] = field(default_factory=list)
 
 
 @dataclass

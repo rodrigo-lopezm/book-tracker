@@ -9,14 +9,17 @@ Use this skill whenever you work on `src/infrastructure/` (database repositories
 
 ## 1. Relational Model & Performance (Milestone 3+)
 * **Strict table separation:**
-  * `books_catalog`: Shared global book metadata (`id`, `isbn UNIQUE NOT NULL`, `title`, `authors`, `genres`, `publish_date`, `cover_url`, `created_at`).
-  * `user_books`: Private per-user reading records (`id`, `user_id`, `book_id` FK to `books_catalog.id`, `status`, `rating`, `rereads`, `notes`, `read_date`).
-* **Atomic inserts:** Always use `INSERT INTO books_catalog (...) VALUES (...) ON CONFLICT(isbn) DO NOTHING` followed by a parameterized `SELECT id` (or `RETURNING id`) to prevent race conditions and duplicate rows.
+  * `works` *(Milestone 5.1+)*: Canonical literary pieces (`id`, `external_key UNIQUE`, `match_key`, `canonical_title`, `authors`, `genres`, `first_publish_date`, `created_at`) grouping editions across languages and publishers.
+  * `books_catalog`: Shared global ISBN editions (`id`, `isbn UNIQUE NOT NULL`, `work_id` FK to `works.id`, `title`, `authors`, `genres`, `publish_date`, `language`, `publisher`, `cover_url`, `created_at`).
+  * `user_books`: Private per-user reading records (`id`, `user_id`, `book_id` FK to `books_catalog.id`, `status`, `rating`, `rereads`, `notes`, `read_date`) with `UNIQUE(user_id, book_id)`.
+* **Atomic inserts & upserts:**
+  * Use `INSERT INTO books_catalog (...) VALUES (...) ON CONFLICT(isbn) DO NOTHING` followed by a parameterized `SELECT id`.
+  * Use `INSERT INTO user_books (...) VALUES (...) ON CONFLICT(user_id, book_id) DO UPDATE SET ...` for atomic personal record updates.
 * **Query performance:**
-  * Maintain a B-Tree index on `isbn` ($\mathcal{O}(\log N)$ lookups) plus indexes on `user_id`, `book_id`, and `rating`.
+  * Maintain B-Tree indexes on `books_catalog.isbn` ($\mathcal{O}(\log N)$ lookups), `books_catalog.work_id`, `works.external_key`, `works.match_key`, and `user_books` (`(user_id, book_id)` unique, `user_id`, `book_id`, `rating`).
   * Use **SQLite FTS5** for local full-text search by title.
   * *(Milestone 5+)* Enforce **mandatory pagination** (`limit` capped e.g. `<= 100`, plus `offset`) on all list endpoints.
-* **Domain validation & schema evolution (Milestone 4+):** Validate `user_books.status` (`to_read`, `reading`, `completed`, `abandoned`) and rating bounds in `src/core/` / repository methods. Remember `CREATE TABLE IF NOT EXISTS` does not alter an existing local `data/books.db`, so handle new constraints or migrations safely.
+* **Domain validation & schema evolution (Milestone 4+):** Validate `user_books.status` (`to_read`, `reading`, `completed`, `abandoned`), `rating` (1–5 or `None`), `rereads` (`>= 0`), and `read_date` in `src/core/validators.py` before every DB write. Remember `CREATE TABLE IF NOT EXISTS` does not alter an existing local `data/books.db`, so inspect `PRAGMA table_info` / use `CREATE UNIQUE INDEX IF NOT EXISTS` and additive `ALTER TABLE` migrations safely.
 * **Local vs. Cloud portability (Milestone 5+):** Read `DATABASE_URL` from `.env` so the app runs on local SQLite (`data/books.db`) for personal/self-hosted use and PostgreSQL (Supabase/Neon) in production.
 
 ## 2. Backend Cybersecurity (Milestone 5 & 7)

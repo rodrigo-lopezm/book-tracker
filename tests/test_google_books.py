@@ -127,6 +127,8 @@ def test_get_by_isbn_success_normalizes_metadata_and_upgrades_cover_url() -> Non
                             "title": "  Dune  ",
                             "authors": ["Herbert, Frank", "Frank Herbert"],
                             "publishedDate": "1965-08-01",
+                            "language": "en-US",
+                            "publisher": "  Chilton Books, ",
                             "categories": [
                                 "Fiction / Science Fiction / General",
                                 "Protected DAISY",
@@ -154,6 +156,8 @@ def test_get_by_isbn_success_normalizes_metadata_and_upgrades_cover_url() -> Non
         genres=["Science Fiction"],
         publish_date="1965-08-01",
         cover_url="https://books.google.com/books/content?id=123&zoom=1",
+        language="en",
+        publisher="Chilton Books",
     )
     assert len(captured_urls) == 1
     assert captured_urls[0].path == "/books/v1/volumes"

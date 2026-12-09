@@ -4,22 +4,22 @@ A fast, minimalist, open-source personal reading tracker and analytics app desig
 
 ## Project Status
 
-**Active development** — currently through **Milestone 3** of the [development roadmap](docs/PLAN.md).
+**Active development** — **Milestones 0–4 completed**, currently starting **Milestone 5** of the [development roadmap](docs/PLAN.md).
 
-### Implemented (Milestones 0–3)
+### Implemented (Milestones 0–4)
 
-- **Local ISBN Validation (`src/core/utils.py`):** Cleans formatted inputs and validates ISBN-10 and ISBN-13 checksums (modulo 10/11) locally before any database or network call.
-- **Open Library Client (`src/infrastructure/open_library.py`):** Implements `BookProvider` to look up title, authors, publish date, and cover URLs via Open Library while enforcing a configured `USER_AGENT`.
-- **Interactive CLI (`main.py`):** Minimal terminal loop supporting ISBN lookups, `"Unknown"` fallbacks for missing fields, and clean exits (`q`, blank line, `Ctrl+C`, `Ctrl+D`).
-- **Local SQLite Persistence & Cache (`src/infrastructure/database.py`):** Persists catalog entries (`books_catalog`) and reading records (`user_books`) in `data/books.db`, avoids duplicate network requests via `CachedBookProvider`, and supports SQLite FTS5 title search.
-- **Automated Verification (`tests/`, `skills/`):** Unit and integration tests (`pytest` with in-memory SQLite), Ruff lint/format checks, and an offline CLI smoke check.
+- **Local ISBN Validation & Canonicalization (`src/core/utils.py`):** Cleans formatted inputs, validates ISBN-10 and ISBN-13 checksums (modulo 10/11) locally before any database or network call, and canonicalizes ISBN-10 values to ISBN-13.
+- **Cross-Provider Normalization & Domain Rules (`src/core/normalizers.py`, `src/core/validators.py`):** Normalizes titles, author names (`"Last, First"` → `"First Last"`), sortable ISO-8601 publish/read dates, and a compact canonical genre taxonomy across providers; validates reading statuses (`to_read`, `reading`, `completed`, `abandoned`), ratings (1–5), rereads, and read dates.
+- **Multi-Provider Fallback Chain (`src/core/providers.py`, `src/infrastructure/`):** Resolves ISBNs strictly in order — **Local SQLite → Open Library → Google Books → Manual Entry** — caching results automatically in SQLite.
+- **Local SQLite Persistence & Personal Library (`src/infrastructure/database.py`):** Persists shared catalog entries (`books_catalog`) and unique per-user reading records (`user_books`) with atomic upserts, multi-user isolation, and SQLite FTS5 title search.
+- **Minimal Interactive CLI (`main.py`):** Thin terminal wrapper supporting ISBN lookup/tracking, manual entry, personal library listing, and local FTS5 title search with clean exits (`q`, blank line, `Ctrl+C`, `Ctrl+D`).
+- **Automated Verification (`tests/`, `skills/`):** 278 unit and integration tests (`pytest` with mocked HTTP transports and in-memory SQLite), Ruff lint/format checks, and an offline CLI smoke check.
 
-### Planned Roadmap (Milestones 4–7)
+### Planned Roadmap (Milestones 5–7)
 
-- **Milestone 4 — Extended Tracking & Normalization:** Personal reading status (`to_read`, `reading`, `completed`, `abandoned`), ratings, rereads, notes, Google Books fallback, and author/genre normalization.
-- **Milestone 5 — Backend API:** Decoupled FastAPI endpoints with combined filters, server-side pagination, rate limiting, and SQLite/PostgreSQL switching via `DATABASE_URL`.
-- **Milestone 6 — Interactive Frontend:** Cover-grid and sortable-table views with reactive search and filters.
-- **Milestone 7 — Analytics, Auth & Deployment:** Reading analytics dashboard, Argon2 + JWT authentication, Docker Compose self-hosting guide, and GDPR/legal compliance.
+- **Milestone 5 — Works vs. Editions & FastAPI Backend:** Separate canonical literary works from ISBN-specific editions (language, publisher, cover), expose paginated/filterable REST endpoints (`GET/POST/PUT/DELETE /api/books`), add rate limiting + strict CORS, and support SQLite/PostgreSQL switching via `DATABASE_URL`.
+- **Milestone 6 — Interactive Frontend:** Build a decoupled React/Next.js web UI based on a **Stitch** design mockup with toggleable cover-grid and sortable-table views plus reactive search and filters.
+- **Milestone 7 — Analytics, Auth & Deployment:** Reading analytics dashboard, Argon2 + JWT / OAuth authentication, Docker Compose self-hosting guide, and Spain/EU GDPR compliance.
 
 ## Repository Structure
 
@@ -36,8 +36,8 @@ A fast, minimalist, open-source personal reading tracker and analytics app desig
 │   └── guides/               # Step-by-step feature implementation guides
 ├── skills/                   # Modular agent skills and verification scripts
 ├── src/
-│   ├── core/                 # Domain models, errors, interfaces, and ISBN validation
-│   └── infrastructure/       # Open Library client and SQLite repository/cache
+│   ├── core/                 # Domain models, errors, interfaces, normalizers, providers, validators, ISBN utils
+│   └── infrastructure/       # Open Library client, Google Books client, and SQLite repository/cache
 └── tests/                    # Unit and integration test suite (pytest)
 ```
 
@@ -58,10 +58,11 @@ A fast, minimalist, open-source personal reading tracker and analytics app desig
    cp .env.example .env
    ```
 
-   Edit `.env` and replace the placeholder `USER_AGENT` with your own contact string (required by Open Library):
+   Edit `.env` and replace the placeholder `USER_AGENT` with your own contact string (required by Open Library), and set `GOOGLE_BOOKS_API_KEY` if you want Google Books fallback lookups:
 
    ```env
    USER_AGENT="BookTracker/1.0 (your-email@example.com)"
+   GOOGLE_BOOKS_API_KEY="your-google-books-api-key"
    ```
 
 3. **Install dependencies:**

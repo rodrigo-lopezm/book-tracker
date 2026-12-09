@@ -16,24 +16,33 @@ Implemented in `src/core/utils.py`:
 3. Always validate before hitting the database or external APIs.
 4. *(Milestone 4+)* If normalizing valid ISBN-10 values to **ISBN-13** before storing in `books_catalog`, apply the exact same canonicalization in `CachedBookProvider` and `SQLiteBookRepository` so lookups and returned-ISBN validation match.
 
-## 2. Provider Contract (`BookProvider`) & Current Open Library Adapter
-* All external providers must implement `BookProvider` in `src/core/interfaces.py` and return `Optional[Book]` (from `src/core/models.py`).
+## 2. Provider Contract (`BookProvider`) & External Adapters
+* All external providers must implement `BookProvider` in `src/core/interfaces.py` and return `Optional[Book]` (from `src/core/models.py`) passed through `normalize_book(...)`.
 * **Primary Provider (`src/infrastructure/open_library.py`):**
-  * Uses `GET https://openlibrary.org/isbn/{clean_isbn}.json?default=false`, resolves author keys via `GET {author_key}.json`, and builds cover URLs from `https://covers.openlibrary.org/b/id/{cover_id}-M.jpg`.
+  * Uses `GET https://openlibrary.org/isbn/{clean_isbn}.json?default=false`, resolves author keys via `GET {author_key}.json`, extracts `works[0].key`, `languages[0].key`, `publishers[0]`, `subjects`, and cover URLs (`https://covers.openlibrary.org/b/id/{cover_id}-M.jpg`).
   * Enforces a non-default `USER_AGENT` loaded from `.env` (raises `ConfigurationError`, a `ValueError` subclass, at initialization if missing or default).
   * Uses `httpx` with explicit timeouts and redirect following; returns `None` cleanly on invalid ISBN, `404`, or network errors while logging at `WARNING`/`ERROR`.
+* **Fallback Provider (`src/infrastructure/google_books.py`):**
+  * Uses `GET https://www.googleapis.com/books/v1/volumes?q=isbn:{clean_isbn}` and sends `GOOGLE_BOOKS_API_KEY` via the `X-Goog-Api-Key` header (never in URL query strings so logs never leak keys).
+  * Selects the volume matching canonical ISBN-13 (falling back to the first item), extracts `title`, `authors`, `categories`, `publishedDate`, `language`, `publisher`, and HTTPS `imageLinks`.
 
-## 3. Fallback Chain (Milestone 4+)
-Resolve in this strict order:
-1. **Local Catalog (SQLite/PostgreSQL):** Look up by normalized ISBN first. Return immediately if found.
+## 3. Fallback Chain
+Resolve in this strict order via `CachedBookProvider(FallbackBookProvider([open_library, google_books]), repository)`:
+1. **Local Catalog (SQLite/PostgreSQL):** Look up by canonical ISBN-13 first. Return immediately if found.
 2. **Open Library (`OpenLibraryClient`):** Primary external source.
-3. **Google Books (`GoogleBooksClient`):** Fallback when Open Library returns `None` or lacks essential fields (`GET https://www.googleapis.com/books/v1/volumes?q=isbn:{isbn}`).
-4. **Manual Entry:** Prompt the user to supply title/authors if all providers miss.
+3. **Google Books (`GoogleBooksClient`):** Fallback when Open Library returns `None`.
+4. **Manual Entry:** Prompt the user to supply book metadata if all providers miss.
 
-## 4. Normalization Rules (Milestone 4+)
-* **Authors:** Collapse duplicate whitespace, strip trailing punctuation, flip single-comma `"Last, First"` strings into `"First Last"`, and deduplicate preserving order.
-* **Genres / Categories:** Lowercase and strip accents from Open Library subjects or Google Books BISAC paths (e.g., `"Fiction / Science Fiction / Cyberpunk"`), mapping them to a finite canonical taxonomy (e.g., *Science Fiction*, *Fantasy*, *Non-Fiction*, *Finance & Business*, *Technology*, *Classics*, *Other*). Discard noisy tags such as `"Protected DAISY"` or `"In library"`.
+## 4. Normalization Rules (`src/core/normalizers.py`)
+* **Single Pipeline:** Always run provider and manual-entry `Book` objects through `normalize_book(book)` for cross-provider parity.
+* **Titles & Authors:** Collapse whitespace (`"Unknown title"` fallback); flip single-comma `"Last, First"` authors into `"First Last"`, strip edge punctuation (preserving trailing initials like `K.`), and deduplicate case-insensitively.
+* **Dates (`normalize_date` / `normalize_publish_date`):** Locale-independent ISO-8601 prefixes (`YYYY-MM-DD`, `YYYY-MM`, `YYYY`), strictly returning `None` for impossible calendar dates or ambiguous numeric formats (`01/02/2020`).
+* **Genres (`normalize_genres`):** Accent-stripped word-padded matching into a compact 12-genre canonical taxonomy (plus `"Other"` fallback), collapsing synonyms (e.g., `"grim"`/`"dark"`/`"gothic"`/`"horror"` → `"Horror & Dark"`), pruning redundant broad parents (`"Fiction"`/`"Non-Fiction"`), discarding noisy tags (`"Protected DAISY"`, `"In library"`), and returning deterministic sorted order.
+* **Edition & Work Fields (Milestone 5.1+):**
+  * **Language (`normalize_language`):** Map Open Library keys (`"/languages/eng"`), ISO 639-2 codes, and BCP-47 tags (`"en-US"`) to lowercase ISO 639-1 2-letter codes (`"en"`, `"es"`, etc.).
+  * **Publisher (`normalize_publisher`):** Collapse whitespace and trim edges (`None` if blank).
+  * **Work Keys (`normalize_work_key` & `build_work_match_key`):** Canonicalize provider work IDs (`"openlibrary:/works/..."`) and compute deterministic `(title, primary_author)` fallback fingerprints for dual-key work resolution (never matching on missing titles or empty authors).
 
 ## 5. Testing Policy
-* **Core & CLI:** Keep pure unit tests for ISBN cleaning/checksums, normalization helpers, and CLI formatting in `tests/`.
-* **API Providers (Active):** `tests/test_open_library.py` uses injected `httpx.MockTransport` clients; follow the same pattern for `GoogleBooksClient` and fallback chain tests in Milestone 4+.
+* **Core & CLI:** Keep pure unit tests for ISBN cleaning/checksums, normalization helpers, fallback ordering, and CLI formatting in `tests/`.
+* **API Providers:** Use injected `httpx.MockTransport` clients in `tests/test_open_library.py`, `tests/test_google_books.py`, and cross-provider parity tests in `tests/test_providers.py`.

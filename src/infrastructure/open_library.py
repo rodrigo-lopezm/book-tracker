@@ -118,6 +118,48 @@ class OpenLibraryClient(BookProvider):
             else []
         )
 
+        raw_works = data.get("works")
+        work_id = (
+            next(
+                (
+                    entry["key"]
+                    for entry in raw_works
+                    if isinstance(entry, dict)
+                    and isinstance(entry.get("key"), str)
+                    and entry["key"].strip()
+                ),
+                None,
+            )
+            if isinstance(raw_works, list)
+            else None
+        )
+
+        raw_languages = data.get("languages")
+        language = (
+            next(
+                (
+                    entry["key"]
+                    for entry in raw_languages
+                    if isinstance(entry, dict)
+                    and isinstance(entry.get("key"), str)
+                    and entry["key"].strip()
+                ),
+                None,
+            )
+            if isinstance(raw_languages, list)
+            else None
+        )
+
+        raw_publishers = data.get("publishers")
+        publisher = (
+            next(
+                (pub for pub in raw_publishers if isinstance(pub, str) and pub.strip()),
+                None,
+            )
+            if isinstance(raw_publishers, list)
+            else None
+        )
+
         return normalize_book(
             Book(
                 isbn=clean_isbn,
@@ -125,7 +167,10 @@ class OpenLibraryClient(BookProvider):
                 publish_date=publish_date,
                 authors=[n for n in names if n],
                 genres=genres,
+                work_id=work_id,
                 cover_url=f"{COVERS_URL}/{cover_id}-{COVER_SIZE}.jpg" if cover_id else None,
+                language=language,
+                publisher=publisher,
             )
         )
 
