@@ -167,6 +167,12 @@ class GoogleBooksClient(BookProvider):
         raw_publish_date = volume_info.get("publishedDate")
         publish_date = raw_publish_date if isinstance(raw_publish_date, str) else None
 
+        raw_language = volume_info.get("language")
+        language = raw_language if isinstance(raw_language, str) else None
+
+        raw_publisher = volume_info.get("publisher")
+        publisher = raw_publisher if isinstance(raw_publisher, str) else None
+
         return normalize_book(
             Book(
                 isbn=canonical_isbn,
@@ -175,5 +181,7 @@ class GoogleBooksClient(BookProvider):
                 genres=genres,
                 publish_date=publish_date,
                 cover_url=_extract_cover_url(volume_info),
+                language=language,
+                publisher=publisher,
             )
         )

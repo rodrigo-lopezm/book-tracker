@@ -47,6 +47,7 @@ book-tracker/
 ├── scripts/                    # Standalone maintenance or seeding scripts
 ├── skills/                     # Modular domain & workflow skills loaded on demand
 │   ├── book-api-normalizer/SKILL.md
+│   ├── grill-me/SKILL.md
 │   ├── security-and-db/SKILL.md
 │   ├── verify-and-build/
 │   │   ├── SKILL.md
@@ -54,10 +55,16 @@ book-tracker/
 │   └── git-github-sync/SKILL.md
 ├── src/
 │   ├── core/
+│   │   ├── errors.py           # Domain exceptions (e.g., ConfigurationError)
 │   │   ├── interfaces.py       # Abstract contracts (e.g., BookProvider)
-│   │   ├── models.py           # Domain dataclasses (e.g., Book)
-│   │   └── utils.py            # ISBN cleaning & modulo 10/11 validation
+│   │   ├── models.py           # Domain dataclasses (Book, UserBook, Work)
+│   │   ├── normalizers.py      # Cross-provider metadata & work-key normalizers
+│   │   ├── providers.py        # Pure provider combinators (FallbackBookProvider)
+│   │   ├── utils.py            # ISBN cleaning, modulo 10/11 validation & ISBN-13 conversion
+│   │   └── validators.py       # Reading status, rating, rereads & read_date validators
 │   └── infrastructure/
+│       ├── database.py         # SQLiteBookRepository & CachedBookProvider
+│       ├── google_books.py     # GoogleBooksClient implementing BookProvider
 │       └── open_library.py     # OpenLibraryClient implementing BookProvider
 └── tests/                      # Unit & integration tests (pytest)
 ```
@@ -73,9 +80,10 @@ book-tracker/
 ---
 
 ## 5. Per-Task Agent Workflow
-1. Read `docs/PLAN.md` (and any active guide in `docs/guides/`) to confirm the current milestone.
-2. Ensure you are on an appropriate feature branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`) rather than committing directly to `main`.
-3. Load the relevant `SKILL.md` in `skills/` before modifying API adapters, database code, security logic, or Git commits.
-4. Keep diffs small and well-typed (Python 3.11+ type hints).
-5. Run `uv run python skills/verify-and-build/scripts/agent_check.py` before finishing any coding task, and follow `skills/git-github-sync/SKILL.md` when committing or opening a PR.
-6. Tick completed checkboxes in `docs/PLAN.md` when a milestone is verified.
+1. Read `docs/PLAN.md` (and any active guide in `docs/guides/`) to confirm the current milestone/increment.
+2. Run a `skills/grill-me/SKILL.md` round at the start of each new increment to pressure-test scope, assumptions, and edge cases before writing implementation code.
+3. Ensure you are on an appropriate feature branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`) rather than committing directly to `main`.
+4. Load the relevant `SKILL.md` in `skills/` before modifying API adapters, database code, security logic, or Git commits.
+5. Keep diffs small and well-typed (Python 3.11+ type hints).
+6. Run `uv run python skills/verify-and-build/scripts/agent_check.py` before finishing any coding task, and follow `skills/git-github-sync/SKILL.md` when committing or opening a PR.
+7. Tick completed checkboxes in `docs/PLAN.md` when an increment is verified.

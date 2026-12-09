@@ -4,11 +4,14 @@ from collections.abc import Iterator
 import pytest
 
 from src.core.interfaces import BookProvider
-from src.core.models import Book, UserBook
+from src.core.models import Book, UserBook, Work, WorkRanking
 from src.infrastructure.database import CachedBookProvider, SQLiteBookRepository
 
 VALID_ISBN = "9780044403371"
 SECOND_ISBN = "9780441172719"
+THIRD_ISBN = "9780451524935"
+FOURTH_ISBN = "9788499890944"
+FIFTH_ISBN = "9780804429573"
 
 
 @pytest.fixture
@@ -327,3 +330,393 @@ def test_cached_provider_matches_isbn10_query_with_isbn13_provider_response(
     assert first_result == provider_book
     assert second_result == provider_book
     assert source.requested_isbns == ["0441172717"]
+
+
+def test_book_round_trip_preserves_edition_and_work_fields(
+    repository: SQLiteBookRepository,
+) -> None:
+    book = Book(
+        isbn=THIRD_ISBN,
+        title="1984",
+        authors=["George Orwell"],
+        genres=["Classics", "Science Fiction"],
+        publish_date="1949-06-08",
+        work_id="openlibrary:/works/OL1168083W",
+        cover_url="https://example.test/1984.jpg",
+        language="en",
+        publisher="Signet Classics",
+    )
+
+    repository.save_book(book)
+
+    assert repository.get_book_by_isbn(THIRD_ISBN) == book
+    work = repository.get_work_for_isbn(THIRD_ISBN)
+    assert work == Work(
+        id=1,
+        canonical_title="1984",
+        authors=["George Orwell"],
+        genres=["Classics", "Science Fiction"],
+        first_publish_date="1949-06-08",
+        external_key="openlibrary:/works/OL1168083W",
+        match_key="1984|george orwell",
+    )
+
+
+def test_dual_key_work_resolution_converges_and_backfills_across_providers(
+    repository: SQLiteBookRepository,
+) -> None:
+    # 1. Google Books saves Dune (English, no Open Library work key)
+    repository.save_book(
+        Book(
+            isbn=SECOND_ISBN,
+            title="Dune (Deluxe Edition)",
+            authors=["Frank Herbert"],
+            genres=["Science Fiction"],
+            publish_date="1990",
+            language="en",
+            publisher="Ace Books",
+        )
+    )
+    # 2. Open Library saves another English edition (matches via match_key, backfills external_key)
+    repository.save_book(
+        Book(
+            isbn=FIFTH_ISBN,
+            title="Dune",
+            authors=["Frank Herbert"],
+            genres=["Classics", "Science Fiction"],
+            publish_date="1965-08-01",
+            work_id="/works/OL893415W",
+            language="en",
+            publisher="Chilton Books",
+        )
+    )
+    # 3. Open Library saves Spanish edition (matches directly via backfilled external_key)
+    repository.save_book(
+        Book(
+            isbn=FOURTH_ISBN,
+            title="Duna",
+            authors=["Frank Herbert"],
+            genres=["Science Fiction"],
+            publish_date="2020",
+            work_id="openlibrary:/works/OL893415W",
+            language="es",
+            publisher="Debolsillo",
+        )
+    )
+
+    works = repository.list_works()
+    assert len(works) == 1
+    work = works[0]
+    assert work.external_key == "openlibrary:/works/OL893415W"
+    assert work.genres == ["Classics", "Science Fiction"]
+    assert work.first_publish_date == "1965-08-01"
+
+    editions = repository.get_work_editions(work.id)
+    assert [edition.isbn for edition in editions] == [SECOND_ISBN, FIFTH_ISBN, FOURTH_ISBN]
+    assert [edition.language for edition in editions] == ["en", "en", "es"]
+    assert all(edition.work_id == "openlibrary:/works/OL893415W" for edition in editions)
+
+
+def test_incomplete_or_distinct_books_do_not_falsely_merge(
+    repository: SQLiteBookRepository,
+) -> None:
+    repository.save_book(Book(isbn=VALID_ISBN, title="Unknown title", authors=[]))
+    repository.save_book(Book(isbn=SECOND_ISBN, title="Unknown title", authors=[]))
+    repository.save_book(Book(isbn=THIRD_ISBN, title="1984", authors=["George Orwell"]))
+    repository.save_book(Book(isbn=FOURTH_ISBN, title="Animal Farm", authors=["George Orwell"]))
+
+    assert len(repository.list_works()) == 4
+
+
+def test_link_edition_to_work_relinks_and_cleans_up_orphaned_work(
+    repository: SQLiteBookRepository,
+) -> None:
+    repository.save_book(
+        Book(
+            isbn=THIRD_ISBN,
+            title="The Name of the Wind",
+            authors=["Patrick Rothfuss"],
+            genres=["Fantasy"],
+            publish_date="2007",
+            language="en",
+        )
+    )
+    repository.save_book(
+        Book(
+            isbn=FOURTH_ISBN,
+            title="El nombre del viento",
+            authors=["Patrick Rothfuss"],
+            genres=["Classics", "Fantasy"],
+            publish_date="2009",
+            work_id="openlibrary:/works/OL8479867W",
+            language="es",
+        )
+    )
+    en_work = repository.get_work_for_isbn(THIRD_ISBN)
+    es_work = repository.get_work_for_isbn(FOURTH_ISBN)
+    assert en_work is not None and es_work is not None and en_work.id != es_work.id
+
+    repository.link_edition_to_work(FOURTH_ISBN, en_work.id)
+
+    assert repository.get_work_by_id(es_work.id) is None
+    updated_work = repository.get_work_by_id(en_work.id)
+    assert updated_work is not None
+    assert updated_work.external_key == "openlibrary:/works/OL8479867W"
+    assert updated_work.genres == ["Classics", "Fantasy"]
+    assert len(repository.get_work_editions(en_work.id)) == 2
+
+    with pytest.raises(ValueError, match="invalid ISBN"):
+        repository.link_edition_to_work("bad-isbn", en_work.id)
+    with pytest.raises(ValueError, match="not found"):
+        repository.link_edition_to_work(FIFTH_ISBN, en_work.id)
+    with pytest.raises(ValueError, match="not found"):
+        repository.link_edition_to_work(THIRD_ISBN, 99999)
+
+
+def test_link_edition_to_work_keeps_old_work_when_other_editions_remain(
+    repository: SQLiteBookRepository,
+) -> None:
+    repository.save_book(
+        Book(
+            isbn=THIRD_ISBN,
+            title="The Hobbit",
+            authors=["J. R. R. Tolkien"],
+            work_id="openlibrary:/works/OL262758W",
+            language="en",
+        )
+    )
+    repository.save_book(
+        Book(
+            isbn=FOURTH_ISBN,
+            title="El Hobbit",
+            authors=["J. R. R. Tolkien"],
+            work_id="openlibrary:/works/OL262758W",
+            language="es",
+        )
+    )
+    repository.save_book(
+        Book(
+            isbn=FIFTH_ISBN,
+            title="The Silmarillion",
+            authors=["J. R. R. Tolkien"],
+            language="en",
+        )
+    )
+    hobbit_work = repository.get_work_for_isbn(THIRD_ISBN)
+    silm_work = repository.get_work_for_isbn(FIFTH_ISBN)
+    assert hobbit_work is not None and silm_work is not None
+
+    repository.link_edition_to_work(FOURTH_ISBN, silm_work.id)
+
+    kept_old_work = repository.get_work_by_id(hobbit_work.id)
+    updated_target = repository.get_work_by_id(silm_work.id)
+    assert kept_old_work is not None
+    assert kept_old_work.external_key == "openlibrary:/works/OL262758W"
+    assert [edition.isbn for edition in repository.get_work_editions(hobbit_work.id)] == [
+        THIRD_ISBN
+    ]
+    assert updated_target is not None
+    assert updated_target.external_key is None
+    assert len(repository.get_work_editions(silm_work.id)) == 2
+
+
+def test_merge_works_combines_editions_metadata_and_handles_self_merge(
+    repository: SQLiteBookRepository,
+) -> None:
+    repository.save_book(
+        Book(
+            isbn=THIRD_ISBN,
+            title="The Fellowship of the Ring",
+            authors=["J. R. R. Tolkien"],
+            genres=["Fantasy"],
+            publish_date="1954",
+            language="en",
+        )
+    )
+    repository.save_book(
+        Book(
+            isbn=FOURTH_ISBN,
+            title="La Comunidad del Anillo",
+            authors=["J. R. R. Tolkien"],
+            genres=["Classics"],
+            publish_date="1978",
+            work_id="openlibrary:/works/OL27448W",
+            language="es",
+        )
+    )
+    target = repository.get_work_for_isbn(THIRD_ISBN)
+    source = repository.get_work_for_isbn(FOURTH_ISBN)
+    assert target is not None and source is not None
+
+    merged = repository.merge_works(source.id, target.id)
+    assert merged.id == target.id
+    assert merged.external_key == "openlibrary:/works/OL27448W"
+    assert merged.genres == ["Classics", "Fantasy"]
+    assert merged.first_publish_date == "1954"
+    assert repository.get_work_by_id(source.id) is None
+    assert len(repository.get_work_editions(target.id)) == 2
+    assert repository.merge_works(target.id, target.id) == merged
+
+    with pytest.raises(ValueError, match="not found"):
+        repository.merge_works(99999, target.id)
+
+
+def test_merge_works_preserves_target_external_key_when_both_works_have_keys(
+    repository: SQLiteBookRepository,
+) -> None:
+    repository.save_book(
+        Book(
+            isbn=THIRD_ISBN,
+            title="1984",
+            authors=["George Orwell"],
+            work_id="openlibrary:/works/OL1168083W",
+            language="en",
+        )
+    )
+    repository.save_book(
+        Book(
+            isbn=FOURTH_ISBN,
+            title="Nineteen Eighty-Four",
+            authors=["George Orwell"],
+            work_id="openlibrary:/works/OL9999999W",
+            language="en",
+        )
+    )
+    target = repository.get_work_for_isbn(THIRD_ISBN)
+    source = repository.get_work_for_isbn(FOURTH_ISBN)
+    assert target is not None and source is not None
+
+    merged = repository.merge_works(source.id, target.id)
+    assert merged.external_key == "openlibrary:/works/OL1168083W"
+    assert repository.get_work_by_id(source.id) is None
+    assert len(repository.get_work_editions(target.id)) == 2
+
+
+def test_list_user_work_rankings_aggregates_across_editions(
+    repository: SQLiteBookRepository,
+) -> None:
+    en_1984_id = repository.save_book(
+        Book(
+            isbn=THIRD_ISBN,
+            title="1984",
+            authors=["George Orwell"],
+            genres=["Science Fiction"],
+            publish_date="1949",
+            work_id="openlibrary:/works/OL1168083W",
+            language="en",
+        )
+    )
+    es_1984_id = repository.save_book(
+        Book(
+            isbn=FOURTH_ISBN,
+            title="1984",
+            authors=["George Orwell"],
+            genres=["Classics"],
+            publish_date="2013",
+            work_id="openlibrary:/works/OL1168083W",
+            language="es",
+        )
+    )
+    # Extra untracked edition of 1984 in catalog
+    repository.save_book(
+        Book(
+            isbn=FIFTH_ISBN,
+            title="1984",
+            authors=["George Orwell"],
+            work_id="openlibrary:/works/OL1168083W",
+            language="fr",
+        )
+    )
+    hobbit_id = repository.save_book(
+        Book(
+            isbn=VALID_ISBN,
+            title="The Hobbit",
+            authors=["J. R. R. Tolkien"],
+            genres=["Fantasy"],
+            publish_date="1937",
+            language="en",
+        )
+    )
+
+    repository.save_user_book("local", en_1984_id, status="completed", rating=5, rereads=1)
+    repository.save_user_book("local", es_1984_id, status="completed", rating=4, rereads=2)
+    repository.save_user_book("local", hobbit_id, status="to_read", rating=None, rereads=0)
+    repository.save_user_book("other", hobbit_id, status="completed", rating=5, rereads=4)
+
+    rankings = repository.list_user_work_rankings("local")
+    assert len(rankings) == 2
+    first, second = rankings
+    assert isinstance(first, WorkRanking)
+    assert first.work.canonical_title == "1984"
+    assert first.edition_count == 3
+    assert first.tracked_editions == 2
+    assert first.best_rating == 5
+    assert first.average_rating == 4.5
+    assert first.total_rereads == 3
+    assert first.isbns == sorted([THIRD_ISBN, FOURTH_ISBN])
+
+    assert second.work.canonical_title == "The Hobbit"
+    assert second.best_rating is None
+    assert second.average_rating is None
+    assert second.tracked_editions == 1
+    assert second.total_rereads == 0
+
+
+def test_repository_migrates_legacy_catalog_rows_and_backfills_works(tmp_path) -> None:
+    db_path = tmp_path / "legacy_m4.db"
+    conn = sqlite3.connect(db_path)
+    with conn:
+        conn.executescript(
+            """
+            CREATE TABLE books_catalog (
+                id INTEGER PRIMARY KEY,
+                isbn TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                authors TEXT NOT NULL,
+                genres TEXT,
+                publish_date TEXT,
+                cover_url TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE user_books (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                book_id INTEGER NOT NULL REFERENCES books_catalog(id) ON DELETE CASCADE,
+                status TEXT NOT NULL DEFAULT 'to_read',
+                rating INTEGER,
+                rereads INTEGER NOT NULL DEFAULT 0 CHECK (rereads >= 0),
+                notes TEXT,
+                read_date TEXT
+            );
+            CREATE VIRTUAL TABLE books_catalog_fts
+            USING fts5(title, content='books_catalog', content_rowid='id');
+            CREATE TRIGGER books_catalog_ai AFTER INSERT ON books_catalog BEGIN
+                INSERT INTO books_catalog_fts(rowid, title) VALUES (new.id, new.title);
+            END;
+            INSERT INTO books_catalog (isbn, title, authors, genres, publish_date)
+            VALUES (
+                '9780451524935',
+                '  1984  ',
+                '["Orwell, George"]',
+                '["Protected DAISY", "Fiction", "Sci-Fi", "Classics"]',
+                'June 8, 1949'
+            );
+            INSERT INTO user_books (user_id, book_id, status, rating, rereads)
+            VALUES ('local', 1, 'completed', 5, 1);
+            """
+        )
+    conn.close()
+
+    with SQLiteBookRepository(db_path) as repo:
+        work = repo.get_work_for_isbn(THIRD_ISBN)
+        rankings = repo.list_user_work_rankings("local")
+        fts_matches = repo.search_by_title("1984")
+        assert work is not None
+        assert work.canonical_title == "1984"
+        assert work.authors == ["George Orwell"]
+        assert work.genres == ["Classics", "Science Fiction"]
+        assert work.first_publish_date == "1949-06-08"
+        assert work.match_key == "1984|george orwell"
+        assert len(rankings) == 1
+        assert rankings[0].best_rating == 5
+        assert [book.isbn for book in fts_matches] == [THIRD_ISBN]

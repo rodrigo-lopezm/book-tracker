@@ -51,27 +51,25 @@ This document merges the original milestones from `context.md` with the long-ter
 ---
 
 ## Milestone 5: Decoupled Backend API (FastAPI)
-**Goal:** Expose a paginated, filterable, and secured REST API.
-- [ ] **Works vs. Editions Modeling (Post-MVP):** Separate the canonical literary piece (`works`, e.g., *1984* regardless of language or publisher) from specific ISBN editions (`editions`, capturing language, publisher/editorial, and edition-specific cover) so rankings and reading history aggregate cleanly at the work level while preserving exact ISBN edition details.
-- [ ] Create `src/api/` with FastAPI endpoints (`GET/POST/PUT/DELETE /api/books`).
-- [ ] Support combined filters (`title`, `author`, `genre`, `min_rating`) and mandatory server-side pagination (`limit`, `offset`).
-- [ ] Add *rate limiting* (`slowapi`) and strict CORS configuration.
-- [ ] Support switching between SQLite (local/self-hosted) and PostgreSQL (cloud) via `DATABASE_URL` in `.env`.
+**Goal:** Model works vs. editions cleanly and expose a paginated, filterable, and secured REST API across small, verifiable increments.
+- [x] **5.1 — Works vs. Editions Modeling (`src/core/`, `src/infrastructure/`):** Separate the canonical literary piece (`works`, e.g., *1984* regardless of language or publisher) from ISBN-specific editions (capturing language, publisher/editorial, and edition-specific cover) across domain models, API clients, and SQLite so rankings and reading history aggregate at the work level while preserving exact ISBN edition details.
+- [ ] **5.2 — Core FastAPI CRUD Endpoints (`src/api/`):** Create the FastAPI application, Pydantic request/response schemas, dependency wiring, and `GET/POST/PUT/DELETE /api/books` endpoints backed by the repository and fallback provider chain, with `TestClient` tests.
+- [ ] **5.3 — Combined Filtering, Sorting & Pagination (`src/infrastructure/`, `src/api/`):** Add combined filters (`title`, `author`, `genre`, `status`, `min_rating`), deterministic sorting, and mandatory server-side pagination (`limit`, `offset`) with total counts and integration tests.
+- [ ] **5.4 — API Hardening & `DATABASE_URL` Portability (`src/api/`, `src/infrastructure/`):** Add rate limiting (`slowapi`), strict allowlist CORS configuration, and `DATABASE_URL` support switching cleanly between local SQLite (self-hosted) and PostgreSQL (cloud).
 
 ---
 
 ## Milestone 6: Interactive Frontend & Views
-**Goal:** Build a visual library interface on top of the API.
-- [ ] Base the UI on a **Stitch** design mockup and implement the decoupled web frontend (React/Next.js) from it.
-- [ ] Toggleable views: **Cover Grid (YouTube-thumbnail style)** and **Sortable Table View**.
-- [ ] Reactive search bar and combined filter controls.
+**Goal:** Build a visual library interface on top of the API based on a **Stitch** design mockup.
+- [ ] **6.1 — Stitch Mockup & Frontend Foundation:** Design the UI in **Stitch**, scaffold the decoupled web frontend (React/Next.js), and wire typed API client calls against the FastAPI backend.
+- [ ] **6.2 — Library Views (Cover Grid & Sortable Table):** Implement toggleable **Cover Grid (YouTube-thumbnail style)** and **Sortable Table View**, edition/work detail views, and in-place reading status/rating updates.
+- [ ] **6.3 — Reactive Search, Combined Filters & Add-Book Flow:** Add reactive search bar, combined filter controls (`genre`, `status`, `min_rating`, `author`), and ISBN lookup / manual-entry UI flow.
 
 ---
 
 ## Milestone 7: Analytics, Security, Deployment & GDPR
 **Goal:** Publish the official hosted instance safely and sustainably alongside self-hosting docs.
-- [ ] Reading analytics dashboard (top authors, genre breakdown, monthly/yearly pace, rereads).
-- [ ] User authentication: **Argon2** password hashing and JWT sessions in `HttpOnly` + `Secure` + `SameSite` cookies (or OAuth with GitHub/Google/Providers).
-- [ ] Environment-driven quotas (active only when `OFFICIAL_CLOUD_MODE=true`; unrestricted for personal self-hosting).
-- [ ] Legal compliance (Spain / EU): cookie consent banner, Privacy Policy (GDPR/ARCO), Terms & Conditions, and non-commercial license in `docs/LEGAL_GDPR.md`.
-- [ ] Complete self-hosting guide (`Docker Compose`) and free-tier deployment (Supabase/Neon, Render/Fly.io, Vercel/Netlify + Cloudflare).
+- [ ] **7.1 — User Authentication & Sessions:** Implement **Argon2** password hashing and JWT sessions in `HttpOnly` + `Secure` + `SameSite` cookies (and/or OAuth with GitHub/Google), scoping all API operations to the authenticated user.
+- [ ] **7.2 — Reading Analytics Dashboard:** Build work- and edition-level analytics (top authors, genre breakdown, monthly/yearly pace, rereads, and rankings).
+- [ ] **7.3 — Cloud Quotas & Legal/GDPR Compliance:** Add environment-driven quotas (active only when `OFFICIAL_CLOUD_MODE=true`; unrestricted for personal self-hosting) and complete Spain/EU legal compliance (`docs/LEGAL_GDPR.md`, cookie consent banner, Privacy Policy, GDPR/ARCO export/erasure, Terms & Conditions, and non-commercial license).
+- [ ] **7.4 — Self-Hosting & Cloud Deployment:** Complete self-hosting guide (`Docker Compose`) and free-tier deployment setup (Supabase/Neon, Render/Fly.io, Vercel/Netlify + Cloudflare).

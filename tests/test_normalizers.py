@@ -2,12 +2,16 @@ import pytest
 
 from src.core.models import Book
 from src.core.normalizers import (
+    build_work_match_key,
     normalize_author,
     normalize_authors,
     normalize_book,
     normalize_genres,
+    normalize_language,
     normalize_publish_date,
+    normalize_publisher,
     normalize_title,
+    normalize_work_key,
 )
 
 
@@ -218,6 +222,83 @@ def test_normalize_genres(raw_genres, expected):
     assert normalize_genres(raw_genres) == expected
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("   ", None),
+        ("/languages/eng", "en"),
+        ("/languages/spa", "es"),
+        ("/languages/fre", "fr"),
+        ("/languages/ger", "de"),
+        ("/languages/und", None),
+        ("en", "en"),
+        ("EN-US", "en"),
+        ("pt_BR", "pt"),
+        ("Español", "es"),
+        ("English", "en"),
+        ("catalán", "ca"),
+        ("unknown", None),
+        ("klingon", None),
+    ],
+)
+def test_normalize_language(raw, expected):
+    assert normalize_language(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("   ", None),
+        ("  Ace Books  ", "Ace Books"),
+        ("Penguin Books Inc.", "Penguin Books Inc."),
+        ("  Debolsillo, ", "Debolsillo"),
+        ("George Allen & Unwin;", "George Allen & Unwin"),
+    ],
+)
+def test_normalize_publisher(raw, expected):
+    assert normalize_publisher(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("   ", None),
+        ("/works/OL262758W", "openlibrary:/works/OL262758W"),
+        (" /works/OL262758W/ ", "openlibrary:/works/OL262758W"),
+        ("OpenLibrary:/works/OL262758W", "openlibrary:/works/OL262758W"),
+        ("custom:work-1", "custom:work-1"),
+    ],
+)
+def test_normalize_work_key(raw, expected):
+    assert normalize_work_key(raw) == expected
+
+
+def test_build_work_match_key_converges_across_editions_and_rejects_incomplete():
+    assert build_work_match_key(
+        "The Hobbit: Or There and Back Again",
+        ["Tolkien, J. R. R."],
+    ) == build_work_match_key(
+        "Hobbit (Illustrated Edition)",
+        ["J.R.R. Tolkien"],
+    )
+    assert build_work_match_key("El Quijote", ["Miguel de Cervantes"]) == (
+        "quijote|miguel de cervantes"
+    )
+    assert build_work_match_key("1984", ["George Orwell"]) != build_work_match_key(
+        "Animal Farm",
+        ["George Orwell"],
+    )
+    assert build_work_match_key("", ["George Orwell"]) == ""
+    assert build_work_match_key("Unknown title", ["George Orwell"]) == ""
+    assert build_work_match_key("1984", []) == ""
+
+
 def test_normalize_book_canonicalizes_all_filterable_fields():
     raw_book = Book(
         isbn="044-117 271-7",
@@ -225,7 +306,10 @@ def test_normalize_book_canonicalizes_all_filterable_fields():
         authors=["Herbert, Frank", "Frank Herbert"],
         genres=["Fiction", "Grim", "Fiction / Science Fiction / Space Opera", "Protected DAISY"],
         publish_date="August 1, 1965",
+        work_id="/works/OL893415W",
         cover_url="  https://example.test/dune.jpg  ",
+        language="/languages/eng",
+        publisher="  Chilton Books, ",
     )
 
     assert normalize_book(raw_book) == Book(
@@ -234,5 +318,8 @@ def test_normalize_book_canonicalizes_all_filterable_fields():
         authors=["Frank Herbert"],
         genres=["Horror & Dark", "Science Fiction"],
         publish_date="1965-08-01",
+        work_id="openlibrary:/works/OL893415W",
         cover_url="https://example.test/dune.jpg",
+        language="en",
+        publisher="Chilton Books",
     )

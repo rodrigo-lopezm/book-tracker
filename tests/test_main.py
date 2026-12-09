@@ -40,6 +40,27 @@ def test_format_book_displays_book_details() -> None:
     )
 
 
+def test_format_book_includes_optional_edition_details() -> None:
+    book = Book(
+        isbn="9780451524935",
+        title="1984",
+        authors=["George Orwell"],
+        genres=["Classics", "Science Fiction"],
+        publish_date="1949",
+        language="en",
+        publisher="Signet Classics",
+    )
+
+    assert cli.format_book(book) == (
+        "Title: 1984\n"
+        "Author(s): George Orwell\n"
+        "Publish date: 1949\n"
+        "Genre(s): Classics, Science Fiction\n"
+        "Language: en\n"
+        "Publisher: Signet Classics"
+    )
+
+
 def test_format_book_uses_unknown_for_missing_details() -> None:
     book = Book(
         isbn="9780044403371",

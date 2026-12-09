@@ -422,6 +422,207 @@ def normalize_genres(raw_genres: Sequence[str | None] | None) -> list[str]:
     return sorted(matched)
 
 
+_PUBLISHER_EDGE_CHARS = string.whitespace + ",;:"
+_UNKNOWN_LANGUAGE_CODES = frozenset({"und", "mul", "zxx", "unknown", "none", "n a"})
+_LANGUAGE_ALIASES: dict[str, str] = {
+    "eng": "en",
+    "english": "en",
+    "ingles": "en",
+    "spa": "es",
+    "spanish": "es",
+    "espanol": "es",
+    "castellano": "es",
+    "fre": "fr",
+    "fra": "fr",
+    "french": "fr",
+    "frances": "fr",
+    "ger": "de",
+    "deu": "de",
+    "german": "de",
+    "aleman": "de",
+    "ita": "it",
+    "italian": "it",
+    "italiano": "it",
+    "por": "pt",
+    "portuguese": "pt",
+    "portugues": "pt",
+    "jpn": "ja",
+    "japanese": "ja",
+    "japones": "ja",
+    "chi": "zh",
+    "zho": "zh",
+    "chinese": "zh",
+    "chino": "zh",
+    "rus": "ru",
+    "russian": "ru",
+    "ruso": "ru",
+    "kor": "ko",
+    "korean": "ko",
+    "coreano": "ko",
+    "dut": "nl",
+    "nld": "nl",
+    "dutch": "nl",
+    "neerlandes": "nl",
+    "pol": "pl",
+    "polish": "pl",
+    "polaco": "pl",
+    "swe": "sv",
+    "swedish": "sv",
+    "sueco": "sv",
+    "cat": "ca",
+    "catalan": "ca",
+    "glg": "gl",
+    "galician": "gl",
+    "gallego": "gl",
+    "baq": "eu",
+    "eus": "eu",
+    "basque": "eu",
+    "euskera": "eu",
+    "ara": "ar",
+    "arabic": "ar",
+    "arabe": "ar",
+    "lat": "la",
+    "latin": "la",
+    "gre": "el",
+    "ell": "el",
+    "greek": "el",
+    "griego": "el",
+    "tur": "tr",
+    "turkish": "tr",
+    "turco": "tr",
+    "ukr": "uk",
+    "ukrainian": "uk",
+    "ucraniano": "uk",
+    "hin": "hi",
+    "hindi": "hi",
+    "heb": "he",
+    "hebrew": "he",
+    "hebreo": "he",
+    "cze": "cs",
+    "ces": "cs",
+    "czech": "cs",
+    "dan": "da",
+    "danish": "da",
+    "fin": "fi",
+    "finnish": "fi",
+    "nor": "no",
+    "nob": "no",
+    "nno": "no",
+    "norwegian": "no",
+    "rum": "ro",
+    "ron": "ro",
+    "romanian": "ro",
+    "hun": "hu",
+    "hungarian": "hu",
+}
+_EDITION_NOISE_KEYWORDS = (
+    "edition",
+    "edicion",
+    "illustrated",
+    "ilustrada",
+    "annotated",
+    "unabridged",
+    "abridged",
+    "paperback",
+    "hardcover",
+    "deluxe",
+    "collector",
+    "anniversary",
+    "reissue",
+    "reprint",
+    "classics",
+    "bilingual",
+    "complete",
+    "spanish",
+    "english",
+    "french",
+)
+_PARENTHETICAL_RE = re.compile(r"\(([^()]*)\)|\[([^\[\]]*)\]")
+_LEADING_ARTICLE_RE = re.compile(r"^(?:the|a|an|el|la|los|las|un|una)\s+(.+)$")
+
+
+def normalize_language(raw: str | None) -> str | None:
+    if not isinstance(raw, str):
+        return None
+
+    cleaned = _strip_accents(raw).strip()
+    if not cleaned:
+        return None
+
+    if "/" in cleaned:
+        cleaned = cleaned.rsplit("/", 1)[-1].strip()
+
+    primary = re.split(r"[-_]", cleaned, maxsplit=1)[0].strip()
+    normalized = re.sub(r"[^a-z]+", " ", primary).strip()
+    if not normalized or normalized in _UNKNOWN_LANGUAGE_CODES:
+        return None
+
+    if normalized in _LANGUAGE_ALIASES:
+        return _LANGUAGE_ALIASES[normalized]
+
+    if len(normalized) == 2 and normalized.isalpha():
+        return normalized
+
+    return None
+
+
+def normalize_publisher(raw: str | None) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = " ".join(raw.split()).strip(_PUBLISHER_EDGE_CHARS)
+    return cleaned or None
+
+
+def normalize_work_key(raw: str | None) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip().rstrip("/")
+    if not cleaned:
+        return None
+    if cleaned.lower().startswith("openlibrary:/works/"):
+        suffix = cleaned[len("openlibrary:") :]
+        return f"openlibrary:{suffix}"
+    if cleaned.startswith("/works/"):
+        return f"openlibrary:{cleaned}"
+    return cleaned
+
+
+def _strip_edition_parentheticals(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        inner = (match.group(1) or match.group(2) or "").strip()
+        if any(keyword in inner for keyword in _EDITION_NOISE_KEYWORDS):
+            return " "
+        return match.group(0)
+
+    stripped = _PARENTHETICAL_RE.sub(_replace, text).strip()
+    return stripped or text
+
+
+def build_work_match_key(title: str | None, authors: Sequence[str | None] | None) -> str:
+    clean_title = normalize_title(title)
+    clean_authors = normalize_authors(authors)
+    if clean_title == "Unknown title" or not clean_authors:
+        return ""
+
+    title_ascii = _strip_accents(clean_title)
+    if ":" in title_ascii:
+        before_colon = title_ascii.split(":", 1)[0].strip()
+        if re.search(r"[a-z0-9]", before_colon):
+            title_ascii = before_colon
+
+    title_ascii = _strip_edition_parentheticals(title_ascii)
+    normalized_title = re.sub(r"[^a-z0-9]+", " ", title_ascii).strip()
+    article_match = _LEADING_ARTICLE_RE.fullmatch(normalized_title)
+    if article_match:
+        normalized_title = article_match.group(1).strip()
+
+    normalized_author = re.sub(r"[^a-z0-9]+", " ", _strip_accents(clean_authors[0])).strip()
+    if not normalized_title or not normalized_author:
+        return ""
+
+    return f"{normalized_title}|{normalized_author}"
+
+
 def normalize_book(book: Book) -> Book:
     isbn = to_isbn13(book.isbn) if validate_isbn(book.isbn) else clean_isbn(book.isbn)
     cover_url = book.cover_url.strip() or None if isinstance(book.cover_url, str) else None
@@ -431,7 +632,9 @@ def normalize_book(book: Book) -> Book:
         authors=normalize_authors(book.authors),
         genres=normalize_genres(book.genres),
         publish_date=normalize_publish_date(book.publish_date),
-        work_id=book.work_id,
+        work_id=normalize_work_key(book.work_id),
         cover_url=cover_url,
         literary_form=book.literary_form,
+        language=normalize_language(book.language),
+        publisher=normalize_publisher(book.publisher),
     )

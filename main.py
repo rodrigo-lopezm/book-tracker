@@ -36,7 +36,17 @@ def format_book(book: Book) -> str:
     title = book.title or "Unknown"
     publish_date = book.publish_date or "Unknown"
     genres = ", ".join(genre for genre in (book.genres or []) if genre) or "Unknown"
-    return f"Title: {title}\nAuthor(s): {authors}\nPublish date: {publish_date}\nGenre(s): {genres}"
+    lines = [
+        f"Title: {title}",
+        f"Author(s): {authors}",
+        f"Publish date: {publish_date}",
+        f"Genre(s): {genres}",
+    ]
+    if book.language:
+        lines.append(f"Language: {book.language}")
+    if book.publisher:
+        lines.append(f"Publisher: {book.publisher}")
+    return "\n".join(lines)
 
 
 def format_user_book(record: UserBook) -> str:
