@@ -125,7 +125,7 @@ def test_get_by_isbn_success_full_data():
     assert book.title == "The Fellowship of the Ring"
     assert book.publish_date == "1954"
     assert book.authors == ["J. R. R. Tolkien"]
-    assert book.genres == ["Fantasy", "Adventure"]
+    assert book.genres == ["Fantasy"]
     assert book.cover_url == f"{COVERS_URL}/12345-{COVER_SIZE}.jpg"
     assert len(requested_urls) == 2
 
@@ -149,19 +149,32 @@ def test_get_by_isbn_cleans_formatted_isbn():
 
 
 def test_get_by_isbn_success_isbn10():
-    """Supports valid 10-digit ISBNs."""
+    """Supports valid 10-digit ISBNs and canonicalizes returned Book.isbn to ISBN-13."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == f"/isbn/{VALID_ISBN10}.json":
-            return httpx.Response(200, json={"title": "Dune", "authors": []})
+            return httpx.Response(
+                200,
+                json={
+                    "title": "  Dune  ",
+                    "publish_date": "August 1, 1965",
+                    "authors": [{"key": "/authors/OL1A"}],
+                    "subjects": ["Protected DAISY", "Fiction", "Dark", "Science Fiction"],
+                },
+            )
+        if request.url.path == "/authors/OL1A.json":
+            return httpx.Response(200, json={"name": "Herbert, Frank"})
         return httpx.Response(404)
 
     client = OpenLibraryClient(client=build_mock_client(handler))
     book = client.get_by_isbn(VALID_ISBN10)
 
     assert book is not None
-    assert book.isbn == VALID_ISBN10
+    assert book.isbn == "9780441172719"
     assert book.title == "Dune"
+    assert book.authors == ["Frank Herbert"]
+    assert book.publish_date == "1965-08-01"
+    assert book.genres == ["Horror & Dark", "Science Fiction"]
 
 
 # ============================================================================

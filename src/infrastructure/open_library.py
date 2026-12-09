@@ -10,6 +10,7 @@ import src.core.utils as utils
 from src.core.errors import ConfigurationError
 from src.core.interfaces import BookProvider
 from src.core.models import Book
+from src.core.normalizers import normalize_book
 
 DEFAULT_USER_AGENT = "BookTracker/1.0 (unconfigured@example.com)"
 COVERS_URL = "https://covers.openlibrary.org/b/id"
@@ -105,7 +106,7 @@ class OpenLibraryClient(BookProvider):
         )  # -1 means "no cover"
 
         raw_title = data.get("title")
-        title = raw_title if isinstance(raw_title, str) and raw_title.strip() else "Unknown title"
+        title = raw_title if isinstance(raw_title, str) else ""
 
         raw_publish_date = data.get("publish_date")
         publish_date = raw_publish_date if isinstance(raw_publish_date, str) else None
@@ -117,13 +118,15 @@ class OpenLibraryClient(BookProvider):
             else []
         )
 
-        return Book(
-            isbn=clean_isbn,
-            title=title,
-            publish_date=publish_date,
-            authors=[n for n in names if n],
-            genres=genres,
-            cover_url=f"{COVERS_URL}/{cover_id}-{COVER_SIZE}.jpg" if cover_id else None,
+        return normalize_book(
+            Book(
+                isbn=clean_isbn,
+                title=title,
+                publish_date=publish_date,
+                authors=[n for n in names if n],
+                genres=genres,
+                cover_url=f"{COVERS_URL}/{cover_id}-{COVER_SIZE}.jpg" if cover_id else None,
+            )
         )
 
 

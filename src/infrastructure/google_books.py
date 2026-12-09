@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 import src.core.utils as utils
 from src.core.interfaces import BookProvider
 from src.core.models import Book
-from src.core.normalizers import normalize_authors, normalize_genres
+from src.core.normalizers import normalize_book
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -148,38 +148,32 @@ class GoogleBooksClient(BookProvider):
             return None
 
         raw_title = volume_info.get("title")
-        title = (
-            raw_title.strip()
-            if isinstance(raw_title, str) and raw_title.strip()
-            else "Unknown title"
-        )
+        title = raw_title if isinstance(raw_title, str) else ""
 
         raw_authors = volume_info.get("authors")
         authors = (
-            normalize_authors([author for author in raw_authors if isinstance(author, str)])
+            [author for author in raw_authors if isinstance(author, str)]
             if isinstance(raw_authors, list)
             else []
         )
 
         raw_categories = volume_info.get("categories")
         genres = (
-            normalize_genres([category for category in raw_categories if isinstance(category, str)])
+            [category for category in raw_categories if isinstance(category, str)]
             if isinstance(raw_categories, list)
             else []
         )
 
         raw_publish_date = volume_info.get("publishedDate")
-        publish_date = (
-            raw_publish_date.strip()
-            if isinstance(raw_publish_date, str) and raw_publish_date.strip()
-            else None
-        )
+        publish_date = raw_publish_date if isinstance(raw_publish_date, str) else None
 
-        return Book(
-            isbn=canonical_isbn,
-            title=title,
-            authors=authors,
-            genres=genres,
-            publish_date=publish_date,
-            cover_url=_extract_cover_url(volume_info),
+        return normalize_book(
+            Book(
+                isbn=canonical_isbn,
+                title=title,
+                authors=authors,
+                genres=genres,
+                publish_date=publish_date,
+                cover_url=_extract_cover_url(volume_info),
+            )
         )
