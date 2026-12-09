@@ -258,12 +258,20 @@ def _validate_user_book_fields(
 
 
 class SQLiteBookRepository:
-    def __init__(self, database_path: str | Path = DEFAULT_DATABASE_PATH) -> None:
+    def __init__(
+        self,
+        database_path: str | Path = DEFAULT_DATABASE_PATH,
+        *,
+        check_same_thread: bool = True,
+    ) -> None:
         self.database_path = str(database_path)
         if self.database_path != ":memory:":
             Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
 
-        self._connection = sqlite3.connect(self.database_path)
+        self._connection = sqlite3.connect(
+            self.database_path,
+            check_same_thread=check_same_thread,
+        )
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
         self._connection.executescript(_SCHEMA)
@@ -746,6 +754,73 @@ class SQLiteBookRepository:
             (clean_user_id,),
         ).fetchall()
         return [_user_book_from_row(row) for row in rows]
+
+    def update_user_book(
+        self,
+        user_id: str,
+        isbn: str,
+        *,
+        status: str = "to_read",
+        rating: int | None = None,
+        rereads: int = 0,
+        notes: str | None = None,
+        read_date: str | None = None,
+    ) -> UserBook | None:
+        (
+            clean_user_id,
+            validated_status,
+            validated_rating,
+            validated_rereads,
+            clean_notes,
+            validated_read_date,
+        ) = _validate_user_book_fields(user_id, status, rating, rereads, notes, read_date)
+        if not validate_isbn(isbn):
+            return None
+
+        canonical_isbn = to_isbn13(isbn)
+        with self._connection:
+            cursor = self._connection.execute(
+                """
+                UPDATE user_books
+                SET status = ?,
+                    rating = ?,
+                    rereads = ?,
+                    notes = ?,
+                    read_date = ?
+                WHERE user_id = ?
+                  AND book_id = (SELECT id FROM books_catalog WHERE isbn = ?)
+                """,
+                (
+                    validated_status,
+                    validated_rating,
+                    validated_rereads,
+                    clean_notes,
+                    validated_read_date,
+                    clean_user_id,
+                    canonical_isbn,
+                ),
+            )
+            if cursor.rowcount == 0:
+                return None
+
+        return self.get_user_book_by_isbn(clean_user_id, canonical_isbn)
+
+    def delete_user_book(self, user_id: str, isbn: str) -> bool:
+        clean_user_id = _validate_user_id(user_id)
+        if not validate_isbn(isbn):
+            return False
+
+        canonical_isbn = to_isbn13(isbn)
+        with self._connection:
+            cursor = self._connection.execute(
+                """
+                DELETE FROM user_books
+                WHERE user_id = ?
+                  AND book_id = (SELECT id FROM books_catalog WHERE isbn = ?)
+                """,
+                (clean_user_id, canonical_isbn),
+            )
+        return cursor.rowcount > 0
 
     def list_user_work_rankings(self, user_id: str) -> list[WorkRanking]:
         clean_user_id = _validate_user_id(user_id)

@@ -21,6 +21,8 @@ This project uses **`uv`** exclusively for Python dependency and virtual environ
   `uv add <package>` / `uv add --dev <package>`
 * Run the interactive CLI:
   `uv run python main.py`
+* Run the FastAPI server locally:
+  `uv run uvicorn src.api.app:app --reload`
 * Run the full verification gate (imports, Ruff, pytest, offline CLI smoke check):
   `uv run python skills/verify-and-build/scripts/agent_check.py`
 * Run test suite or linter individually:
@@ -34,7 +36,7 @@ This project uses **`uv`** exclusively for Python dependency and virtual environ
 book-tracker/
 ├── AGENTS.md                   # Global rules & agent workflow (this file)
 ├── README.md                   # Overview, setup, and self-hosting philosophy
-├── pyproject.toml              # Dependencies (httpx, python-dotenv, pytest, ruff)
+├── pyproject.toml              # Dependencies (fastapi, uvicorn, httpx, python-dotenv, pytest, ruff)
 ├── uv.lock                     # Deterministic uv lockfile
 ├── main.py                     # Thin CLI entry point
 ├── .env / .env.example         # Local secrets (USER_AGENT, future DB/API keys)
@@ -44,7 +46,7 @@ book-tracker/
 │   ├── PLAN.md                 # Phased roadmap & live progress tracker
 │   ├── guides/                 # Step-by-step feature guides (e.g., cli-interaction.md)
 │   └── LEGAL_GDPR.md           # Future legal/licensing checklist
-├── scripts/                    # Standalone maintenance or seeding scripts
+├── scripts/                    # Standalone maintenance or seeding scripts (e.g., normalize_catalog.py)
 ├── skills/                     # Modular domain & workflow skills loaded on demand
 │   ├── book-api-normalizer/SKILL.md
 │   ├── grill-me/SKILL.md
@@ -54,10 +56,15 @@ book-tracker/
 │   │   └── scripts/agent_check.py
 │   └── git-github-sync/SKILL.md
 ├── src/
+│   ├── api/
+│   │   ├── app.py              # FastAPI app factory & ASGI entry point
+│   │   ├── dependencies.py     # Per-request repo, provider chain & user scoping
+│   │   ├── schemas.py          # Pydantic request/response contracts
+│   │   └── routes/             # /api/books and /api/works routers
 │   ├── core/
 │   │   ├── errors.py           # Domain exceptions (e.g., ConfigurationError)
 │   │   ├── interfaces.py       # Abstract contracts (e.g., BookProvider)
-│   │   ├── models.py           # Domain dataclasses (Book, UserBook, Work)
+│   │   ├── models.py           # Domain dataclasses (Book, UserBook, Work, WorkRanking)
 │   │   ├── normalizers.py      # Cross-provider metadata & work-key normalizers
 │   │   ├── providers.py        # Pure provider combinators (FallbackBookProvider)
 │   │   ├── utils.py            # ISBN cleaning, modulo 10/11 validation & ISBN-13 conversion

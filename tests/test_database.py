@@ -720,3 +720,42 @@ def test_repository_migrates_legacy_catalog_rows_and_backfills_works(tmp_path) -
         assert len(rankings) == 1
         assert rankings[0].best_rating == 5
         assert [book.isbn for book in fts_matches] == [THIRD_ISBN]
+
+
+def test_update_and_delete_user_book_affect_only_target_user_record(
+    repository: SQLiteBookRepository,
+) -> None:
+    book_id = repository.save_book(
+        Book(isbn=SECOND_ISBN, title="Dune", authors=["Frank Herbert"], language="en")
+    )
+    repository.save_user_book("local", book_id, status="to_read")
+    repository.save_user_book("other", book_id, status="completed", rating=5)
+
+    updated = repository.update_user_book(
+        "local",
+        "044-117 271-7",
+        status="completed",
+        rating=4,
+        rereads=1,
+        notes="  Great sci-fi  ",
+        read_date="August 1, 2025",
+    )
+    assert updated is not None
+    assert updated.status == "completed"
+    assert updated.rating == 4
+    assert updated.rereads == 1
+    assert updated.notes == "Great sci-fi"
+    assert updated.read_date == "2025-08-01"
+
+    assert repository.update_user_book("local", THIRD_ISBN, status="reading") is None
+    assert repository.update_user_book("local", "not-an-isbn", status="reading") is None
+
+    assert repository.delete_user_book("local", "0441172717") is True
+    assert repository.delete_user_book("local", SECOND_ISBN) is False
+    assert repository.delete_user_book("local", "not-an-isbn") is False
+
+    # Shared catalog, work, and other user's tracking record must remain intact.
+    assert repository.get_user_book_by_isbn("local", SECOND_ISBN) is None
+    assert repository.get_user_book_by_isbn("other", SECOND_ISBN) is not None
+    assert repository.get_book_by_isbn(SECOND_ISBN) is not None
+    assert repository.get_work_for_isbn(SECOND_ISBN) is not None
