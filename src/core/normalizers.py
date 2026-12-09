@@ -309,7 +309,10 @@ def _format_year_month(year: int, month: int) -> str | None:
     return f"{year:04d}-{month:02d}"
 
 
-def normalize_publish_date(raw: str | None) -> str | None:
+_EXACT_YEAR_RE = re.compile(r"^(\d{4})$")
+
+
+def normalize_date(raw: str | None, *, allow_fuzzy_year: bool = False) -> str | None:
     if not isinstance(raw, str):
         return None
 
@@ -352,12 +355,24 @@ def normalize_publish_date(raw: str | None) -> str | None:
         month_name, year_str = named_my.groups()
         return _format_year_month(int(year_str), _MONTH_NAMES[month_name])
 
-    for match in _YEAR_RE.finditer(ascii_text):
-        year = int(match.group(1))
+    exact_year = _EXACT_YEAR_RE.fullmatch(ascii_text)
+    if exact_year:
+        year = int(exact_year.group(1))
         if _MIN_PUBLISH_YEAR <= year <= _MAX_PUBLISH_YEAR:
             return f"{year:04d}"
+        return None
+
+    if allow_fuzzy_year:
+        for match in _YEAR_RE.finditer(ascii_text):
+            year = int(match.group(1))
+            if _MIN_PUBLISH_YEAR <= year <= _MAX_PUBLISH_YEAR:
+                return f"{year:04d}"
 
     return None
+
+
+def normalize_publish_date(raw: str | None) -> str | None:
+    return normalize_date(raw, allow_fuzzy_year=True)
 
 
 def _match_canonical_genres(normalized: str) -> set[str]:

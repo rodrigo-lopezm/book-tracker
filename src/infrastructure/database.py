@@ -5,8 +5,14 @@ from types import TracebackType
 from typing import Self, cast
 
 from src.core.interfaces import BookProvider
-from src.core.models import Book
+from src.core.models import Book, ReadingStatus, UserBook
 from src.core.utils import clean_isbn, to_isbn13, validate_isbn
+from src.core.validators import (
+    validate_rating,
+    validate_read_date,
+    validate_reading_status,
+    validate_rereads,
+)
 
 DEFAULT_DATABASE_PATH = Path("data") / "books.db"
 
@@ -26,13 +32,14 @@ CREATE TABLE IF NOT EXISTS user_books (
     id INTEGER PRIMARY KEY,
     user_id TEXT NOT NULL,
     book_id INTEGER NOT NULL REFERENCES books_catalog(id) ON DELETE CASCADE,
-    status TEXT,
-    rating INTEGER,
+    status TEXT NOT NULL DEFAULT 'to_read',
+    rating INTEGER CHECK (rating IS NULL OR (rating BETWEEN 1 AND 5)),
     rereads INTEGER NOT NULL DEFAULT 0 CHECK (rereads >= 0),
     notes TEXT,
     read_date TEXT
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_books_user_book ON user_books(user_id, book_id);
 CREATE INDEX IF NOT EXISTS idx_user_books_user_id ON user_books(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_books_book_id ON user_books(book_id);
 CREATE INDEX IF NOT EXISTS idx_user_books_rating ON user_books(rating);
@@ -54,6 +61,24 @@ CREATE TRIGGER IF NOT EXISTS books_catalog_au AFTER UPDATE OF title ON books_cat
     VALUES ('delete', old.id, old.title);
     INSERT INTO books_catalog_fts(rowid, title) VALUES (new.id, new.title);
 END;
+"""
+
+_USER_BOOK_SELECT = """
+SELECT user_books.id AS user_book_id,
+       user_books.user_id,
+       user_books.status,
+       user_books.rating,
+       user_books.rereads,
+       user_books.notes,
+       user_books.read_date,
+       books_catalog.isbn,
+       books_catalog.title,
+       books_catalog.authors,
+       books_catalog.genres,
+       books_catalog.publish_date,
+       books_catalog.cover_url
+FROM user_books
+JOIN books_catalog ON books_catalog.id = user_books.book_id
 """
 
 
@@ -84,6 +109,51 @@ def _book_from_row(row: sqlite3.Row) -> Book:
         genres=_decode_genres(row["genres"]),
         publish_date=row["publish_date"],
         cover_url=row["cover_url"],
+    )
+
+
+def _user_book_from_row(row: sqlite3.Row) -> UserBook:
+    return UserBook(
+        id=int(row["user_book_id"]),
+        user_id=row["user_id"],
+        book=_book_from_row(row),
+        status=validate_reading_status(row["status"]),
+        rating=validate_rating(row["rating"]),
+        rereads=validate_rereads(row["rereads"]),
+        notes=row["notes"],
+        read_date=row["read_date"],
+    )
+
+
+def _validate_user_id(user_id: str) -> str:
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise ValueError("user_id must not be empty.")
+    return user_id.strip()
+
+
+def _validate_user_book_fields(
+    user_id: str,
+    status: str,
+    rating: int | None,
+    rereads: int,
+    notes: str | None,
+    read_date: str | None,
+) -> tuple[str, ReadingStatus, int | None, int, str | None, str | None]:
+    clean_user_id = _validate_user_id(user_id)
+    validated_status = validate_reading_status(status)
+    validated_rating = validate_rating(rating)
+    validated_rereads = validate_rereads(rereads)
+    if notes is not None and not isinstance(notes, str):
+        raise ValueError("Notes must be a string or None.")
+    clean_notes = notes.strip() or None if notes is not None else None
+    validated_read_date = validate_read_date(read_date)
+    return (
+        clean_user_id,
+        validated_status,
+        validated_rating,
+        validated_rereads,
+        clean_notes,
+        validated_read_date,
     )
 
 
@@ -163,14 +233,20 @@ class SQLiteBookRepository:
         self,
         user_id: str,
         book_id: int,
-        status: str | None = None,
+        status: str = "to_read",
         rating: int | None = None,
         rereads: int = 0,
         notes: str | None = None,
         read_date: str | None = None,
     ) -> int:
-        if not user_id.strip():
-            raise ValueError("user_id must not be empty.")
+        (
+            clean_user_id,
+            validated_status,
+            validated_rating,
+            validated_rereads,
+            clean_notes,
+            validated_read_date,
+        ) = _validate_user_book_fields(user_id, status, rating, rereads, notes, read_date)
 
         with self._connection:
             cursor = self._connection.execute(
@@ -180,12 +256,94 @@ class SQLiteBookRepository:
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (user_id, book_id, status, rating, rereads, notes, read_date),
+                (
+                    clean_user_id,
+                    book_id,
+                    validated_status,
+                    validated_rating,
+                    validated_rereads,
+                    clean_notes,
+                    validated_read_date,
+                ),
             )
 
         if cursor.lastrowid is None:
             raise sqlite3.IntegrityError("User book insert did not return a row ID.")
         return cursor.lastrowid
+
+    def save_user_book(
+        self,
+        user_id: str,
+        book_id: int,
+        status: str = "to_read",
+        rating: int | None = None,
+        rereads: int = 0,
+        notes: str | None = None,
+        read_date: str | None = None,
+    ) -> int:
+        (
+            clean_user_id,
+            validated_status,
+            validated_rating,
+            validated_rereads,
+            clean_notes,
+            validated_read_date,
+        ) = _validate_user_book_fields(user_id, status, rating, rereads, notes, read_date)
+
+        with self._connection:
+            self._connection.execute(
+                """
+                INSERT INTO user_books (
+                    user_id, book_id, status, rating, rereads, notes, read_date
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, book_id) DO UPDATE SET
+                    status = excluded.status,
+                    rating = excluded.rating,
+                    rereads = excluded.rereads,
+                    notes = excluded.notes,
+                    read_date = excluded.read_date
+                """,
+                (
+                    clean_user_id,
+                    book_id,
+                    validated_status,
+                    validated_rating,
+                    validated_rereads,
+                    clean_notes,
+                    validated_read_date,
+                ),
+            )
+            row = self._connection.execute(
+                "SELECT id FROM user_books WHERE user_id = ? AND book_id = ?",
+                (clean_user_id, book_id),
+            ).fetchone()
+
+        if row is None:
+            raise sqlite3.IntegrityError("User book save completed without a record row.")
+        return int(row["id"])
+
+    def get_user_book_by_isbn(self, user_id: str, isbn: str) -> UserBook | None:
+        clean_user_id = _validate_user_id(user_id)
+        if not validate_isbn(isbn):
+            return None
+
+        canonical_isbn = to_isbn13(isbn)
+        row = self._connection.execute(
+            f"{_USER_BOOK_SELECT} WHERE user_books.user_id = ? AND books_catalog.isbn = ?",
+            (clean_user_id, canonical_isbn),
+        ).fetchone()
+        return _user_book_from_row(row) if row is not None else None
+
+    def list_user_books(self, user_id: str) -> list[UserBook]:
+        clean_user_id = _validate_user_id(user_id)
+        rows = self._connection.execute(
+            f"{_USER_BOOK_SELECT} "
+            "WHERE user_books.user_id = ? "
+            "ORDER BY books_catalog.title COLLATE NOCASE ASC, user_books.id ASC",
+            (clean_user_id,),
+        ).fetchall()
+        return [_user_book_from_row(row) for row in rows]
 
     def search_by_title(self, query: str) -> list[Book]:
         query = query.strip()

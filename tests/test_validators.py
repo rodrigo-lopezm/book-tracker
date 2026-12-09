@@ -3,6 +3,7 @@ import pytest
 from src.core.validators import (
     VALID_READING_STATUSES,
     validate_rating,
+    validate_read_date,
     validate_reading_status,
     validate_rereads,
 )
@@ -50,6 +51,43 @@ def test_validate_rereads_accepts_non_negative_integers(rereads):
 def test_validate_rereads_rejects_invalid_values(rereads):
     with pytest.raises(ValueError):
         validate_rereads(rereads)
+
+
+@pytest.mark.parametrize(
+    ("read_date", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("   ", None),
+        ("2025-08-01", "2025-08-01"),
+        ("August 1, 2025", "2025-08-01"),
+        ("1 de agosto de 2025", "2025-08-01"),
+        ("2025-08", "2025-08"),
+        ("August 2025", "2025-08"),
+        ("2025", "2025"),
+    ],
+)
+def test_validate_read_date_normalizes_valid_or_blank_values(read_date, expected):
+    assert validate_read_date(read_date) == expected
+
+
+@pytest.mark.parametrize(
+    "read_date",
+    [
+        "yesterday",
+        "2024-02-30",
+        "2023-02-29",
+        "01/02/2020",
+        "2024-2025",
+        "not a date 2025",
+        "3000",
+        12345,
+        True,
+    ],
+)
+def test_validate_read_date_rejects_invalid_values(read_date):
+    with pytest.raises(ValueError):
+        validate_read_date(read_date)
 
 
 def test_valid_reading_statuses_lists_the_canonical_values():
