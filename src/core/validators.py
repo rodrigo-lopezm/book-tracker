@@ -1,6 +1,6 @@
-from typing import Literal
+from src.core.models import ReadingStatus
+from src.core.normalizers import normalize_date
 
-ReadingStatus = Literal["to_read", "reading", "completed", "abandoned"]
 VALID_READING_STATUSES: tuple[ReadingStatus, ...] = (
     "to_read",
     "reading",
@@ -34,3 +34,21 @@ def validate_rereads(rereads: int) -> int:
     if isinstance(rereads, bool) or not isinstance(rereads, int) or rereads < 0:
         raise ValueError("Rereads must be a non-negative integer.")
     return rereads
+
+
+def validate_read_date(read_date: str | None) -> str | None:
+    if read_date is None:
+        return None
+    if not isinstance(read_date, str):
+        raise ValueError("Read date must be a string or None.")
+
+    stripped = read_date.strip()
+    if not stripped:
+        return None
+
+    normalized = normalize_date(stripped, allow_fuzzy_year=False)
+    if normalized is None:
+        raise ValueError(
+            f"Invalid read date {read_date!r}; expected an unambiguous date (e.g., YYYY-MM-DD)."
+        )
+    return normalized

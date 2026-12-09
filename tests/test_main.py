@@ -5,7 +5,7 @@ import pytest
 
 import main as cli
 from src.core.interfaces import BookProvider
-from src.core.models import Book
+from src.core.models import Book, UserBook
 from src.infrastructure.database import CachedBookProvider, SQLiteBookRepository
 
 
@@ -51,6 +51,34 @@ def test_format_book_uses_unknown_for_missing_details() -> None:
 
     assert cli.format_book(book) == (
         "Title: Unknown\nAuthor(s): Unknown\nPublish date: Unknown\nGenre(s): Unknown"
+    )
+
+
+def test_format_user_book_displays_personal_reading_fields() -> None:
+    record = UserBook(
+        id=1,
+        user_id="local",
+        book=Book(
+            isbn="9780441172719",
+            title="Dune",
+            authors=["Frank Herbert"],
+            genres=["Science Fiction"],
+            publish_date="1965-08-01",
+        ),
+        status="completed",
+        rating=5,
+        rereads=1,
+        notes="Masterpiece",
+        read_date="2025-08-01",
+    )
+
+    assert cli.format_user_book(record) == (
+        "Title: Dune\n"
+        "Author(s): Frank Herbert\n"
+        "Publish date: 1965-08-01\n"
+        "Genre(s): Science Fiction\n"
+        "Status: completed | Rating: 5/5 | Rereads: 1 | Read date: 2025-08-01\n"
+        "Notes: Masterpiece"
     )
 
 
@@ -100,7 +128,31 @@ def test_prompt_manual_book_cancels_on_blank_title(
     assert "Manual entry canceled." in captured_text(capsys)
 
 
-def test_run_cli_continues_after_invalid_and_not_found(
+def test_prompt_user_book_validates_and_keeps_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    responses = iter(["y", "completed", "5", "1", "2025-08-01", "Great read"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(responses))
+
+    result = cli.prompt_user_book()
+
+    assert result == cli.ReadingRecordInput(
+        status="completed",
+        rating=5,
+        rereads=1,
+        notes="Great read",
+        read_date="2025-08-01",
+    )
+
+    invalid_responses = iter(["y", "finished", "", "", "", ""])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(invalid_responses))
+
+    assert cli.prompt_user_book() is None
+    assert "Invalid reading record:" in captured_text(capsys)
+
+
+def test_run_cli_continues_after_invalid_choice_and_invalid_or_missing_isbn(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -112,17 +164,14 @@ def test_run_cli_continues_after_invalid_and_not_found(
         publish_date="1965",
     )
     provider = StubProvider([None, book])
-    responses = iter(["not an ISBN", "978-0-04-440337-1", "0441172717", "q"])
-
-    def next_input(_prompt: str = "") -> str:
-        return next(responses)
-
-    monkeypatch.setattr("builtins.input", next_input)
+    responses = iter(["9", "1", "not an ISBN", "1", "978-0-04-440337-1", "1", "0441172717", "q"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(responses))
 
     cli.run_cli(provider)
 
     output = captured_text(capsys)
     assert provider.requested_isbns == ["978-0-04-440337-1", "0441172717"]
+    assert "Invalid choice." in output
     assert "Invalid ISBN" in output
     assert "Book not found or lookup failed." in output
     assert "Title: Dune" in output
@@ -130,20 +179,38 @@ def test_run_cli_continues_after_invalid_and_not_found(
     assert "Goodbye." in output
 
 
-def test_run_cli_saves_manual_entry_and_serves_subsequent_lookup_from_cache(
+def test_run_cli_saves_manual_entry_tracks_updates_lists_and_searches(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     source = StubProvider([None])
     responses = iter(
         [
+            "2",  # empty library
+            "1",  # lookup + manual entry + track
             "044-117 271-7",
             "y",
             "Dune",
             "Herbert, Frank",
             "August 1, 1965",
             "Science Fiction",
+            "y",
+            "reading",
+            "",
+            "",
+            "",
+            "Started today",
+            "1",  # cached lookup + update existing record
             "9780441172719",
+            "y",
+            "completed",
+            "5",
+            "1",
+            "2025-09-10",
+            "Finished and loved it",
+            "2",  # list library
+            "3",  # FTS5 title search
+            "Dune",
             "q",
         ]
     )
@@ -151,33 +218,45 @@ def test_run_cli_saves_manual_entry_and_serves_subsequent_lookup_from_cache(
 
     with SQLiteBookRepository(":memory:") as repository:
         provider = CachedBookProvider(source, repository)
-        cli.run_cli(provider, save_book=repository.save_book)
-        stored = repository.get_book_by_isbn("0441172717")
+        cli.run_cli(provider, repository=repository)
+        stored_record = repository.get_user_book_by_isbn("local", "0441172717")
 
     output = captured_text(capsys)
     assert source.requested_isbns == ["0441172717"]
-    assert stored == Book(
-        isbn="9780441172719",
-        title="Dune",
-        authors=["Frank Herbert"],
-        genres=["Science Fiction"],
-        publish_date="1965-08-01",
+    assert stored_record == UserBook(
+        id=1,
+        user_id="local",
+        book=Book(
+            isbn="9780441172719",
+            title="Dune",
+            authors=["Frank Herbert"],
+            genres=["Science Fiction"],
+            publish_date="1965-08-01",
+        ),
+        status="completed",
+        rating=5,
+        rereads=1,
+        notes="Finished and loved it",
+        read_date="2025-09-10",
     )
-    assert output.count("Title: Dune") == 2
-    assert "Genre(s): Science Fiction" in output
+    assert "Your library is empty." in output
+    assert "Reading record saved." in output
+    assert "Status: completed | Rating: 5/5 | Rereads: 1 | Read date: 2025-09-10" in output
+    assert "Notes: Finished and loved it" in output
 
 
-def test_run_cli_skips_saving_when_manual_entry_declined(
+def test_run_cli_search_reports_no_matches(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    provider = StubProvider([None])
-    saved: list[Book] = []
-    responses = iter(["9780044403371", "n", "q"])
+    provider = StubProvider([])
+    responses = iter(["3", "Nonexistent", "q"])
     monkeypatch.setattr("builtins.input", lambda _prompt="": next(responses))
 
-    cli.run_cli(provider, save_book=saved.append)
+    with SQLiteBookRepository(":memory:") as repository:
+        cli.run_cli(provider, repository=repository)
 
-    assert saved == []
+    assert "No matching books found." in captured_text(capsys)
 
 
 @pytest.mark.parametrize("exit_error", [KeyboardInterrupt, EOFError])
@@ -187,23 +266,25 @@ def test_run_cli_handles_terminal_exit_during_manual_entry(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     provider = StubProvider([None])
-    saved: list[Book] = []
     step = 0
 
     def interrupting_input(_prompt: str = "") -> str:
         nonlocal step
         step += 1
         if step == 1:
-            return "9780044403371"
+            return "1"
         if step == 2:
+            return "9780044403371"
+        if step == 3:
             return "y"
         raise exit_error
 
     monkeypatch.setattr("builtins.input", interrupting_input)
 
-    cli.run_cli(provider, save_book=saved.append)
+    with SQLiteBookRepository(":memory:") as repository:
+        cli.run_cli(provider, repository=repository)
+        assert repository.get_book_by_isbn("9780044403371") is None
 
-    assert saved == []
     assert "Goodbye." in captured_text(capsys)
 
 
@@ -214,11 +295,7 @@ def test_run_cli_quits_without_lookup(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     provider = StubProvider([])
-
-    def fixed_input(_prompt: str = "") -> str:
-        return response
-
-    monkeypatch.setattr("builtins.input", fixed_input)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": response)
 
     cli.run_cli(provider)
 
@@ -287,9 +364,12 @@ def test_main_wires_fallback_chain_and_closes_resources(
 
     captured: dict[str, object] = {}
 
-    def fake_run_cli(provider: BookProvider, save_book: object = None) -> None:
+    def fake_run_cli(
+        provider: BookProvider,
+        repository: SQLiteBookRepository | None = None,
+    ) -> None:
         captured["provider"] = provider
-        captured["save_book"] = save_book
+        captured["repository"] = repository
         captured["result"] = provider.get_by_isbn("0441172717")
 
     monkeypatch.setattr(cli, "OpenLibraryClient", FakeOpenLibrary)
@@ -300,7 +380,7 @@ def test_main_wires_fallback_chain_and_closes_resources(
     cli.main()
 
     assert isinstance(captured["provider"], CachedBookProvider)
-    assert callable(captured["save_book"])
+    assert isinstance(captured["repository"], SQLiteBookRepository)
     assert captured["result"] == Book(
         isbn="9780441172719",
         title="Dune",
