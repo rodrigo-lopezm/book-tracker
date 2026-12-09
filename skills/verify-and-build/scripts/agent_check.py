@@ -52,6 +52,7 @@ def main() -> int:
         SRC / "core" / "utils.py",
         SRC / "core" / "validators.py",
         SRC / "infrastructure" / "database.py",
+        SRC / "infrastructure" / "google_books.py",
         SRC / "infrastructure" / "open_library.py",
     ]
     missing = [str(p.relative_to(ROOT)) for p in required if not p.exists()]
@@ -73,7 +74,8 @@ def main() -> int:
             (
                 "import src.core.errors, src.core.interfaces, src.core.models, src.core.utils, "
                 "src.core.normalizers, src.core.validators, "
-                "src.infrastructure.database, src.infrastructure.open_library; "
+                "src.infrastructure.database, src.infrastructure.google_books, "
+                "src.infrastructure.open_library; "
                 "print('All core and infrastructure modules imported successfully.')"
             ),
         ],
