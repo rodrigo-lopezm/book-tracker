@@ -320,3 +320,59 @@ def test_get_by_isbn_does_not_leak_api_key_in_error_logs(caplog: pytest.LogCaptu
         assert client.get_by_isbn(VALID_ISBN13) is None
 
     assert secret_key not in caplog.text
+
+
+def test_get_by_isbn_normalizes_publish_date_and_multi_genre_categories() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "totalItems": 1,
+                "items": [
+                    {
+                        "volumeInfo": {
+                            "title": "The Blade Itself",
+                            "authors": ["Abercrombie, Joe"],
+                            "publishedDate": "May 2006",
+                            "categories": ["Fiction / Dark Fantasy / Grimdark"],
+                        }
+                    }
+                ],
+            },
+        )
+
+    client = GoogleBooksClient(client=build_mock_client(handler))
+    book = client.get_by_isbn(VALID_ISBN13)
+
+    assert book == Book(
+        isbn=VALID_ISBN13,
+        title="The Blade Itself",
+        authors=["Joe Abercrombie"],
+        genres=["Fantasy", "Horror & Dark"],
+        publish_date="2006-05",
+        cover_url=None,
+    )
+
+
+def test_get_by_isbn_drops_invalid_calendar_publish_date() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "totalItems": 1,
+                "items": [
+                    {
+                        "volumeInfo": {
+                            "title": "Bad Date Book",
+                            "publishedDate": "2024-02-30",
+                        }
+                    }
+                ],
+            },
+        )
+
+    client = GoogleBooksClient(client=build_mock_client(handler))
+    book = client.get_by_isbn(VALID_ISBN13)
+
+    assert book is not None
+    assert book.publish_date is None

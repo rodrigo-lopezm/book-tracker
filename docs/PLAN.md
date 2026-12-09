@@ -45,13 +45,14 @@ This document merges the original milestones from `context.md` with the long-ter
 **Goal:** Add personal reading metadata, improve catalog coverage, and standardize inconsistent API data across small, verifiable increments.
 - [x] **4.1 — Pure Normalization & Domain Rules (`src/core/`):** Normalize author names (`"Last, First"` -> `"First Last"`, whitespace cleanup, deduplication), map BISAC/subject tags to a clean canonical genre list, define allowed reading statuses (`to_read`, `reading`, `completed`, `abandoned`) and rating validation, and decide on ISBN-10 -> ISBN-13 canonicalization with pure unit tests.
 - [x] **4.2 — Google Books Provider (`src/infrastructure/google_books.py`):** Implement `GoogleBooksClient(BookProvider)` with local ISBN validation, optional `GOOGLE_BOOKS_API_KEY` support, author/genre normalization, and mocked HTTP tests (`httpx.MockTransport`).
-- [ ] **4.3 — Provider Fallback Chain & Manual Entry (`src/core/`, `src/infrastructure/`, `main.py`):** Wire `Local DB -> Open Library -> Google Books -> Manual Entry`, prompting for manual book metadata only when all providers miss, with fallback-order unit tests.
+- [x] **4.3 — Provider Fallback Chain & Manual Entry (`src/core/`, `src/infrastructure/`, `main.py`):** Wire `Local DB -> Open Library -> Google Books -> Manual Entry`, prompting for manual book metadata only when all providers miss, with fallback-order unit tests.
 - [ ] **4.4 — Personal Reading Records in DB & CLI (`src/infrastructure/database.py`, `main.py`):** Extend `SQLiteBookRepository` and the CLI flow to save, update, and list `user_books` (status, rating, rereads, notes, `read_date`) plus local title search, with integration and CLI tests.
 
 ---
 
 ## Milestone 5: Decoupled Backend API (FastAPI)
 **Goal:** Expose a paginated, filterable, and secured REST API.
+- [ ] **Works vs. Editions Modeling (Post-MVP):** Separate the canonical literary piece (`works`, e.g., *1984* regardless of language or publisher) from specific ISBN editions (`editions`, capturing language, publisher/editorial, and edition-specific cover) so rankings and reading history aggregate cleanly at the work level while preserving exact ISBN edition details.
 - [ ] Create `src/api/` with FastAPI endpoints (`GET/POST/PUT/DELETE /api/books`).
 - [ ] Support combined filters (`title`, `author`, `genre`, `min_rating`) and mandatory server-side pagination (`limit`, `offset`).
 - [ ] Add *rate limiting* (`slowapi`) and strict CORS configuration.
@@ -61,7 +62,7 @@ This document merges the original milestones from `context.md` with the long-ter
 
 ## Milestone 6: Interactive Frontend & Views
 **Goal:** Build a visual library interface on top of the API.
-- [ ] Rapid prototype (Streamlit) or direct decoupled web frontend (React/Next.js).
+- [ ] Base the UI on a **Stitch** design mockup and implement the decoupled web frontend (React/Next.js) from it.
 - [ ] Toggleable views: **Cover Grid (YouTube-thumbnail style)** and **Sortable Table View**.
 - [ ] Reactive search bar and combined filter controls.
 
@@ -70,7 +71,7 @@ This document merges the original milestones from `context.md` with the long-ter
 ## Milestone 7: Analytics, Security, Deployment & GDPR
 **Goal:** Publish the official hosted instance safely and sustainably alongside self-hosting docs.
 - [ ] Reading analytics dashboard (top authors, genre breakdown, monthly/yearly pace, rereads).
-- [ ] User authentication: **Argon2** password hashing and JWT sessions in `HttpOnly` + `Secure` + `SameSite` cookies.
+- [ ] User authentication: **Argon2** password hashing and JWT sessions in `HttpOnly` + `Secure` + `SameSite` cookies (or OAuth with GitHub/Google/Providers).
 - [ ] Environment-driven quotas (active only when `OFFICIAL_CLOUD_MODE=true`; unrestricted for personal self-hosting).
 - [ ] Legal compliance (Spain / EU): cookie consent banner, Privacy Policy (GDPR/ARCO), Terms & Conditions, and non-commercial license in `docs/LEGAL_GDPR.md`.
 - [ ] Complete self-hosting guide (`Docker Compose`) and free-tier deployment (Supabase/Neon, Render/Fly.io, Vercel/Netlify + Cloudflare).

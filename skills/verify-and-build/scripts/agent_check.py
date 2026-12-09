@@ -49,6 +49,7 @@ def main() -> int:
         SRC / "core" / "interfaces.py",
         SRC / "core" / "models.py",
         SRC / "core" / "normalizers.py",
+        SRC / "core" / "providers.py",
         SRC / "core" / "utils.py",
         SRC / "core" / "validators.py",
         SRC / "infrastructure" / "database.py",
@@ -73,7 +74,7 @@ def main() -> int:
             "-c",
             (
                 "import src.core.errors, src.core.interfaces, src.core.models, src.core.utils, "
-                "src.core.normalizers, src.core.validators, "
+                "src.core.normalizers, src.core.providers, src.core.validators, "
                 "src.infrastructure.database, src.infrastructure.google_books, "
                 "src.infrastructure.open_library; "
                 "print('All core and infrastructure modules imported successfully.')"
