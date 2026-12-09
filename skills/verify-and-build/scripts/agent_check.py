@@ -48,7 +48,9 @@ def main() -> int:
         SRC / "core" / "errors.py",
         SRC / "core" / "interfaces.py",
         SRC / "core" / "models.py",
+        SRC / "core" / "normalizers.py",
         SRC / "core" / "utils.py",
+        SRC / "core" / "validators.py",
         SRC / "infrastructure" / "database.py",
         SRC / "infrastructure" / "open_library.py",
     ]

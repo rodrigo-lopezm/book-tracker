@@ -49,11 +49,8 @@ def main() -> None:
         )
         return
 
-    repository = SQLiteBookRepository()
-    try:
+    with provider, SQLiteBookRepository() as repository:
         run_cli(CachedBookProvider(provider, repository))
-    finally:
-        repository.close()
 
 
 if __name__ == "__main__":

@@ -1,11 +1,12 @@
 import json
 import sqlite3
 from pathlib import Path
-from typing import cast
+from types import TracebackType
+from typing import Self, cast
 
 from src.core.interfaces import BookProvider
 from src.core.models import Book
-from src.core.utils import clean_isbn, validate_isbn
+from src.core.utils import clean_isbn, to_isbn13, validate_isbn
 
 DEFAULT_DATABASE_PATH = Path("data") / "books.db"
 
@@ -100,15 +101,26 @@ class SQLiteBookRepository:
     def close(self) -> None:
         self._connection.close()
 
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
     def get_book_by_isbn(self, isbn: str) -> Book | None:
         if not validate_isbn(isbn):
             return None
 
-        cleaned_isbn = clean_isbn(isbn)
+        canonical_isbn = to_isbn13(isbn)
         row = self._connection.execute(
             "SELECT isbn, title, authors, genres, publish_date, cover_url "
             "FROM books_catalog WHERE isbn = ?",
-            (cleaned_isbn,),
+            (canonical_isbn,),
         ).fetchone()
         return _book_from_row(row) if row is not None else None
 
@@ -116,7 +128,7 @@ class SQLiteBookRepository:
         if not validate_isbn(book.isbn):
             raise ValueError("Cannot save a book with an invalid ISBN.")
 
-        cleaned_isbn = clean_isbn(book.isbn)
+        canonical_isbn = to_isbn13(book.isbn)
         authors = json.dumps(book.authors, ensure_ascii=False)
         genres = json.dumps(book.genres, ensure_ascii=False) if book.genres is not None else None
 
@@ -130,7 +142,7 @@ class SQLiteBookRepository:
                 ON CONFLICT(isbn) DO NOTHING
                 """,
                 (
-                    cleaned_isbn,
+                    canonical_isbn,
                     book.title,
                     authors,
                     genres,
@@ -140,7 +152,7 @@ class SQLiteBookRepository:
             )
             row = self._connection.execute(
                 "SELECT id FROM books_catalog WHERE isbn = ?",
-                (cleaned_isbn,),
+                (canonical_isbn,),
             ).fetchone()
 
         if row is None:
@@ -206,18 +218,19 @@ class CachedBookProvider(BookProvider):
             return None
 
         cleaned_isbn = clean_isbn(isbn)
-        cached_book = self._repository.get_book_by_isbn(cleaned_isbn)
+        canonical_isbn = to_isbn13(cleaned_isbn)
+        cached_book = self._repository.get_book_by_isbn(canonical_isbn)
         if cached_book is not None:
             return cached_book
 
         book = self._source.get_by_isbn(cleaned_isbn)
         if book is None:
             return None
-        if not validate_isbn(book.isbn) or clean_isbn(book.isbn) != cleaned_isbn:
+        if not validate_isbn(book.isbn) or to_isbn13(book.isbn) != canonical_isbn:
             raise ValueError("Book provider returned a book with a mismatched ISBN.")
 
         self._repository.save_book(book)
-        cached_book = self._repository.get_book_by_isbn(cleaned_isbn)
+        cached_book = self._repository.get_book_by_isbn(canonical_isbn)
         if cached_book is None:
             raise sqlite3.IntegrityError("Saved book could not be read from the catalog.")
         return cached_book
