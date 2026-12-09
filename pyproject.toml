@@ -5,8 +5,10 @@ description = "Personal open-source book tracker and reading analytics app"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-"httpx>=0.28.0",
-"python-dotenv>=1.0.0",
+    "fastapi>=0.166.0",
+    "httpx>=0.28.0",
+    "python-dotenv>=1.0.0",
+    "uvicorn>=0.56.0",
 ]
 
 [dependency-groups]

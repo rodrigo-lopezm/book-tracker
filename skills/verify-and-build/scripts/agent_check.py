@@ -45,6 +45,11 @@ def main() -> int:
         ROOT / "pyproject.toml",
         ROOT / "uv.lock",
         ROOT / "main.py",
+        SRC / "api" / "app.py",
+        SRC / "api" / "dependencies.py",
+        SRC / "api" / "schemas.py",
+        SRC / "api" / "routes" / "books.py",
+        SRC / "api" / "routes" / "works.py",
         SRC / "core" / "errors.py",
         SRC / "core" / "interfaces.py",
         SRC / "core" / "models.py",
@@ -66,7 +71,7 @@ def main() -> int:
         f"{ROOT}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else str(ROOT)
     )
 
-    # 1. Verify core and infrastructure modules import cleanly
+    # 1. Verify core, infrastructure, and API modules import cleanly
     if not run_step(
         "Import Check",
         [
@@ -76,8 +81,9 @@ def main() -> int:
                 "import src.core.errors, src.core.interfaces, src.core.models, src.core.utils, "
                 "src.core.normalizers, src.core.providers, src.core.validators, "
                 "src.infrastructure.database, src.infrastructure.google_books, "
-                "src.infrastructure.open_library; "
-                "print('All core and infrastructure modules imported successfully.')"
+                "src.infrastructure.open_library, src.api.app, src.api.dependencies, "
+                "src.api.schemas, src.api.routes.books, src.api.routes.works; "
+                "print('All core, infrastructure, and API modules imported successfully.')"
             ),
         ],
         env,
