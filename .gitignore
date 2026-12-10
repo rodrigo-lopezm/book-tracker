@@ -27,3 +27,11 @@ dist/
 #Data
 data/*.db
 data/
+
+# Frontend (Node / Vite)
+node_modules/
+frontend/dist/
+coverage/
+
+#Design
+docs/design/

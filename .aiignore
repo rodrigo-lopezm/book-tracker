@@ -31,6 +31,9 @@ htmlcov/
 *.sqlite
 data/
 *.log
+node_modules/
+frontend/dist/
+coverage/
 
 *.jpg
 *.jpeg
@@ -38,3 +41,5 @@ data/
 *.webp
 *.ico
 *.svg
+
+!docs/design/
