@@ -66,8 +66,11 @@ This document merges the original milestones from `context.md` with the long-ter
 ## Milestone 6: Interactive Frontend & Views
 **Goal:** Build a visual library interface on top of the API based on a **Stitch** design mockup.
 - [x] **6.1 — Stitch Mockup & Frontend Foundation:** Design the UI in **Stitch**, scaffold the decoupled web frontend (React + Vite + TypeScript + Tailwind CSS in `frontend/`), wire typed API client calls against the FastAPI backend, and integrate frontend verification into `agent_check.py` and CI.
-- [x] **6.2 — Library Views (Cover Grid & Sortable Table):** Implement toggleable **Cover Grid (YouTube-thumbnail style)** and **Sortable Table View**, edition/work detail views, and in-place reading status/rating updates.
-- [ ] **6.3 — Reactive Search, Combined Filters & Add-Book Flow:** Add reactive search bar, combined filter controls (`genre`, `status`, `min_rating`, `author`), and ISBN lookup / manual-entry UI flow.
+- [x] **6.2 — Library Views (Cover Grid & Sortable Table):** Implement toggleable **Cover Grid (YouTube-thumbnail style)** and **Sortable Table View**, edition/work detail views, and in-place reading status/rating updates. Delivered: detail drawer (status, notes, rereads, rating, delete), Works & Rankings tab with lazy edition expansion, server-side sort/pagination, **0–10 half-star ratings** (`10` = 5★, `NULL` = unrated; DB/API/CLI/UI + idempotent legacy 1–5 migration), and an editorial `BookCover` placeholder for missing/broken/1×1 covers.
+- [ ] **6.3 — Reactive Search, Combined Filters & Add-Book Flow:** Add reactive search bar, combined filter controls (`genre`, `status`, `min_rating` on the 0–10 scale with half-star steps, `author`), and ISBN lookup / manual-entry UI flow.
+  - Carried over from 6.2: ID-based endpoints so ISBN-less books can be edited/deleted in the UI (currently read-only), and an optional `cover_url` input in manual entry.
+  - Deferred (post-6.3): cover supply/refresh for books without covers.
+  - On completion, run the mandatory milestone audit (`skills/codebase-auditor/SKILL.md`) before marking Milestone 6 `(Completed)`.
 
 ---
 
