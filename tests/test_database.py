@@ -1,5 +1,6 @@
 import sqlite3
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -927,3 +928,336 @@ def test_query_user_books_filters_sorts_and_paginates_deterministically(
         repository.query_user_books("local", limit=101)
     with pytest.raises(ValueError, match="offset"):
         repository.query_user_books("local", offset=-1)
+    with pytest.raises(ValueError, match="limit"):
+        repository.query_user_books("local", limit=True)
+    with pytest.raises(ValueError, match="offset"):
+        repository.query_user_books("local", offset=False)
+    with pytest.raises(ValueError, match="Rating"):
+        repository.query_user_books("local", min_rating=True)
+
+
+def test_sqlite_work_enrichment_unions_authors_across_editions(
+    repository: SQLiteBookRepository,
+) -> None:
+    repository.save_book(
+        Book(
+            isbn=THIRD_ISBN,
+            title="Good Omens",
+            authors=["Neil Gaiman"],
+            work_id="/works/OL999W",
+        )
+    )
+    repository.save_book(
+        Book(
+            isbn=FOURTH_ISBN,
+            title="Buenos presagios",
+            authors=["Terry Pratchett", "Neil Gaiman"],
+            work_id="/works/OL999W",
+        )
+    )
+    work = repository.get_work_for_isbn(THIRD_ISBN)
+    assert work is not None
+    assert work.authors == ["Neil Gaiman", "Terry Pratchett"]
+
+
+def test_sqlite_patch_user_book_and_edge_cases(repository: SQLiteBookRepository) -> None:
+    book_id = repository.save_book(Book(isbn=SECOND_ISBN, title="Dune", authors=["Frank Herbert"]))
+    repository.save_user_book(
+        "local",
+        book_id,
+        status="completed",
+        rating=5,
+        rereads=2,
+        notes="Original note",
+        read_date="2025-08-01",
+    )
+
+    # Partial update preserves omitted fields
+    patched = repository.patch_user_book("local", "0441172717", rating=4)
+    assert patched is not None
+    assert patched.status == "completed"
+    assert patched.rating == 4
+    assert patched.rereads == 2
+    assert patched.notes == "Original note"
+    assert patched.read_date == "2025-08-01"
+
+    # Explicit None clears nullable fields
+    cleared = repository.patch_user_book("local", SECOND_ISBN, notes=None, read_date=None)
+    assert cleared is not None
+    assert cleared.notes is None
+    assert cleared.read_date is None
+    assert cleared.rating == 4
+
+    # Empty patch returns unchanged record
+    noop = repository.patch_user_book("local", SECOND_ISBN)
+    assert noop == cleared
+    assert repository.patch_user_book("local", "not-an-isbn", rating=3) is None
+    assert repository.patch_user_book("local", THIRD_ISBN, rating=3) is None
+
+
+def test_sqlite_schema_constraints_cascade_fts_triggers_and_underscore_escaping(
+    repository: SQLiteBookRepository,
+) -> None:
+    book_id = repository.save_book(
+        Book(isbn=SECOND_ISBN, title="Dune_Special", authors=["Frank Herbert"])
+    )
+    repository.save_book(Book(isbn=THIRD_ISBN, title="DuneXSpecial", authors=["Frank Herbert"]))
+    repository.save_user_book("local", book_id, status="reading")
+
+    # '_' in LIKE pattern must match literal underscore, not single-char wildcard
+    matches, total = repository.query_user_books("local", title="Dune_")
+    assert total == 1
+    assert matches[0].book.isbn == SECOND_ISBN
+
+    # Raw SQL CHECK constraints reject out-of-range rating and negative rereads
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute(
+            "UPDATE user_books SET rating = 9 WHERE user_id = 'local' AND book_id = ?",
+            (book_id,),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute(
+            "UPDATE user_books SET rereads = -1 WHERE user_id = 'local' AND book_id = ?",
+            (book_id,),
+        )
+
+    # FTS5 update trigger reflects title updates and delete trigger + CASCADE cleans user_books
+    with repository._connection:
+        repository._connection.execute(
+            "UPDATE books_catalog SET title = 'Arrakis Chronicles' WHERE id = ?",
+            (book_id,),
+        )
+    assert [b.isbn for b in repository.search_by_title("Arrakis")] == [SECOND_ISBN]
+    assert repository.search_by_title("Dune_Special") == []
+
+    with repository._connection:
+        repository._connection.execute("DELETE FROM books_catalog WHERE id = ?", (book_id,))
+    assert repository.search_by_title("Arrakis") == []
+    assert repository.get_user_book_by_isbn("local", SECOND_ISBN) is None
+
+
+def test_link_edition_noop_and_merge_missing_target_error(
+    repository: SQLiteBookRepository,
+) -> None:
+    repository.save_book(Book(isbn=SECOND_ISBN, title="Dune", authors=["Frank Herbert"]))
+    work = repository.get_work_for_isbn(SECOND_ISBN)
+    assert work is not None
+
+    # Linking edition to its own current work is a safe no-op
+    repository.link_edition_to_work(SECOND_ISBN, work.id)
+    assert repository.get_work_for_isbn(SECOND_ISBN) == work
+
+    with pytest.raises(ValueError, match="not found"):
+        repository.merge_works(work.id, 999_999)
+
+
+def test_query_user_books_unrecognized_genre_returns_zero_matches(
+    repository: SQLiteBookRepository,
+) -> None:
+    other_id = repository.save_book(
+        Book(
+            isbn=SECOND_ISBN,
+            title="Collected Poems",
+            authors=["Some Poet"],
+            genres=["Other"],
+        )
+    )
+    scifi_id = repository.save_book(
+        Book(
+            isbn=THIRD_ISBN,
+            title="Dune",
+            authors=["Frank Herbert"],
+            genres=["Science Fiction"],
+        )
+    )
+    repository.save_user_book("local", other_id, status="completed", rating=4)
+    repository.save_user_book("local", scifi_id, status="completed", rating=5)
+
+    # Unrecognized genre must NOT silently map to "Other"
+    poetry_items, poetry_total = repository.query_user_books("local", genre="Poetry")
+    assert poetry_items == []
+    assert poetry_total == 0
+
+    noisy_items, noisy_total = repository.query_user_books("local", genre="Protected DAISY")
+    assert noisy_items == []
+    assert noisy_total == 0
+
+    # Explicit "Other" query matches books tagged "Other"
+    other_items, other_total = repository.query_user_books("local", genre="other")
+    assert other_total == 1
+    assert [item.book.isbn for item in other_items] == [SECOND_ISBN]
+
+    # Invalid companion filters still raise ValueError even when genre is unrecognized
+    with pytest.raises(ValueError, match="Invalid reading status"):
+        repository.query_user_books("local", genre="Poetry", status="bogus")
+    with pytest.raises(ValueError, match="Rating"):
+        repository.query_user_books("local", genre="Poetry", min_rating=9)
+
+
+def test_literary_form_and_format_persistence_filtering_and_constraint(
+    repository: SQLiteBookRepository,
+    tmp_path: Path,
+) -> None:
+    novel_id = repository.save_book(
+        Book(
+            isbn=SECOND_ISBN,
+            title="Dune",
+            authors=["Frank Herbert"],
+            literary_form="  Novel  ",
+            format="paperback",  # type: ignore[arg-type]
+        )
+    )
+    audio_id = repository.save_book(
+        Book(
+            isbn=THIRD_ISBN,
+            title="Selected Stories",
+            authors=["Jorge Luis Borges"],
+            literary_form="Short Stories",
+            format="Audiobook",
+        )
+    )
+    repository.save_user_book("local", novel_id, status="completed", rating=5)
+    repository.save_user_book("local", audio_id, status="reading")
+
+    loaded = repository.get_book_by_isbn(SECOND_ISBN)
+    assert loaded is not None
+    assert loaded.literary_form == "Novel"
+    assert loaded.format == "Paperback"
+
+    # Search by title preserves literary_form and format
+    searched = repository.search_by_title("Dune")
+    assert len(searched) == 1
+    assert searched[0].literary_form == "Novel"
+    assert searched[0].format == "Paperback"
+
+    # Filter by format and literary_form
+    paperbacks, pb_total = repository.query_user_books("local", book_format="Paperback")
+    assert pb_total == 1
+    assert paperbacks[0].book.isbn == SECOND_ISBN
+
+    stories, stories_total = repository.query_user_books("local", literary_form="short stories")
+    assert stories_total == 1
+    assert stories[0].book.isbn == THIRD_ISBN
+
+    none_items, none_total = repository.query_user_books(
+        "local", literary_form="Novel", book_format="Audiobook"
+    )
+    assert none_items == []
+    assert none_total == 0
+
+    with pytest.raises(ValueError, match="Invalid format"):
+        repository.query_user_books("local", book_format="Scroll")
+
+    with pytest.raises(ValueError, match="Invalid format"):
+        repository.save_book(
+            Book(
+                isbn=FOURTH_ISBN,
+                title="Invalid Format Book",
+                format="Scroll",  # type: ignore[arg-type]
+            )
+        )
+
+    # DB-level CHECK constraint rejects invalid format values directly
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute(
+            "UPDATE books_catalog SET format = 'Scroll' WHERE id = ?",
+            (novel_id,),
+        )
+
+    # Additive migration adds literary_form and format columns to legacy SQLite DBs
+    legacy_db = tmp_path / "legacy_pre_format.db"
+    conn = sqlite3.connect(legacy_db)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE works (
+                id INTEGER PRIMARY KEY,
+                external_key TEXT UNIQUE,
+                match_key TEXT NOT NULL DEFAULT '',
+                canonical_title TEXT NOT NULL,
+                authors TEXT NOT NULL,
+                genres TEXT NOT NULL DEFAULT '[]',
+                first_publish_date TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE books_catalog (
+                id INTEGER PRIMARY KEY,
+                isbn TEXT NOT NULL UNIQUE,
+                work_id INTEGER REFERENCES works(id),
+                title TEXT NOT NULL,
+                authors TEXT NOT NULL,
+                genres TEXT,
+                publish_date TEXT,
+                language TEXT,
+                publisher TEXT,
+                cover_url TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO books_catalog (isbn, title, authors)
+            VALUES ('9780441172719', 'Dune', '["Frank Herbert"]');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with SQLiteBookRepository(legacy_db) as migrated:
+        existing = migrated.get_book_by_isbn(SECOND_ISBN)
+        assert existing is not None
+        assert existing.literary_form is None
+        assert existing.format is None
+        migrated.save_book(
+            Book(
+                isbn=THIRD_ISBN,
+                title="1984",
+                authors=["George Orwell"],
+                literary_form="Novel",
+                format="Hardcover",
+            )
+        )
+        new_book = migrated.get_book_by_isbn(THIRD_ISBN)
+        assert new_book is not None
+        assert new_book.literary_form == "Novel"
+        assert new_book.format == "Hardcover"
+
+
+def test_sqlite_edge_cases_author_filter_earliest_date_and_patch_fields(
+    repository: SQLiteBookRepository,
+) -> None:
+    from src.infrastructure.database import _earliest_publish_date
+
+    # Same-year different-month tie-break picks the earlier date
+    assert _earliest_publish_date("1965-08-01", "1965-03-15") == "1965-03-15"
+    assert _earliest_publish_date("1965", "1965-08-01") == "1965-08-01"
+    assert repository.get_work_for_isbn("not-an-isbn") is None
+
+    book_id = repository.save_book(
+        Book(
+            isbn=SECOND_ISBN,
+            title="Dune",
+            authors=["Frank Herbert"],
+            literary_form="Novel",
+            format="Paperback",
+        )
+    )
+    with pytest.raises(ValueError, match="Notes must be a string"):
+        repository.add_user_book("local", book_id, notes=123)  # type: ignore[arg-type]
+
+    repository.save_user_book("local", book_id, status="to_read", rereads=0)
+
+    # Patch status and rereads directly; reject non-string notes
+    patched = repository.patch_user_book("local", SECOND_ISBN, status="reading", rereads=3)
+    assert patched is not None
+    assert patched.status == "reading"
+    assert patched.rereads == 3
+    with pytest.raises(ValueError, match="Notes must be a string"):
+        repository.patch_user_book("local", SECOND_ISBN, notes=456)  # type: ignore[arg-type]
+
+    # Author filter and punctuation-only literary_form returning 0
+    by_author, total_author = repository.query_user_books("local", author="herbert")
+    assert total_author == 1
+    assert by_author[0].book.isbn == SECOND_ISBN
+
+    empty_form, empty_total = repository.query_user_books("local", literary_form=",,,")
+    assert empty_form == []
+    assert empty_total == 0

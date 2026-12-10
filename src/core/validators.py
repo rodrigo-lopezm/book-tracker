@@ -1,4 +1,4 @@
-from src.core.models import ReadingStatus
+from src.core.models import BookFormat, ReadingStatus
 from src.core.normalizers import normalize_date
 
 VALID_READING_STATUSES: tuple[ReadingStatus, ...] = (
@@ -7,6 +7,23 @@ VALID_READING_STATUSES: tuple[ReadingStatus, ...] = (
     "completed",
     "abandoned",
 )
+VALID_BOOK_FORMATS: tuple[BookFormat, ...] = (
+    "Paperback",
+    "Hardcover",
+    "E-book",
+    "Audiobook",
+    "Other",
+)
+_BOOK_FORMAT_LOOKUP: dict[str, BookFormat] = {
+    "paperback": "Paperback",
+    "hardcover": "Hardcover",
+    "e-book": "E-book",
+    "ebook": "E-book",
+    "e book": "E-book",
+    "audiobook": "Audiobook",
+    "audio book": "Audiobook",
+    "other": "Other",
+}
 
 
 def validate_reading_status(status: str) -> ReadingStatus:
@@ -20,6 +37,24 @@ def validate_reading_status(status: str) -> ReadingStatus:
 
     allowed = ", ".join(VALID_READING_STATUSES)
     raise ValueError(f"Invalid reading status {status!r}; expected one of: {allowed}.")
+
+
+def validate_book_format(book_format: str | None) -> BookFormat | None:
+    if book_format is None:
+        return None
+    if not isinstance(book_format, str):
+        raise ValueError("Format must be a string or None.")
+
+    cleaned = " ".join(book_format.split()).lower()
+    if not cleaned:
+        return None
+
+    canonical = _BOOK_FORMAT_LOOKUP.get(cleaned)
+    if canonical is not None:
+        return canonical
+
+    allowed = ", ".join(VALID_BOOK_FORMATS)
+    raise ValueError(f"Invalid format {book_format!r}; expected one of: {allowed}.")
 
 
 def validate_rating(rating: int | None) -> int | None:

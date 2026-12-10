@@ -466,3 +466,66 @@ def test_context_manager_closes_only_owned_client():
         assert not injected.is_closed
     finally:
         injected.close()
+
+
+@pytest.mark.parametrize(
+    "unsafe_key",
+    [
+        "https://evil.example.com/steal",
+        "//evil.example.com/steal",
+        "/authors/../works/OL1W",
+        "/works/OL1W",
+        "",
+    ],
+)
+def test_author_name_rejects_non_author_or_external_keys(unsafe_key: str):
+    """_author_name must not make outbound requests for unexpected or external author keys."""
+    requested_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        return httpx.Response(200, json={"name": "Should Not Be Fetched"})
+
+    client = OpenLibraryClient(client=build_mock_client(handler))
+    assert client._author_name(unsafe_key) is None
+    assert requested_urls == []
+
+
+def test_open_library_rejects_whitespace_padded_default_user_agent(monkeypatch):
+    monkeypatch.setenv("USER_AGENT", "  BookTracker/1.0 (unconfigured@example.com)  ")
+    with pytest.raises(ConfigurationError):
+        OpenLibraryClient()
+
+
+@pytest.mark.parametrize(
+    ("physical_format", "expected_format"),
+    [
+        ("Mass Market Paperback", "Paperback"),
+        ("Hardcover", "Hardcover"),
+        ("Electronic resource", "E-book"),
+        ("Audio CD", "Audiobook"),
+        ("Spiral-bound", "Other"),
+        ("Unknown Binding", None),
+    ],
+)
+def test_get_by_isbn_extracts_and_normalizes_physical_format(
+    physical_format: str,
+    expected_format: str | None,
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/isbn/{VALID_ISBN13}.json":
+            return httpx.Response(
+                200,
+                json={
+                    "title": "The Hobbit",
+                    "authors": [],
+                    "physical_format": physical_format,
+                },
+            )
+        return httpx.Response(404)
+
+    client = OpenLibraryClient(client=build_mock_client(handler))
+    book = client.get_by_isbn(VALID_ISBN13)
+
+    assert book is not None
+    assert book.format == expected_format

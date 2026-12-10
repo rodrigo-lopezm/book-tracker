@@ -47,6 +47,8 @@ def test_format_book_includes_optional_edition_details() -> None:
         authors=["George Orwell"],
         genres=["Classics", "Science Fiction"],
         publish_date="1949",
+        literary_form="Novel",
+        format="Paperback",
         language="en",
         publisher="Signet Classics",
     )
@@ -56,6 +58,8 @@ def test_format_book_includes_optional_edition_details() -> None:
         "Author(s): George Orwell\n"
         "Publish date: 1949\n"
         "Genre(s): Classics, Science Fiction\n"
+        "Literary form: Novel\n"
+        "Format: Paperback\n"
         "Language: en\n"
         "Publisher: Signet Classics"
     )
@@ -395,7 +399,7 @@ def test_main_wires_fallback_chain_and_closes_resources(
 
     monkeypatch.setattr(cli, "OpenLibraryClient", FakeOpenLibrary)
     monkeypatch.setattr(cli, "GoogleBooksClient", FakeGoogleBooks)
-    monkeypatch.setattr(cli, "SQLiteBookRepository", lambda: SQLiteBookRepository(":memory:"))
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
     monkeypatch.setattr(cli, "run_cli", fake_run_cli)
 
     cli.main()
@@ -415,3 +419,96 @@ def test_main_wires_fallback_chain_and_closes_resources(
         "gb_exit",
         "ol_exit",
     ]
+
+
+def test_main_reports_invalid_database_url(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class DummyOpenLibrary:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(cli, "OpenLibraryClient", DummyOpenLibrary)
+    monkeypatch.setenv("DATABASE_URL", "mysql://invalid/db")
+
+    cli.main()
+
+    assert "Database configuration error" in captured_text(capsys)
+
+
+def test_prompt_user_book_clears_optional_fields_with_dash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    existing = cli.UserBook(
+        id=1,
+        user_id="local",
+        book=Book(isbn="9780441172719", title="Dune", authors=["Frank Herbert"]),
+        status="completed",
+        rating=5,
+        rereads=2,
+        notes="Great book",
+        read_date="2025-08-01",
+    )
+    inputs = iter(["y", "", "-", "", "-", "-"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+
+    result = cli.prompt_user_book(existing)
+    assert result is not None
+    assert result.status == "completed"
+    assert result.rating is None
+    assert result.rereads == 2
+    assert result.read_date is None
+    assert result.notes is None
+
+
+def test_run_cli_reports_unavailable_library_when_repository_is_none(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    provider = StubProvider([])
+    inputs = iter(["2", "3", "q"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+
+    cli.run_cli(provider, repository=None)
+
+    output = captured_text(capsys)
+    assert output.count("Local library is unavailable.") == 2
+    assert "Goodbye." in output
+
+
+def test_prompt_user_book_returns_none_when_declined(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "n")
+    assert cli.prompt_user_book() is None
+
+
+def test_run_cli_handles_declined_manual_entry_and_declined_tracking(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    found_book = Book(isbn="9780441172719", title="Dune", authors=["Frank Herbert"])
+    provider = StubProvider([None, found_book])
+    inputs = iter(
+        [
+            "1",
+            "9780441172719",
+            "n",  # decline manual entry after miss
+            "1",
+            "9780441172719",
+            "n",  # decline tracking after hit
+            "q",
+        ]
+    )
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+
+    with SQLiteBookRepository(":memory:") as repository:
+        cli.run_cli(provider, repository=repository)
+        assert repository.list_user_books(cli.DEFAULT_USER_ID) == []
+
+    output = captured_text(capsys)
+    assert "Book not found or lookup failed." in output
+    assert "Title: Dune" in output
+    assert "Reading record saved." not in output

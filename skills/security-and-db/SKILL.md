@@ -1,16 +1,16 @@
 ---
 name: security-and-db
-description: Relational design standards (SQLite/PostgreSQL), indexing, FTS5, FastAPI cybersecurity, and GDPR compliance for Book Tracker.
+description: Mandatory relational design standards (SQLite/PostgreSQL), indexing, FTS5, FastAPI cybersecurity, and GDPR compliance for Book Tracker. Must be used alongside any future security skills whenever modifying DB, API, auth, security, or legal/GDPR files.
 ---
 
 # Skill: Database, Cybersecurity, and Legal Compliance
 
-Use this skill whenever you work on `src/infrastructure/` (database repositories), `src/api/`, environment security, or `docs/LEGAL_GDPR.md`.
+**Mandatory:** Load and follow this skill—alongside any additional security skills added under `skills/` in the future—whenever you work on `src/infrastructure/` (database repositories), `src/api/`, authentication/sessions, environment/CORS/rate-limiting/security logic, or `docs/LEGAL_GDPR.md`.
 
 ## 1. Relational Model & Performance (Milestone 3+)
 * **Strict table separation:**
   * `works` *(Milestone 5.1+)*: Canonical literary pieces (`id`, `external_key UNIQUE`, `match_key`, `canonical_title`, `authors`, `genres`, `first_publish_date`, `created_at`) grouping editions across languages and publishers.
-  * `books_catalog`: Shared global ISBN editions (`id`, `isbn UNIQUE NOT NULL`, `work_id` FK to `works.id`, `title`, `authors`, `genres`, `publish_date`, `language`, `publisher`, `cover_url`, `created_at`).
+  * `books_catalog`: Shared global ISBN editions (`id`, `isbn UNIQUE NOT NULL`, `work_id` FK to `works.id`, `title`, `authors`, `genres`, `publish_date`, `literary_form`, `format`, `language`, `publisher`, `cover_url`, `created_at`).
   * `user_books`: Private per-user reading records (`id`, `user_id`, `book_id` FK to `books_catalog.id`, `status`, `rating`, `rereads`, `notes`, `read_date`) with `UNIQUE(user_id, book_id)`.
 * **Atomic inserts & upserts:**
   * Use `INSERT INTO books_catalog (...) VALUES (...) ON CONFLICT(isbn) DO NOTHING` followed by a parameterized `SELECT id`.
@@ -18,8 +18,8 @@ Use this skill whenever you work on `src/infrastructure/` (database repositories
 * **Query performance:**
   * Maintain B-Tree indexes on `books_catalog.isbn` ($\mathcal{O}(\log N)$ lookups), `books_catalog.work_id`, `works.external_key`, `works.match_key`, and `user_books` (`(user_id, book_id)` unique, `user_id`, `book_id`, `rating`).
   * Use **SQLite FTS5** for local full-text search by title.
-  * *(Milestone 5+)* Enforce **mandatory pagination** (`limit` capped e.g. `<= 100`, plus `offset`) on all list endpoints.
-* **Domain validation & schema evolution (Milestone 4+):** Validate `user_books.status` (`to_read`, `reading`, `completed`, `abandoned`), `rating` (1–5 or `None`), `rereads` (`>= 0`), and `read_date` in `src/core/validators.py` before every DB write. Remember `CREATE TABLE IF NOT EXISTS` does not alter an existing local `data/books.db`, so inspect `PRAGMA table_info` / use `CREATE UNIQUE INDEX IF NOT EXISTS` and additive `ALTER TABLE` migrations safely.
+  * *(Milestone 5+)* Enforce **mandatory pagination** (`limit` capped e.g. `<= 100`, plus `offset`) on top-level collection list endpoints (`/api/books`, `/api/works`, `/api/works/rankings`); per-work `/api/works/{work_id}/editions` returns all editions of a single work.
+* **Domain validation & schema evolution (Milestone 4+):** Validate `user_books.status` (`to_read`, `reading`, `completed`, `abandoned`), `rating` (1–5 or `None`), `rereads` (`>= 0`), `read_date`, and `books_catalog.format` (`Paperback`, `Hardcover`, `E-book`, `Audiobook`, `Other`, or `None`) in `src/core/validators.py` before every DB write. Remember `CREATE TABLE IF NOT EXISTS` does not alter an existing local `data/books.db`, so inspect `PRAGMA table_info` / use `CREATE UNIQUE INDEX IF NOT EXISTS` and additive `ALTER TABLE` migrations safely (and `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` in PostgreSQL).
 * **Local vs. Cloud portability (Milestone 5+):** Read `DATABASE_URL` from `.env` so the app runs on local SQLite (`data/books.db`) for personal/self-hosted use and PostgreSQL (Supabase/Neon) in production.
 
 ## 2. Backend Cybersecurity (Milestone 5 & 7)

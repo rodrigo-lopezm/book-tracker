@@ -12,15 +12,11 @@ from src.api.schemas import (
     WorkRankingResponse,
     WorkResponse,
 )
-from src.infrastructure.database import (
-    DEFAULT_PAGE_LIMIT,
-    MAX_PAGE_LIMIT,
-    SQLiteBookRepository,
-)
+from src.core.interfaces import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, BookRepository
 
 router = APIRouter(prefix="/api/works", tags=["works"])
 
-RepositoryDep = Annotated[SQLiteBookRepository, Depends(get_repository)]
+RepositoryDep = Annotated[BookRepository, Depends(get_repository)]
 UserIdDep = Annotated[str, Depends(get_current_user_id)]
 
 

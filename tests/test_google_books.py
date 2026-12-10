@@ -380,3 +380,57 @@ def test_get_by_isbn_drops_invalid_calendar_publish_date() -> None:
 
     assert book is not None
     assert book.publish_date is None
+
+
+def test_get_by_isbn_rejects_volume_with_conflicting_isbn_identifiers() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "totalItems": 1,
+                "items": [
+                    {
+                        "volumeInfo": {
+                            "title": "Wrong Book Returned By Fuzzy Search",
+                            "authors": ["Wrong Author"],
+                            "industryIdentifiers": [
+                                {"type": "ISBN_13", "identifier": VALID_ISBN13}
+                            ],
+                        }
+                    }
+                ],
+            },
+        )
+
+    client = GoogleBooksClient(client=build_mock_client(handler))
+    assert client.get_by_isbn(CANONICAL_DUNE_ISBN13) is None
+
+
+def test_get_by_isbn_skips_malformed_industry_identifier_entries() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "totalItems": 1,
+                "items": [
+                    {
+                        "volumeInfo": {
+                            "title": "Dune",
+                            "authors": ["Frank Herbert"],
+                            "industryIdentifiers": [
+                                "not-a-dict",
+                                {"type": "OTHER", "identifier": 12345},
+                                {"type": "ISBN_13", "identifier": CANONICAL_DUNE_ISBN13},
+                            ],
+                        }
+                    }
+                ],
+            },
+        )
+
+    client = GoogleBooksClient(client=build_mock_client(handler))
+    book = client.get_by_isbn(CANONICAL_DUNE_ISBN13)
+
+    assert book is not None
+    assert book.isbn == CANONICAL_DUNE_ISBN13
+    assert book.title == "Dune"

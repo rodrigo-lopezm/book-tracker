@@ -2,8 +2,10 @@ import logging
 import re
 from dataclasses import dataclass
 
+from dotenv import load_dotenv
+
 from src.core.errors import ConfigurationError
-from src.core.interfaces import BookProvider
+from src.core.interfaces import BookProvider, BookRepository
 from src.core.models import Book, ReadingStatus, UserBook
 from src.core.normalizers import normalize_book
 from src.core.providers import FallbackBookProvider
@@ -15,9 +17,12 @@ from src.core.validators import (
     validate_reading_status,
     validate_rereads,
 )
-from src.infrastructure.database import CachedBookProvider, SQLiteBookRepository
+from src.infrastructure.database import CachedBookProvider
+from src.infrastructure.factory import create_repository, resolve_database_url_from_env
 from src.infrastructure.google_books import GoogleBooksClient
 from src.infrastructure.open_library import OpenLibraryClient
+
+load_dotenv()
 
 DEFAULT_USER_ID = "local"
 
@@ -42,6 +47,10 @@ def format_book(book: Book) -> str:
         f"Publish date: {publish_date}",
         f"Genre(s): {genres}",
     ]
+    if book.literary_form:
+        lines.append(f"Literary form: {book.literary_form}")
+    if book.format:
+        lines.append(f"Format: {book.format}")
     if book.language:
         lines.append(f"Language: {book.language}")
     if book.publisher:
@@ -104,28 +113,36 @@ def prompt_user_book(existing: UserBook | None = None) -> ReadingRecordInput | N
 
     default_rating = existing.rating if existing is not None else None
     rating_hint = str(default_rating) if default_rating is not None else "none"
-    raw_rating = input(f"Rating (1-5, blank to keep {rating_hint}): ").strip()
+    raw_rating = input(f"Rating (1-5, '-' to clear, blank to keep {rating_hint}): ").strip()
 
     default_rereads = existing.rereads if existing is not None else 0
     raw_rereads = input(f"Rereads [{default_rereads}]: ").strip()
 
     default_read_date = existing.read_date if existing is not None else None
     date_hint = default_read_date or "none"
-    raw_read_date = input(f"Read date (YYYY-MM-DD, blank to keep {date_hint}): ").strip()
+    raw_read_date = input(
+        f"Read date (YYYY-MM-DD, '-' to clear, blank to keep {date_hint}): "
+    ).strip()
 
     default_notes = existing.notes if existing is not None else None
-    raw_notes = input("Notes (optional, blank to keep existing): ").strip()
+    raw_notes = input("Notes (optional, '-' to clear, blank to keep existing): ").strip()
 
     try:
         status = validate_reading_status(raw_status)
-        rating = validate_rating(int(raw_rating) if raw_rating else default_rating)
+        if raw_rating == "-":
+            rating = None
+        else:
+            rating = validate_rating(int(raw_rating) if raw_rating else default_rating)
         rereads = validate_rereads(int(raw_rereads) if raw_rereads else default_rereads)
-        read_date = validate_read_date(raw_read_date) if raw_read_date else default_read_date
+        if raw_read_date == "-":
+            read_date = None
+        else:
+            read_date = validate_read_date(raw_read_date) if raw_read_date else default_read_date
     except ValueError as exc:
         print(f"Invalid reading record: {exc}")
         return None
 
-    notes = raw_notes or default_notes
+    notes = None if raw_notes == "-" else (raw_notes or default_notes)
     return ReadingRecordInput(
         status=status,
         rating=rating,
@@ -137,13 +154,14 @@ def prompt_user_book(existing: UserBook | None = None) -> ReadingRecordInput | N
 
 def _handle_isbn_lookup(
     provider: BookProvider,
-    repository: SQLiteBookRepository | None,
+    repository: BookRepository | None,
 ) -> None:
     isbn = input("ISBN: ").strip()
     if not validate_isbn(isbn):
         print("Invalid ISBN. Enter a 10- or 13-character ISBN with a valid checksum.")
         return
 
+    book_id: int | None = None
     book = provider.get_by_isbn(isbn)
     if book is None:
         print("Book not found or lookup failed.")
@@ -152,7 +170,7 @@ def _handle_isbn_lookup(
         book = prompt_manual_book(isbn)
         if book is None:
             return
-        repository.save_book(book)
+        book_id = repository.save_book(book)
 
     if repository is None:
         print(format_book(book))
@@ -168,7 +186,8 @@ def _handle_isbn_lookup(
     if record_input is None:
         return
 
-    book_id = repository.save_book(book)
+    if book_id is None:
+        book_id = repository.save_book(book)
     repository.save_user_book(
         user_id=DEFAULT_USER_ID,
         book_id=book_id,
@@ -184,7 +203,7 @@ def _handle_isbn_lookup(
         print(format_user_book(saved_record))
 
 
-def _handle_list_library(repository: SQLiteBookRepository | None) -> None:
+def _handle_list_library(repository: BookRepository | None) -> None:
     if repository is None:
         print("Local library is unavailable.")
         return
@@ -197,7 +216,7 @@ def _handle_list_library(repository: SQLiteBookRepository | None) -> None:
     print("\n\n".join(format_user_book(record) for record in records))
 
 
-def _handle_title_search(repository: SQLiteBookRepository | None) -> None:
+def _handle_title_search(repository: BookRepository | None) -> None:
     if repository is None:
         print("Local library is unavailable.")
         return
@@ -213,7 +232,7 @@ def _handle_title_search(repository: SQLiteBookRepository | None) -> None:
 
 def run_cli(
     provider: BookProvider,
-    repository: SQLiteBookRepository | None = None,
+    repository: BookRepository | None = None,
 ) -> None:
     print("Welcome to Book Tracker.")
     print("1. Lookup / Track by ISBN")
@@ -249,7 +268,14 @@ def main() -> None:
         )
         return
 
-    with open_library, GoogleBooksClient() as google_books, SQLiteBookRepository() as repository:
+    try:
+        repository = create_repository(resolve_database_url_from_env())
+    except ConfigurationError as exc:
+        open_library.close()
+        print(f"Database configuration error: {exc}")
+        return
+
+    with open_library, GoogleBooksClient() as google_books, repository:
         fallback_provider = FallbackBookProvider([open_library, google_books])
         cached_provider = CachedBookProvider(fallback_provider, repository)
         run_cli(cached_provider, repository=repository)

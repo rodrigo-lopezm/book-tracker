@@ -48,6 +48,7 @@ def main() -> int:
         SRC / "api" / "app.py",
         SRC / "api" / "dependencies.py",
         SRC / "api" / "schemas.py",
+        SRC / "api" / "security.py",
         SRC / "api" / "routes" / "books.py",
         SRC / "api" / "routes" / "works.py",
         SRC / "core" / "errors.py",
@@ -58,8 +59,10 @@ def main() -> int:
         SRC / "core" / "utils.py",
         SRC / "core" / "validators.py",
         SRC / "infrastructure" / "database.py",
+        SRC / "infrastructure" / "factory.py",
         SRC / "infrastructure" / "google_books.py",
         SRC / "infrastructure" / "open_library.py",
+        SRC / "infrastructure" / "postgres.py",
     ]
     missing = [str(p.relative_to(ROOT)) for p in required if not p.exists()]
     if missing:
@@ -80,9 +83,10 @@ def main() -> int:
             (
                 "import src.core.errors, src.core.interfaces, src.core.models, src.core.utils, "
                 "src.core.normalizers, src.core.providers, src.core.validators, "
-                "src.infrastructure.database, src.infrastructure.google_books, "
-                "src.infrastructure.open_library, src.api.app, src.api.dependencies, "
-                "src.api.schemas, src.api.routes.books, src.api.routes.works; "
+                "src.infrastructure.database, src.infrastructure.factory, "
+                "src.infrastructure.google_books, src.infrastructure.open_library, "
+                "src.infrastructure.postgres, src.api.app, src.api.dependencies, "
+                "src.api.schemas, src.api.security, src.api.routes.books, src.api.routes.works; "
                 "print('All core, infrastructure, and API modules imported successfully.')"
             ),
         ],
@@ -111,6 +115,7 @@ def main() -> int:
     # 4. Offline CLI smoke check (verifies startup and clean quit on 'q')
     smoke_env = env.copy()
     smoke_env.setdefault("USER_AGENT", "BookTracker-SmokeTest/0.1 (contact: test@example.com)")
+    smoke_env["DATABASE_URL"] = "sqlite:///:memory:"
     if not run_step(
         "CLI Smoke Check",
         [sys.executable, "main.py"],

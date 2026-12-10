@@ -6,8 +6,11 @@ from src.core.normalizers import (
     normalize_author,
     normalize_authors,
     normalize_book,
+    normalize_book_format,
+    normalize_genre_filter,
     normalize_genres,
     normalize_language,
+    normalize_literary_form,
     normalize_publish_date,
     normalize_publisher,
     normalize_title,
@@ -269,9 +272,12 @@ def test_normalize_publisher(raw, expected):
         (None, None),
         ("", None),
         ("   ", None),
+        ("/works/", None),
+        ("openlibrary:/works/", None),
         ("/works/OL262758W", "openlibrary:/works/OL262758W"),
         (" /works/OL262758W/ ", "openlibrary:/works/OL262758W"),
         ("OpenLibrary:/works/OL262758W", "openlibrary:/works/OL262758W"),
+        ("OPENLIBRARY:/WORKS/OL262758W", "openlibrary:/works/OL262758W"),
         ("custom:work-1", "custom:work-1"),
     ],
 )
@@ -287,6 +293,9 @@ def test_build_work_match_key_converges_across_editions_and_rejects_incomplete()
         "Hobbit (Illustrated Edition)",
         ["J.R.R. Tolkien"],
     )
+    assert build_work_match_key("Lost (The Expedition)", ["Frank Herbert"]) == (
+        "lost the expedition|frank herbert"
+    )
     assert build_work_match_key("El Quijote", ["Miguel de Cervantes"]) == (
         "quijote|miguel de cervantes"
     )
@@ -299,6 +308,11 @@ def test_build_work_match_key_converges_across_editions_and_rejects_incomplete()
     assert build_work_match_key("1984", []) == ""
 
 
+def test_normalize_author_preserves_trailing_initial_period():
+    assert normalize_author("Ursula K.") == "Ursula K."
+    assert normalize_author("Frank Herbert.") == "Frank Herbert"
+
+
 def test_normalize_book_canonicalizes_all_filterable_fields():
     raw_book = Book(
         isbn="044-117 271-7",
@@ -308,6 +322,8 @@ def test_normalize_book_canonicalizes_all_filterable_fields():
         publish_date="August 1, 1965",
         work_id="/works/OL893415W",
         cover_url="  https://example.test/dune.jpg  ",
+        literary_form="  Novel,  ",
+        format="Mass Market Paperback",  # type: ignore[arg-type]
         language="/languages/eng",
         publisher="  Chilton Books, ",
     )
@@ -320,6 +336,78 @@ def test_normalize_book_canonicalizes_all_filterable_fields():
         publish_date="1965-08-01",
         work_id="openlibrary:/works/OL893415W",
         cover_url="https://example.test/dune.jpg",
+        literary_form="Novel",
+        format="Paperback",
         language="en",
         publisher="Chilton Books",
     )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Science Fiction", "Science Fiction"),
+        ("sci-fi", "Science Fiction"),
+        ("grim", "Horror & Dark"),
+        ("Fiction", "Fiction"),
+        ("Non-Fiction", "Non-Fiction"),
+        ("Non-Fiction / History", "History & Biography"),
+        ("Other", "Other"),
+        ("  other  ", "Other"),
+        ("Poetry", None),
+        ("Cooking", None),
+        ("Protected DAISY", None),
+        ("", None),
+        ("   ", None),
+        (None, None),
+    ],
+)
+def test_normalize_genre_filter(raw, expected):
+    assert normalize_genre_filter(raw) == expected
+
+
+def test_build_work_match_key_rejects_punctuation_only_title_or_author() -> None:
+    assert build_work_match_key("!!!", ["Frank Herbert"]) == ""
+    assert build_work_match_key("Dune", ["---"]) == ""
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("  Novel  ", "Novel"),
+        ("Short   Stories,", "Short Stories"),
+        ("Graphic Novel;", "Graphic Novel"),
+        ("   ", None),
+        (",,,", None),
+        (None, None),
+    ],
+)
+def test_normalize_literary_form(raw, expected):
+    assert normalize_literary_form(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Paperback", "Paperback"),
+        ("Mass Market Paperback", "Paperback"),
+        ("Tapa blanda", "Paperback"),
+        ("Hardcover", "Hardcover"),
+        ("Library Binding", "Hardcover"),
+        ("Tapa dura", "Hardcover"),
+        ("E-book", "E-book"),
+        ("Electronic resource", "E-book"),
+        ("Kindle Edition", "E-book"),
+        ("Audiobook", "Audiobook"),
+        ("Audio CD", "Audiobook"),
+        ("Electronic Audiobook", "Audiobook"),
+        ("Other", "Other"),
+        ("Spiral-bound", "Other"),
+        ("Unknown Binding", None),
+        ("unknown", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_normalize_book_format(raw, expected):
+    assert normalize_book_format(raw) == expected

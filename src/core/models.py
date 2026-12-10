@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 ReadingStatus = Literal["to_read", "reading", "completed", "abandoned"]
+BookFormat = Literal["Paperback", "Hardcover", "E-book", "Audiobook", "Other"]
 
 
 @dataclass
@@ -14,6 +15,7 @@ class Book:
     work_id: str | None = None
     cover_url: str | None = None
     literary_form: str | None = None
+    format: BookFormat | None = None
     language: str | None = None
     publisher: str | None = None
 
