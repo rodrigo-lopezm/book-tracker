@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ from src.api.dependencies import (
     get_external_provider,
     get_repository,
 )
+from src.api.security import ApiSecurityConfig
+from src.core.errors import ConfigurationError
 from src.core.interfaces import BookProvider
 from src.core.models import Book
 from src.infrastructure.database import SQLiteBookRepository
@@ -23,6 +26,21 @@ NINETEEN_EIGHTY_FOUR_EN = "9780451524935"
 NINETEEN_EIGHTY_FOUR_ES = "9788499890944"
 HOBBIT_ISBN = "9780044403371"
 EXTRA_ISBN = "9780804429573"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_api_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in (
+        "DATABASE_URL",
+        "BOOK_TRACKER_DB_PATH",
+        "CORS_ALLOWED_ORIGINS",
+        "RATE_LIMIT_ENABLED",
+        "RATE_LIMIT_DEFAULT",
+        "RATE_LIMIT_WRITE",
+        "TRUST_PROXY_HEADERS",
+        "TRUSTED_PROXY_HOPS",
+    ):
+        monkeypatch.delenv(var, raising=False)
 
 
 class StubBookProvider(BookProvider):
@@ -129,6 +147,8 @@ def test_books_crud_happy_path_and_isbn10_equivalence(api_context) -> None:
         "publish_date": "1965-08-01",
         "work_id": "openlibrary:/works/OL893415W",
         "cover_url": "https://example.test/dune.jpg",
+        "literary_form": None,
+        "format": None,
         "language": "en",
         "publisher": "Chilton Books",
     }
@@ -499,17 +519,19 @@ def test_per_request_file_backed_repository_is_thread_safe(tmp_path: Path) -> No
             )
         }
     )
-    app = create_app()
+    app = create_app(ApiSecurityConfig(rate_limit_enabled=False))
     app.dependency_overrides[get_database_path] = lambda: db_path
     app.dependency_overrides[get_external_provider] = lambda: provider
 
     with TestClient(app) as client:
         created = client.post("/api/books", json={"isbn": DUNE_ISBN13, "status": "completed"})
         assert created.status_code == 201
-        listed = client.get("/api/books")
-        assert listed.status_code == 200
-        assert listed.json()["total"] == 1
-        assert len(listed.json()["items"]) == 1
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            responses = list(pool.map(lambda _: client.get("/api/books"), range(16)))
+
+        assert all(resp.status_code == 200 for resp in responses)
+        assert all(resp.json()["total"] == 1 for resp in responses)
 
 
 def test_get_external_provider_degrades_gracefully_without_user_agent(monkeypatch) -> None:
@@ -521,3 +543,674 @@ def test_get_external_provider_degrades_gracefully_without_user_agent(monkeypatc
         assert provider.get_by_isbn("1234567890") is None
     finally:
         provider_gen.close()
+
+
+def test_cors_allowlist_and_security_headers_are_enforced(monkeypatch) -> None:
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://books.example.com, http://localhost:3000/")
+    app = create_app()
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    app.dependency_overrides[get_repository] = lambda: repository
+
+    try:
+        with TestClient(app) as client:
+            allowed = client.get("/health", headers={"Origin": "https://books.example.com"})
+            assert allowed.status_code == 200
+            assert allowed.headers["access-control-allow-origin"] == "https://books.example.com"
+            assert allowed.headers["access-control-allow-credentials"] == "true"
+            assert allowed.headers["x-content-type-options"] == "nosniff"
+            assert allowed.headers["x-frame-options"] == "DENY"
+            assert allowed.headers["referrer-policy"] == "no-referrer"
+
+            for method in ("POST", "PATCH"):
+                preflight = client.options(
+                    "/api/books",
+                    headers={
+                        "Origin": "http://localhost:3000",
+                        "Access-Control-Request-Method": method,
+                    },
+                )
+                assert preflight.status_code == 200
+                assert preflight.headers["access-control-allow-origin"] == "http://localhost:3000"
+
+            disallowed = client.get("/health", headers={"Origin": "https://evil.example.com"})
+            assert disallowed.status_code == 200
+            assert "access-control-allow-origin" not in disallowed.headers
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    "bad_origins",
+    [
+        "*",
+        "http://localhost:3000,*",
+        "https://*.example.com",
+        "not-an-origin",
+        "https://example.com/with-path",
+        "https://user:pass@example.com",
+    ],
+)
+def test_cors_rejects_wildcard_and_invalid_origins_at_startup(
+    monkeypatch, bad_origins: str
+) -> None:
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", bad_origins)
+    with pytest.raises(ConfigurationError):
+        create_app()
+
+
+def test_empty_cors_allowed_origins_denies_all_cross_origin_requests(monkeypatch) -> None:
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "")
+    app = create_app()
+    with TestClient(app) as client:
+        resp = client.get("/health", headers={"Origin": "http://localhost:3000"})
+        assert resp.status_code == 200
+        assert "access-control-allow-origin" not in resp.headers
+
+
+@pytest.mark.parametrize(
+    ("env_name", "env_value"),
+    [
+        ("RATE_LIMIT_ENABLED", "maybe"),
+        ("RATE_LIMIT_DEFAULT", "not-a-limit"),
+        ("RATE_LIMIT_WRITE", "0/invalid"),
+        ("TRUST_PROXY_HEADERS", "definitely"),
+        ("TRUSTED_PROXY_HOPS", "0"),
+        ("TRUSTED_PROXY_HOPS", "-2"),
+        ("TRUSTED_PROXY_HOPS", "abc"),
+    ],
+)
+def test_invalid_security_env_vars_raise_configuration_error(
+    monkeypatch, env_name: str, env_value: str
+) -> None:
+    monkeypatch.setenv(env_name, env_value)
+    with pytest.raises(ConfigurationError):
+        create_app()
+
+
+def test_rate_limiting_enforces_separate_read_and_write_limits_and_exempts_health() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    provider = StubBookProvider(
+        {
+            DUNE_ISBN13: Book(
+                isbn=DUNE_ISBN13,
+                title="Dune",
+                authors=["Frank Herbert"],
+                language="en",
+            )
+        }
+    )
+    app = create_app(
+        ApiSecurityConfig(
+            rate_limit_enabled=True,
+            rate_limit_default="2/minute",
+            rate_limit_write="1/minute",
+            trust_proxy_headers=False,
+        )
+    )
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_external_provider] = lambda: provider
+    app.dependency_overrides[get_current_user_id] = lambda: "local"
+
+    try:
+        with TestClient(app) as client:
+            # /health and OPTIONS preflight are exempt even past read/write limits
+            for _ in range(5):
+                assert client.get("/health").status_code == 200
+                assert (
+                    client.options(
+                        "/api/books",
+                        headers={
+                            "Origin": "http://localhost:3000",
+                            "Access-Control-Request-Method": "GET",
+                        },
+                    ).status_code
+                    == 200
+                )
+
+            # Write bucket allows 1 write (POST), blocks subsequent POST/PATCH/PUT/DELETE with 429
+            first_write = client.post("/api/books", json={"isbn": DUNE_ISBN13, "status": "reading"})
+            assert first_write.status_code == 201
+            second_write = client.post(
+                "/api/books",
+                json={"isbn": DUNE_ISBN13, "status": "completed"},
+                headers={"Origin": "http://localhost:3000"},
+            )
+            assert second_write.status_code == 429
+            assert "Rate limit exceeded" in second_write.json()["detail"]
+            assert second_write.headers["x-content-type-options"] == "nosniff"
+            assert second_write.headers["access-control-allow-origin"] == "http://localhost:3000"
+            assert client.patch(f"/api/books/{DUNE_ISBN13}", json={"rating": 5}).status_code == 429
+            put_resp = client.put(f"/api/books/{DUNE_ISBN13}", json={"status": "completed"})
+            assert put_resp.status_code == 429
+            assert client.delete(f"/api/books/{DUNE_ISBN13}").status_code == 429
+
+            # Read bucket is independent and allows 2 GETs before 429
+            first_read = client.get("/api/books")
+            assert first_read.status_code == 200
+            assert "x-ratelimit-limit" in first_read.headers
+            assert client.get("/api/books").status_code == 200
+
+            # Spoofing X-Forwarded-For must NOT bypass rate limits when trust_proxy_headers=False
+            spoofed = client.get("/api/books", headers={"X-Forwarded-For": "203.0.113.99"})
+            assert spoofed.status_code == 429
+    finally:
+        repository.close()
+
+
+def test_rate_limiting_honors_rightmost_trusted_proxy_hop_and_blocks_left_spoofing() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    single_hop_app = create_app(
+        ApiSecurityConfig(
+            rate_limit_enabled=True,
+            rate_limit_default="1/minute",
+            trust_proxy_headers=True,
+            trusted_proxy_hops=1,
+        )
+    )
+    single_hop_app.dependency_overrides[get_repository] = lambda: repository
+
+    two_hop_app = create_app(
+        ApiSecurityConfig(
+            rate_limit_enabled=True,
+            rate_limit_default="1/minute",
+            trust_proxy_headers=True,
+            trusted_proxy_hops=2,
+        )
+    )
+    two_hop_app.dependency_overrides[get_repository] = lambda: repository
+
+    disabled_app = create_app(
+        ApiSecurityConfig(
+            rate_limit_enabled=False,
+            rate_limit_default="1/minute",
+        )
+    )
+    disabled_app.dependency_overrides[get_repository] = lambda: repository
+
+    try:
+        with TestClient(single_hop_app) as client:
+            assert (
+                client.get(
+                    "/api/books", headers={"X-Forwarded-For": "spoof-a, 198.51.100.1"}
+                ).status_code
+                == 200
+            )
+            # Changing left-side spoofed IP still resolves to rightmost trusted hop 198.51.100.1
+            assert (
+                client.get(
+                    "/api/books", headers={"X-Forwarded-For": "spoof-b, 198.51.100.1"}
+                ).status_code
+                == 429
+            )
+            # Distinct rightmost client IP gets its own bucket
+            assert (
+                client.get(
+                    "/api/books",
+                    headers={"X-Forwarded-For": "198.51.100.2"},
+                ).status_code
+                == 200
+            )
+
+        with TestClient(two_hop_app) as client:
+            # With 2 trusted proxies (e.g. CDN + origin), client IP is hops[-2]
+            assert (
+                client.get(
+                    "/api/books",
+                    headers={"X-Forwarded-For": "spoof-1, 198.51.100.9, 10.0.0.5"},
+                ).status_code
+                == 200
+            )
+            assert (
+                client.get(
+                    "/api/books",
+                    headers={"X-Forwarded-For": "spoof-2, 198.51.100.9, 10.0.0.6"},
+                ).status_code
+                == 429
+            )
+
+        with TestClient(disabled_app) as client:
+            for _ in range(4):
+                assert client.get("/api/books").status_code == 200
+    finally:
+        repository.close()
+
+
+def test_patch_book_preserves_omitted_fields_and_clears_explicit_nulls(api_context) -> None:
+    client, _, _ = api_context
+
+    created = client.post(
+        "/api/books",
+        json={
+            "isbn": DUNE_ISBN13,
+            "status": "completed",
+            "rating": 5,
+            "rereads": 2,
+            "notes": "Desert planet classic",
+            "read_date": "2025-08-01",
+        },
+    )
+    assert created.status_code == 201
+
+    # Partial update modifies only rating, preserving status/rereads/notes/read_date
+    patched = client.patch(f"/api/books/{DUNE_ISBN10}", json={"rating": 4})
+    assert patched.status_code == 200
+    body = patched.json()
+    assert body["status"] == "completed"
+    assert body["rating"] == 4
+    assert body["rereads"] == 2
+    assert body["notes"] == "Desert planet classic"
+    assert body["read_date"] == "2025-08-01"
+
+    # Explicit null clears nullable fields while preserving non-mentioned fields
+    cleared = client.patch(
+        f"/api/books/{DUNE_ISBN13}",
+        json={"notes": None, "read_date": None, "rating": None},
+    )
+    assert cleared.status_code == 200
+    cleared_body = cleared.json()
+    assert cleared_body["status"] == "completed"
+    assert cleared_body["rereads"] == 2
+    assert cleared_body["rating"] is None
+    assert cleared_body["notes"] is None
+    assert cleared_body["read_date"] is None
+
+    # Empty patch is a safe no-op
+    noop = client.patch(f"/api/books/{DUNE_ISBN13}", json={})
+    assert noop.status_code == 200
+    assert noop.json() == cleared_body
+
+    # Non-nullable fields reject explicit null
+    assert client.patch(f"/api/books/{DUNE_ISBN13}", json={"status": None}).status_code == 422
+    assert client.patch(f"/api/books/{DUNE_ISBN13}", json={"rereads": None}).status_code == 422
+    # Missing or invalid ISBNs
+    assert client.patch(f"/api/books/{HOBBIT_ISBN}", json={"rating": 5}).status_code == 404
+    assert client.patch("/api/books/not-an-isbn", json={"rating": 5}).status_code == 422
+
+
+def test_post_retrack_preserves_omitted_fields(api_context) -> None:
+    client, _, _ = api_context
+
+    first = client.post(
+        "/api/books",
+        json={
+            "isbn": DUNE_ISBN13,
+            "status": "completed",
+            "rating": 5,
+            "rereads": 2,
+            "notes": "Keep me",
+            "read_date": "2025-08-01",
+        },
+    )
+    assert first.status_code == 201
+
+    retrack = client.post(
+        "/api/books",
+        json={"isbn": DUNE_ISBN13, "rating": 4},
+    )
+    assert retrack.status_code == 200
+    body = retrack.json()
+    assert body["status"] == "completed"
+    assert body["rating"] == 4
+    assert body["rereads"] == 2
+    assert body["notes"] == "Keep me"
+    assert body["read_date"] == "2025-08-01"
+
+
+@pytest.mark.parametrize(
+    "bad_cover_url",
+    [
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "ftp://example.com/cover.jpg",
+        "not-a-url",
+    ],
+)
+def test_track_book_rejects_unsafe_cover_url_and_oversized_fields(
+    api_context, bad_cover_url: str
+) -> None:
+    client, _, _ = api_context
+
+    resp = client.post(
+        "/api/books",
+        json={"isbn": HOBBIT_ISBN, "title": "The Hobbit", "cover_url": bad_cover_url},
+    )
+    assert resp.status_code == 422
+
+    too_long_notes = client.post(
+        "/api/books",
+        json={"isbn": DUNE_ISBN13, "notes": "x" * 10_001},
+    )
+    assert too_long_notes.status_code == 422
+
+
+def test_api_isolates_records_across_users() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    provider = StubBookProvider(
+        {
+            DUNE_ISBN13: Book(
+                isbn=DUNE_ISBN13,
+                title="Dune",
+                authors=["Frank Herbert"],
+                language="en",
+            )
+        }
+    )
+    active_user = {"id": "alice"}
+    app = create_app(ApiSecurityConfig(rate_limit_enabled=False))
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_external_provider] = lambda: provider
+    app.dependency_overrides[get_current_user_id] = lambda: active_user["id"]
+
+    try:
+        with TestClient(app) as client:
+            assert (
+                client.post(
+                    "/api/books",
+                    json={"isbn": DUNE_ISBN13, "status": "completed", "rating": 5},
+                ).status_code
+                == 201
+            )
+
+            active_user["id"] = "bob"
+            assert client.get("/api/books").json()["total"] == 0
+            assert client.get(f"/api/books/{DUNE_ISBN13}").status_code == 404
+            assert client.patch(f"/api/books/{DUNE_ISBN13}", json={"rating": 1}).status_code == 404
+            assert client.delete(f"/api/books/{DUNE_ISBN13}").status_code == 404
+
+            active_user["id"] = "alice"
+            alice_book = client.get(f"/api/books/{DUNE_ISBN13}")
+            assert alice_book.status_code == 200
+            assert alice_book.json()["rating"] == 5
+    finally:
+        repository.close()
+
+
+def test_api_reads_database_url_env_var_for_persistence(monkeypatch, tmp_path: Path) -> None:
+    db_file = tmp_path / "via_database_url.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
+    provider = StubBookProvider(
+        {
+            DUNE_ISBN13: Book(
+                isbn=DUNE_ISBN13,
+                title="Dune",
+                authors=["Frank Herbert"],
+                language="en",
+            )
+        }
+    )
+    app = create_app()
+    app.dependency_overrides[get_external_provider] = lambda: provider
+
+    with TestClient(app) as client:
+        created = client.post("/api/books", json={"isbn": DUNE_ISBN13, "status": "completed"})
+        assert created.status_code == 201
+        listed = client.get("/api/books")
+        assert listed.status_code == 200
+        assert listed.json()["total"] == 1
+
+    assert db_file.exists()
+
+
+def test_api_genre_filter_unrecognized_returns_zero_and_explicit_other_matches(
+    api_context,
+) -> None:
+    client, _repository, _provider = api_context
+
+    # Save a manual book whose unrecognized subject normalizes to "Other"
+    other_created = client.post(
+        "/api/books",
+        json={
+            "isbn": HOBBIT_ISBN,
+            "title": "Collected Poems",
+            "authors": ["Some Poet"],
+            "genres": ["Poetry"],
+            "literary_form": "Poetry",
+            "format": "Hardcover",
+            "status": "completed",
+        },
+    )
+    assert other_created.status_code == 201
+    assert other_created.json()["book"]["genres"] == ["Other"]
+
+    # Querying an unrecognized genre like "Poetry" must return 0 matches, NOT "Other"
+    poetry_res = client.get("/api/books", params={"genre": "Poetry"})
+    assert poetry_res.status_code == 200
+    assert poetry_res.json()["total"] == 0
+    assert poetry_res.json()["items"] == []
+
+    # Querying "Other" explicitly returns the book tagged "Other"
+    other_res = client.get("/api/books", params={"genre": "Other"})
+    assert other_res.status_code == 200
+    assert other_res.json()["total"] == 1
+    assert other_res.json()["items"][0]["book"]["isbn"] == HOBBIT_ISBN
+
+
+def test_api_literary_form_and_format_create_enrich_filter_and_validate(
+    api_context,
+) -> None:
+    client, _repository, _provider = api_context
+
+    # Provider hit enriched with caller-supplied literary_form & format
+    enriched = client.post(
+        "/api/books",
+        json={
+            "isbn": DUNE_ISBN13,
+            "literary_form": "  Novel  ",
+            "format": "ebook",
+            "status": "completed",
+            "rating": 5,
+        },
+    )
+    assert enriched.status_code == 201
+    assert enriched.json()["book"]["literary_form"] == "Novel"
+    assert enriched.json()["book"]["format"] == "E-book"
+
+    # Manual fallback with Audiobook & Short Stories
+    manual = client.post(
+        "/api/books",
+        json={
+            "isbn": HOBBIT_ISBN,
+            "title": "Ficciones",
+            "authors": ["Jorge Luis Borges"],
+            "literary_form": "Short Stories",
+            "format": "Audiobook",
+            "status": "reading",
+        },
+    )
+    assert manual.status_code == 201
+    assert manual.json()["book"]["literary_form"] == "Short Stories"
+    assert manual.json()["book"]["format"] == "Audiobook"
+
+    # Filter by format and literary_form via query parameters
+    by_format = client.get("/api/books", params={"format": "e-book"})
+    assert by_format.status_code == 200
+    assert by_format.json()["total"] == 1
+    assert by_format.json()["items"][0]["book"]["isbn"] == DUNE_ISBN13
+
+    by_form = client.get("/api/books", params={"literary_form": "short stories"})
+    assert by_form.status_code == 200
+    assert by_form.json()["total"] == 1
+    assert by_form.json()["items"][0]["book"]["isbn"] == HOBBIT_ISBN
+
+    # Invalid format rejected with 422 on both POST and GET
+    bad_post = client.post(
+        "/api/books",
+        json={"isbn": NINETEEN_EIGHTY_FOUR_EN, "format": "Scroll"},
+    )
+    assert bad_post.status_code == 422
+
+    bad_get = client.get("/api/books", params={"format": "Scroll"})
+    assert bad_get.status_code == 422
+
+
+def test_api_put_validation_list_bounds_blank_title_and_valid_cover_url(api_context) -> None:
+    client, _repository, _provider = api_context
+
+    # Blank title on provider miss still returns 404 (not saved as "Unknown title")
+    blank_title = client.post("/api/books", json={"isbn": HOBBIT_ISBN, "title": "   "})
+    assert blank_title.status_code == 404
+
+    # Oversized or malformed list fields and non-string notes return 422
+    assert (
+        client.post(
+            "/api/books",
+            json={"isbn": HOBBIT_ISBN, "title": "The Hobbit", "authors": ["A"] * 51},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/books",
+            json={"isbn": HOBBIT_ISBN, "title": "The Hobbit", "authors": ["x" * 201]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/books",
+            json={"isbn": HOBBIT_ISBN, "title": "The Hobbit", "genres": [123]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/books",
+            json={"isbn": DUNE_ISBN13, "notes": 12345},
+        ).status_code
+        == 422
+    )
+
+    # Valid https:// cover_url is accepted on manual entry
+    created = client.post(
+        "/api/books",
+        json={
+            "isbn": HOBBIT_ISBN,
+            "title": "The Hobbit",
+            "authors": ["J. R. R. Tolkien"],
+            "cover_url": "https://covers.example.com/hobbit.jpg",
+            "status": "reading",
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["book"]["cover_url"] == "https://covers.example.com/hobbit.jpg"
+
+    # PUT /api/books/{isbn} enforces strict 422 validation on every field
+    assert client.put(f"/api/books/{HOBBIT_ISBN}", json={"status": "finished"}).status_code == 422
+    assert client.put(f"/api/books/{HOBBIT_ISBN}", json={"rating": 6}).status_code == 422
+    assert client.put(f"/api/books/{HOBBIT_ISBN}", json={"rereads": -1}).status_code == 422
+    assert (
+        client.put(f"/api/books/{HOBBIT_ISBN}", json={"read_date": "2024-02-30"}).status_code == 422
+    )
+    assert client.put(f"/api/books/{HOBBIT_ISBN}", json={"notes": ["bad"]}).status_code == 422
+
+
+def test_api_works_merge_self_merge_and_invalid_ids(api_context) -> None:
+    client, _repository, _provider = api_context
+
+    assert (
+        client.post("/api/books", json={"isbn": DUNE_ISBN13, "status": "completed"}).status_code
+        == 201
+    )
+    work_id = client.get("/api/works").json()["items"][0]["id"]
+
+    # Self-merge is an idempotent 200
+    self_merge = client.post(
+        "/api/works/merge",
+        json={"source_work_id": work_id, "target_work_id": work_id},
+    )
+    assert self_merge.status_code == 200
+    assert self_merge.json()["id"] == work_id
+
+    # Invalid work IDs return 422
+    for bad_payload in (
+        {"source_work_id": 0, "target_work_id": work_id},
+        {"source_work_id": -1, "target_work_id": work_id},
+        {"source_work_id": True, "target_work_id": work_id},
+        {"source_work_id": work_id, "target_work_id": 0},
+    ):
+        assert client.post("/api/works/merge", json=bad_payload).status_code == 422
+
+
+def test_api_title_author_filters_and_all_sort_fields(api_context) -> None:
+    client, _repository, _provider = api_context
+
+    assert (
+        client.post(
+            "/api/books",
+            json={
+                "isbn": DUNE_ISBN13,
+                "status": "completed",
+                "rating": 5,
+                "rereads": 2,
+                "read_date": "2025-01-10",
+            },
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            "/api/books",
+            json={
+                "isbn": NINETEEN_EIGHTY_FOUR_EN,
+                "status": "reading",
+                "rating": 4,
+                "rereads": 0,
+                "read_date": "2025-06-01",
+            },
+        ).status_code
+        == 201
+    )
+
+    by_title = client.get("/api/books", params={"title": "Dune"})
+    assert by_title.status_code == 200
+    assert [item["book"]["isbn"] for item in by_title.json()["items"]] == [DUNE_ISBN13]
+
+    by_author = client.get("/api/books", params={"author": "orwell"})
+    assert by_author.status_code == 200
+    assert [item["book"]["isbn"] for item in by_author.json()["items"]] == [NINETEEN_EIGHTY_FOUR_EN]
+
+    for sort_by in (
+        "title",
+        "author",
+        "rating",
+        "status",
+        "read_date",
+        "publish_date",
+        "rereads",
+        "created_at",
+    ):
+        for sort_dir in ("asc", "desc"):
+            resp = client.get("/api/books", params={"sort_by": sort_by, "sort_dir": sort_dir})
+            assert resp.status_code == 200
+            assert resp.json()["total"] == 2
+
+
+def test_security_config_rejects_invalid_trusted_proxy_hops_and_short_xff_chain() -> None:
+    for bad_hops in (0, -1, True):
+        with pytest.raises(ConfigurationError):
+            ApiSecurityConfig(trusted_proxy_hops=bad_hops)  # type: ignore[arg-type]
+
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    app = create_app(
+        ApiSecurityConfig(
+            rate_limit_enabled=True,
+            rate_limit_default="1/minute",
+            trust_proxy_headers=True,
+            trusted_proxy_hops=3,
+        )
+    )
+    app.dependency_overrides[get_repository] = lambda: repository
+
+    try:
+        with TestClient(app) as client:
+            # When fewer hops exist than trusted_proxy_hops, falls back cleanly to hops[0]
+            assert (
+                client.get("/api/books", headers={"X-Forwarded-For": "198.51.100.7"}).status_code
+                == 200
+            )
+            assert (
+                client.get("/api/books", headers={"X-Forwarded-For": "198.51.100.7"}).status_code
+                == 429
+            )
+    finally:
+        repository.close()

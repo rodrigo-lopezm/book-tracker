@@ -110,7 +110,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--refresh-missing",
         action="store_true",
-        help="Query configured API providers to fill missing work_id, language, or publisher.",
+        help=(
+            "Query configured API providers to fill missing work_id, format, "
+            "language, or publisher."
+        ),
     )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")

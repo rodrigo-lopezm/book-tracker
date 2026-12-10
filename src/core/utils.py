@@ -34,6 +34,8 @@ def _validate_isbn13(isbn: str) -> bool:
 
 
 def validate_isbn(isbn: str) -> bool:
+    if not isinstance(isbn, str):
+        return False
     isbn = clean_isbn(isbn)
     if len(isbn) == 10:
         return _validate_isbn10(isbn)

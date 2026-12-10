@@ -2,6 +2,10 @@
 
 This document merges the original milestones from `context.md` with the long-term roadmap. Work strictly one milestone at a time following **Pacing & Simplicity First**.
 
+> **Mandatory Workflow Gates (see `AGENTS.md`):**
+> - Every coding task **must** follow `skills/verify-and-build/SKILL.md` (and `skills/security-and-db/SKILL.md` alongside any future security skills in `skills/` whenever touching database, API, auth, or security code).
+> - Every time a milestone is finished, an audit of both the codebase and the rest of the documentation (`AGENTS.md`, `docs/PLAN.md`, `README.md`, `docs/guides/`, `skills/`) **must** be executed using `skills/codebase-auditor/SKILL.md` before marking the milestone `(Completed)`.
+
 ---
 
 ## Milestone 0: Project & Agentic Setup (Completed)
@@ -50,12 +54,12 @@ This document merges the original milestones from `context.md` with the long-ter
 
 ---
 
-## Milestone 5: Decoupled Backend API (FastAPI)
+## Milestone 5: Decoupled Backend API (FastAPI — Completed)
 **Goal:** Model works vs. editions cleanly and expose a paginated, filterable, and secured REST API across small, verifiable increments.
 - [x] **5.1 — Works vs. Editions Modeling (`src/core/`, `src/infrastructure/`):** Separate the canonical literary piece (`works`, e.g., *1984* regardless of language or publisher) from ISBN-specific editions (capturing language, publisher/editorial, and edition-specific cover) across domain models, API clients, and SQLite so rankings and reading history aggregate at the work level while preserving exact ISBN edition details.
-- [x] **5.2 — Core FastAPI CRUD Endpoints (`src/api/`):** Create the FastAPI application, Pydantic request/response schemas, dependency wiring, and `GET/POST/PUT/DELETE /api/books` endpoints backed by the repository and fallback provider chain, with `TestClient` tests.
-- [x] **5.3 — Combined Filtering, Sorting & Pagination (`src/infrastructure/`, `src/api/`):** Add combined filters (`title`, `author`, `genre`, `status`, `min_rating`, plus `q` and `language`), deterministic sorting, and mandatory server-side pagination (`limit`, `offset`) with total counts and integration tests.
-- [ ] **5.4 — API Hardening & `DATABASE_URL` Portability (`src/api/`, `src/infrastructure/`):** Add rate limiting (`slowapi`), strict allowlist CORS configuration, and `DATABASE_URL` support switching cleanly between local SQLite (self-hosted) and PostgreSQL (cloud).
+- [x] **5.2 — Core FastAPI CRUD Endpoints (`src/api/`):** Create the FastAPI application, Pydantic request/response schemas, dependency wiring, and `GET/POST/PUT/PATCH/DELETE /api/books` endpoints backed by the repository and fallback provider chain, with `TestClient` tests.
+- [x] **5.3 — Combined Filtering, Sorting & Pagination (`src/infrastructure/`, `src/api/`):** Add combined filters (`title`, `author`, `genre`, `status`, `min_rating`, plus `q`, `language`, `literary_form`, and `format`), deterministic sorting, and mandatory server-side pagination (`limit`, `offset`) with total counts and integration tests.
+- [x] **5.4 — API Hardening & `DATABASE_URL` Portability (`src/api/`, `src/infrastructure/`):** Add rate limiting (`slowapi`), strict allowlist CORS configuration, baseline security headers, and `DATABASE_URL` support switching cleanly between local SQLite (self-hosted) and PostgreSQL (`psycopg` v3).
 
 ---
 

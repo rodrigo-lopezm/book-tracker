@@ -33,6 +33,18 @@ def _matches_isbn(volume_info: dict[str, Any], canonical_isbn: str) -> bool:
     return False
 
 
+def _has_valid_isbn_identifier(volume_info: dict[str, Any]) -> bool:
+    identifiers = volume_info.get("industryIdentifiers")
+    if not isinstance(identifiers, list):
+        return False
+    return any(
+        isinstance(entry, dict)
+        and isinstance(entry.get("identifier"), str)
+        and utils.validate_isbn(entry["identifier"])
+        for entry in identifiers
+    )
+
+
 def _select_volume_info(items: list[Any], canonical_isbn: str) -> dict[str, Any] | None:
     volume_infos = [
         item["volumeInfo"]
@@ -45,7 +57,11 @@ def _select_volume_info(items: list[Any], canonical_isbn: str) -> dict[str, Any]
     for volume_info in volume_infos:
         if _matches_isbn(volume_info, canonical_isbn):
             return volume_info
-    return volume_infos[0]
+
+    for volume_info in volume_infos:
+        if not _has_valid_isbn_identifier(volume_info):
+            return volume_info
+    return None
 
 
 def _extract_cover_url(volume_info: dict[str, Any]) -> str | None:

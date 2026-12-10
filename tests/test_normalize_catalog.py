@@ -215,3 +215,176 @@ def test_cli_main_returns_error_for_missing_database(tmp_path: Path, capsys) -> 
     exit_code = main(["--db", str(missing)])
     assert exit_code == 1
     assert "Database file not found" in capsys.readouterr().err
+
+
+def test_normalize_catalog_merges_colliding_normalized_external_keys(tmp_path: Path) -> None:
+    db_path = tmp_path / "colliding_keys.db"
+    with SQLiteBookRepository(db_path) as repo:
+        with repo._connection:
+            repo._connection.execute(
+                """
+                INSERT INTO works (
+                    id, external_key, match_key, canonical_title, authors, genres
+                )
+                VALUES (
+                    1, '/works/OL893415W', '', 'Dune',
+                    '["Frank Herbert"]', '["Science Fiction"]'
+                )
+                """
+            )
+            repo._connection.execute(
+                """
+                INSERT INTO works (
+                    id, external_key, match_key, canonical_title, authors, genres
+                )
+                VALUES (
+                    2, 'openlibrary:/works/OL893415W', '', 'Dune (ES)',
+                    '["Frank Herbert"]', '["Classics"]'
+                )
+                """
+            )
+            repo._connection.execute(
+                """
+                INSERT INTO books_catalog (isbn, work_id, title, authors, genres)
+                VALUES ('9780441172719', 1, 'Dune', '["Frank Herbert"]', '["Science Fiction"]')
+                """
+            )
+            repo._connection.execute(
+                """
+                INSERT INTO books_catalog (isbn, work_id, title, authors, genres)
+                VALUES ('9788499890944', 2, 'Dune (ES)', '["Frank Herbert"]', '["Classics"]')
+                """
+            )
+
+    summary = run_normalization(db_path)
+    assert summary.works_merged == 1
+
+    with SQLiteBookRepository(db_path) as repo:
+        works = repo.list_works()
+        assert len(works) == 1
+        assert works[0].external_key == "openlibrary:/works/OL893415W"
+        assert works[0].genres == ["Classics", "Science Fiction"]
+        assert len(repo.get_work_editions(works[0].id)) == 2
+
+
+def test_cli_main_dry_run_succeeds_and_prints_summary(tmp_path: Path, capsys) -> None:
+    db_path = tmp_path / "books.db"
+    _create_legacy_db(db_path)
+
+    exit_code = main(["--db", str(db_path), "--dry-run"])
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    assert "DRY RUN" in output
+    assert "Editions scanned:" in output
+
+
+def test_normalize_catalog_normalizes_and_refreshes_literary_form_and_format(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "forms.db"
+    with SQLiteBookRepository(db_path) as repo:
+        with repo._connection:
+            repo._connection.execute(
+                """
+                INSERT INTO books_catalog (isbn, title, authors, literary_form)
+                VALUES ('9780441172719', 'Dune', '["Frank Herbert"]', '  Novel,  ')
+                """
+            )
+
+    provider = MappingProvider(
+        {
+            "9780441172719": Book(
+                isbn="9780441172719",
+                title="Dune",
+                authors=["Frank Herbert"],
+                language="en",
+                publisher="Chilton Books",
+                format="Hardcover",
+            )
+        }
+    )
+    summary = run_normalization(db_path, provider=provider)
+    assert summary.editions_updated == 1
+    assert summary.editions_refreshed == 1
+
+    with SQLiteBookRepository(db_path) as repo:
+        book = repo.get_book_by_isbn("9780441172719")
+        assert book is not None
+        assert book.literary_form == "Novel"
+        assert book.format == "Hardcover"
+
+
+def test_normalize_catalog_refreshes_missing_format_even_when_other_edition_fields_exist(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "format_backfill.db"
+    with SQLiteBookRepository(db_path) as repo:
+        repo.save_book(
+            Book(
+                isbn="9780441172719",
+                title="Dune",
+                authors=["Frank Herbert"],
+                genres=["Science Fiction"],
+                publish_date="1965-08-01",
+                work_id="openlibrary:/works/OL893415W",
+                language="en",
+                publisher="Chilton Books",
+                format=None,
+            )
+        )
+
+    provider = MappingProvider(
+        {
+            "9780441172719": Book(
+                isbn="9780441172719",
+                title="Dune",
+                authors=["Frank Herbert"],
+                work_id="openlibrary:/works/OL893415W",
+                language="en",
+                publisher="Chilton Books",
+                format="Paperback",
+            )
+        }
+    )
+    summary = run_normalization(db_path, provider=provider)
+    assert summary.editions_refreshed == 1
+    assert summary.editions_updated == 1
+
+    with SQLiteBookRepository(db_path) as repo:
+        book = repo.get_book_by_isbn("9780441172719")
+        assert book is not None
+        assert book.format == "Paperback"
+
+
+def test_build_refresh_provider_and_format_summary_conflict_line(
+    monkeypatch, capsys, tmp_path: Path
+) -> None:
+    from contextlib import ExitStack
+
+    from scripts.normalize_catalog import _build_refresh_provider, format_summary
+    from src.infrastructure.database import CatalogNormalizationSummary
+
+    monkeypatch.setattr("scripts.normalize_catalog.load_dotenv", lambda: False)
+    monkeypatch.delenv("USER_AGENT", raising=False)
+    monkeypatch.delenv("GOOGLE_BOOKS_API_KEY", raising=False)
+
+    with ExitStack() as stack:
+        provider = _build_refresh_provider(stack)
+        assert provider.get_by_isbn("bad-isbn") is None
+    assert "Warning: skipping Open Library" in capsys.readouterr().err
+
+    monkeypatch.setenv("USER_AGENT", "BookTrackerTests/1.0 (test@example.com)")
+    with ExitStack() as stack:
+        provider_with_ol = _build_refresh_provider(stack)
+        assert provider_with_ol.get_by_isbn("bad-isbn") is None
+    assert capsys.readouterr().err == ""
+
+    rendered = format_summary(
+        CatalogNormalizationSummary(
+            editions_scanned=2,
+            editions_updated=1,
+            skipped_isbn_conflicts=1,
+        ),
+        tmp_path / "books.db",
+    )
+    assert "Skipped ISBN conflicts:  1" in rendered

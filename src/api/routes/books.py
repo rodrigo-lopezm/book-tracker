@@ -8,27 +8,29 @@ from src.api.dependencies import get_current_user_id, get_external_provider, get
 from src.api.schemas import (
     LinkEditionWorkRequest,
     PaginatedResponse,
+    PatchUserBookRequest,
     TrackBookRequest,
     UpdateUserBookRequest,
     UserBookResponse,
     WorkResponse,
 )
-from src.core.interfaces import BookProvider
+from src.core.interfaces import (
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    UNSET,
+    BookProvider,
+    BookRepository,
+    SortDirection,
+    UserBookSortField,
+)
 from src.core.models import Book
 from src.core.normalizers import normalize_book
 from src.core.utils import to_isbn13, validate_isbn
-from src.core.validators import validate_reading_status
-from src.infrastructure.database import (
-    DEFAULT_PAGE_LIMIT,
-    MAX_PAGE_LIMIT,
-    SortDirection,
-    SQLiteBookRepository,
-    UserBookSortField,
-)
+from src.core.validators import validate_book_format, validate_reading_status
 
 router = APIRouter(prefix="/api/books", tags=["books"])
 
-RepositoryDep = Annotated[SQLiteBookRepository, Depends(get_repository)]
+RepositoryDep = Annotated[BookRepository, Depends(get_repository)]
 ProviderDep = Annotated[BookProvider, Depends(get_external_provider)]
 UserIdDep = Annotated[str, Depends(get_current_user_id)]
 
@@ -53,6 +55,8 @@ def list_books(
     book_status: Annotated[str | None, Query(alias="status")] = None,
     min_rating: Annotated[int | None, Query(ge=1, le=5)] = None,
     language: Annotated[str | None, Query()] = None,
+    literary_form: Annotated[str | None, Query()] = None,
+    book_format: Annotated[str | None, Query(alias="format")] = None,
     sort_by: Annotated[UserBookSortField, Query()] = "title",
     sort_dir: Annotated[SortDirection, Query()] = "asc",
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
@@ -68,6 +72,16 @@ def list_books(
                 detail=str(exc),
             ) from exc
 
+    validated_format: str | None = None
+    if book_format is not None and book_format.strip():
+        try:
+            validated_format = validate_book_format(book_format)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+
     items, total = repository.query_user_books(
         user_id,
         q=q,
@@ -77,6 +91,8 @@ def list_books(
         status=validated_status,
         min_rating=min_rating,
         language=language,
+        literary_form=literary_form,
+        book_format=validated_format,
         sort_by=sort_by,
         sort_dir=sort_dir,
         limit=limit,
@@ -126,7 +142,12 @@ def track_book(
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail="External book provider returned a mismatched ISBN.",
                 )
-            book_id = repository.save_book(normalize_book(fetched))
+            normalized_fetched = normalize_book(fetched)
+            if normalized_fetched.literary_form is None and payload.literary_form is not None:
+                normalized_fetched.literary_form = payload.literary_form
+            if normalized_fetched.format is None and payload.format is not None:
+                normalized_fetched.format = payload.format
+            book_id = repository.save_book(normalize_book(normalized_fetched))
         elif payload.title and payload.title.strip():
             manual_book = normalize_book(
                 Book(
@@ -135,6 +156,8 @@ def track_book(
                     authors=list(payload.authors or []),
                     genres=payload.genres,
                     publish_date=payload.publish_date,
+                    literary_form=payload.literary_form,
+                    format=payload.format,
                     language=payload.language,
                     publisher=payload.publisher,
                     cover_url=payload.cover_url,
@@ -151,16 +174,28 @@ def track_book(
             )
 
     already_tracked = repository.get_user_book_by_isbn(user_id, canonical_isbn) is not None
-    repository.save_user_book(
-        user_id=user_id,
-        book_id=book_id,
-        status=payload.status,
-        rating=payload.rating,
-        rereads=payload.rereads,
-        notes=payload.notes,
-        read_date=payload.read_date,
-    )
-    saved = repository.get_user_book_by_isbn(user_id, canonical_isbn)
+    if already_tracked:
+        fields = payload.model_fields_set
+        saved = repository.patch_user_book(
+            user_id=user_id,
+            isbn=canonical_isbn,
+            status=payload.status if "status" in fields else UNSET,
+            rating=payload.rating if "rating" in fields else UNSET,
+            rereads=payload.rereads if "rereads" in fields else UNSET,
+            notes=payload.notes if "notes" in fields else UNSET,
+            read_date=payload.read_date if "read_date" in fields else UNSET,
+        )
+    else:
+        repository.save_user_book(
+            user_id=user_id,
+            book_id=book_id,
+            status=payload.status,
+            rating=payload.rating,
+            rereads=payload.rereads,
+            notes=payload.notes,
+            read_date=payload.read_date,
+        )
+        saved = repository.get_user_book_by_isbn(user_id, canonical_isbn)
     if saved is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -187,6 +222,32 @@ def update_book(
         rereads=payload.rereads,
         notes=payload.notes,
         read_date=payload.read_date,
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book not found for ISBN {canonical_isbn}.",
+        )
+    return UserBookResponse.from_domain(updated)
+
+
+@router.patch("/{isbn}", response_model=UserBookResponse)
+def patch_book(
+    isbn: str,
+    payload: PatchUserBookRequest,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> UserBookResponse:
+    canonical_isbn = _require_valid_isbn(isbn)
+    fields = payload.model_fields_set
+    updated = repository.patch_user_book(
+        user_id=user_id,
+        isbn=canonical_isbn,
+        status=payload.status if "status" in fields and payload.status is not None else UNSET,
+        rating=payload.rating if "rating" in fields else UNSET,
+        rereads=payload.rereads if "rereads" in fields and payload.rereads is not None else UNSET,
+        notes=payload.notes if "notes" in fields else UNSET,
+        read_date=payload.read_date if "read_date" in fields else UNSET,
     )
     if updated is None:
         raise HTTPException(

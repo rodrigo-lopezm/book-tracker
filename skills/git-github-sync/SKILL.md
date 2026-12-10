@@ -22,12 +22,14 @@ Follow these steps strictly in order:
    git checkout -b <type>/<short-kebab-summary>
    ```
 
-## 2. Pre-Commit Verification Gate
-Run the unified project verification script before staging anything:
+## 2. Pre-Commit Verification & Milestone Audit Gate
+Run the mandatory `skills/verify-and-build/SKILL.md` verification script before staging anything:
 ```bash
 uv run python skills/verify-and-build/scripts/agent_check.py
 ```
 Abort immediately if any check fails; fix the issues and re-run before touching Git.
+
+If this work finishes a milestone in `docs/PLAN.md`, ensure the obligatory `skills/codebase-auditor/SKILL.md` audit (across both the codebase and documentation such as `AGENTS.md`, `docs/PLAN.md`, `README.md`, and `docs/guides/`) and any required remediations have been completed and re-verified before committing or opening the final PR.
 
 ## 3. Inspect Working Tree & Guard Against Leaks
 Inspect modified and untracked files:

@@ -4,7 +4,7 @@ import string
 import unicodedata
 from collections.abc import Sequence
 
-from src.core.models import Book
+from src.core.models import Book, BookFormat
 from src.core.utils import clean_isbn, to_isbn13, validate_isbn
 
 _AUTHOR_EDGE_CHARS = string.punctuation + string.whitespace
@@ -57,21 +57,21 @@ _MONTH_NAMES: dict[str, int] = {
     "diciembre": 12,
 }
 _MONTH_PATTERN = "|".join(sorted(_MONTH_NAMES, key=len, reverse=True))
-_ISO_FULL_DATE_RE = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$")
+_ISO_FULL_DATE_RE = re.compile(
+    r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})"
+    r"(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?$"
+)
 _ISO_YEAR_MONTH_RE = re.compile(r"^(\d{4})[-/.](\d{1,2})$")
 _MONTH_YEAR_NUMERIC_RE = re.compile(r"^(\d{1,2})[-/.](\d{4})$")
 _AMBIGUOUS_NUMERIC_DATE_RE = re.compile(r"^\d{1,2}[-/.]\d{1,2}[-/.]\d{4}$")
+_PUBLISHED_PREFIX_RE = re.compile(r"^published\s+(?:(?:in|on)\s+)?")
 _NAMED_MONTH_DAY_YEAR_RE = re.compile(
-    rf"^(?:published\s+(?:in\s+|on\s+)?)?({_MONTH_PATTERN})\.?\s+"
-    r"(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$"
+    rf"^({_MONTH_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})$"
 )
 _DAY_NAMED_MONTH_YEAR_RE = re.compile(
-    rf"^(?:published\s+(?:in\s+|on\s+)?)?(\d{{1,2}})(?:st|nd|rd|th)?\s+"
-    rf"(?:of\s+|de\s+)?({_MONTH_PATTERN})\.?,?\s+(?:de\s+)?(\d{{4}})$"
+    rf"^(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+|de\s+)?({_MONTH_PATTERN})\.?,?\s+(?:de\s+)?(\d{{4}})$"
 )
-_NAMED_MONTH_YEAR_RE = re.compile(
-    rf"^(?:published\s+(?:in\s+|on\s+)?)?({_MONTH_PATTERN})\.?,?\s+(?:de\s+)?(\d{{4}})$"
-)
+_NAMED_MONTH_YEAR_RE = re.compile(rf"^({_MONTH_PATTERN})\.?,?\s+(?:de\s+)?(\d{{4}})$")
 _YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
 
 _NOISY_GENRE_TAGS = (
@@ -273,7 +273,7 @@ def normalize_author(raw: str) -> str:
         if first and last:
             return f"{first} {last}"
 
-    return author.strip(_AUTHOR_EDGE_CHARS)
+    return _strip_first_name_edges(author)
 
 
 def normalize_authors(authors: Sequence[str | None] | None) -> list[str]:
@@ -283,7 +283,7 @@ def normalize_authors(authors: Sequence[str | None] | None) -> list[str]:
     normalized: list[str] = []
     seen: set[str] = set()
     for raw in authors:
-        if raw is None:
+        if not isinstance(raw, str):
             continue
         author = normalize_author(raw)
         key = author.casefold()
@@ -316,7 +316,9 @@ def normalize_date(raw: str | None, *, allow_fuzzy_year: bool = False) -> str | 
     if not isinstance(raw, str):
         return None
 
-    collapsed = " ".join(raw.split()).strip("[]()?!.,; ")
+    collapsed = " ".join(raw.split())
+    if allow_fuzzy_year:
+        collapsed = collapsed.strip("[]()?!.,; ")
     if not collapsed:
         return None
 
@@ -339,6 +341,8 @@ def normalize_date(raw: str | None, *, allow_fuzzy_year: bool = False) -> str | 
         return None
 
     ascii_text = " ".join(_strip_accents(collapsed).split())
+    if allow_fuzzy_year:
+        ascii_text = _PUBLISHED_PREFIX_RE.sub("", ascii_text).strip()
 
     named_mdy = _NAMED_MONTH_DAY_YEAR_RE.fullmatch(ascii_text)
     if named_mdy:
@@ -400,7 +404,7 @@ def normalize_genres(raw_genres: Sequence[str | None] | None) -> list[str]:
     has_unmatched_non_noisy = False
 
     for raw in raw_genres:
-        if raw is None:
+        if not isinstance(raw, str):
             continue
         normalized = _normalize_genre_text(raw)
         if not normalized or _is_noisy_genre_tag(normalized):
@@ -420,6 +424,30 @@ def normalize_genres(raw_genres: Sequence[str | None] | None) -> list[str]:
     if not matched and has_unmatched_non_noisy:
         return ["Other"]
     return sorted(matched)
+
+
+def normalize_genre_filter(raw: str | None) -> str | None:
+    """Resolve a user-supplied genre filter to a canonical genre name.
+
+    Returns ``"Other"`` only when explicitly queried; unrecognized or noisy terms
+    return ``None`` so repository queries return 0 matches instead of matching ``"Other"``.
+    """
+    if not isinstance(raw, str):
+        return None
+    normalized = _normalize_genre_text(raw)
+    if not normalized or _is_noisy_genre_tag(normalized):
+        return None
+    if normalized == "other":
+        return "Other"
+
+    matched = _match_canonical_genres(normalized)
+    if matched & _SPECIFIC_FICTION_GENRES:
+        matched.discard("Fiction")
+    if matched & _SPECIFIC_NON_FICTION_GENRES:
+        matched.discard("Non-Fiction")
+    if not matched:
+        return None
+    return sorted(matched)[0]
 
 
 _PUBLISHER_EDGE_CHARS = string.whitespace + ",;:"
@@ -537,6 +565,9 @@ _EDITION_NOISE_KEYWORDS = (
     "english",
     "french",
 )
+_EDITION_NOISE_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(keyword) for keyword in _EDITION_NOISE_KEYWORDS) + r")\b"
+)
 _PARENTHETICAL_RE = re.compile(r"\(([^()]*)\)|\[([^\[\]]*)\]")
 _LEADING_ARTICLE_RE = re.compile(r"^(?:the|a|an|el|la|los|las|un|una)\s+(.+)$")
 
@@ -573,24 +604,111 @@ def normalize_publisher(raw: str | None) -> str | None:
     return cleaned or None
 
 
+_UNKNOWN_BOOK_FORMATS = frozenset({"unknown", "unknown binding", "none", "n a", "na"})
+_BOOK_FORMAT_KEYWORDS: tuple[tuple[BookFormat, tuple[str, ...]], ...] = (
+    (
+        "Audiobook",
+        (
+            "audiobook",
+            "audio book",
+            "audio cd",
+            "audio cassette",
+            "mp3",
+            "spoken",
+            "audiolibro",
+            "sound recording",
+            "audible",
+        ),
+    ),
+    (
+        "E-book",
+        (
+            "e book",
+            "ebook",
+            "electronic",
+            "kindle",
+            "epub",
+            "digital",
+            "pdf",
+            "nook",
+            "libro electronico",
+        ),
+    ),
+    (
+        "Hardcover",
+        (
+            "hardcover",
+            "hardback",
+            "library binding",
+            "cloth",
+            "board book",
+            "tapa dura",
+            "cartone",
+        ),
+    ),
+    (
+        "Paperback",
+        (
+            "paperback",
+            "softcover",
+            "mass market",
+            "pocket",
+            "tapa blanda",
+            "rustica",
+        ),
+    ),
+)
+_PADDED_BOOK_FORMAT_KEYWORDS: tuple[tuple[BookFormat, tuple[str, ...]], ...] = tuple(
+    (book_format, tuple(f" {_normalize_genre_text(keyword)} " for keyword in keywords))
+    for book_format, keywords in _BOOK_FORMAT_KEYWORDS
+)
+
+
+def normalize_literary_form(raw: str | None) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = " ".join(raw.split()).strip(_PUBLISHER_EDGE_CHARS)
+    return cleaned or None
+
+
+def normalize_book_format(raw: str | None) -> BookFormat | None:
+    if not isinstance(raw, str):
+        return None
+    normalized = _normalize_genre_text(raw)
+    if not normalized or normalized in _UNKNOWN_BOOK_FORMATS:
+        return None
+    if normalized == "other":
+        return "Other"
+
+    padded = f" {normalized} "
+    for canonical, keywords in _PADDED_BOOK_FORMAT_KEYWORDS:
+        if any(keyword in padded for keyword in keywords):
+            return canonical
+    return "Other"
+
+
 def normalize_work_key(raw: str | None) -> str | None:
     if not isinstance(raw, str):
         return None
     cleaned = raw.strip().rstrip("/")
     if not cleaned:
         return None
-    if cleaned.lower().startswith("openlibrary:/works/"):
-        suffix = cleaned[len("openlibrary:") :]
-        return f"openlibrary:{suffix}"
-    if cleaned.startswith("/works/"):
-        return f"openlibrary:{cleaned}"
+    lowered = cleaned.lower()
+    if lowered in {"/works", "openlibrary:/works"}:
+        return None
+    if lowered.startswith("openlibrary:/works/"):
+        slug = cleaned[len("openlibrary:/works/") :].strip("/")
+        return f"openlibrary:/works/{slug}" if slug else None
+    if lowered.startswith("/works/"):
+        slug = cleaned[len("/works/") :].strip("/")
+        return f"openlibrary:/works/{slug}" if slug else None
     return cleaned
 
 
 def _strip_edition_parentheticals(text: str) -> str:
     def _replace(match: re.Match[str]) -> str:
         inner = (match.group(1) or match.group(2) or "").strip()
-        if any(keyword in inner for keyword in _EDITION_NOISE_KEYWORDS):
+        if _EDITION_NOISE_RE.search(inner):
             return " "
         return match.group(0)
 
@@ -634,7 +752,8 @@ def normalize_book(book: Book) -> Book:
         publish_date=normalize_publish_date(book.publish_date),
         work_id=normalize_work_key(book.work_id),
         cover_url=cover_url,
-        literary_form=book.literary_form,
+        literary_form=normalize_literary_form(book.literary_form),
+        format=normalize_book_format(book.format),
         language=normalize_language(book.language),
         publisher=normalize_publisher(book.publisher),
     )

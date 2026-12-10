@@ -10,11 +10,12 @@ import src.core.utils as utils
 from src.core.errors import ConfigurationError
 from src.core.interfaces import BookProvider
 from src.core.models import Book
-from src.core.normalizers import normalize_book
+from src.core.normalizers import normalize_book, normalize_book_format
 
 DEFAULT_USER_AGENT = "BookTracker/1.0 (unconfigured@example.com)"
 COVERS_URL = "https://covers.openlibrary.org/b/id"
 COVER_SIZE = "M"  # S, M or L
+_MAX_AUTHOR_LOOKUPS = 20
 load_dotenv()
 logger = logging.getLogger(__name__)
 
@@ -23,8 +24,9 @@ class OpenLibraryClient(BookProvider):
     BASE_URL = "https://openlibrary.org"
 
     def __init__(self, client: httpx.Client | None = None):
-        user_agent = os.getenv("USER_AGENT", DEFAULT_USER_AGENT)
-        if user_agent == DEFAULT_USER_AGENT or user_agent is None or user_agent.strip() == "":
+        raw_user_agent = os.getenv("USER_AGENT", DEFAULT_USER_AGENT)
+        user_agent = raw_user_agent.strip() if isinstance(raw_user_agent, str) else ""
+        if not user_agent or user_agent == DEFAULT_USER_AGENT:
             raise ConfigurationError(
                 "User-Agent header is not configured, check your environment variables."
             )
@@ -54,12 +56,16 @@ class OpenLibraryClient(BookProvider):
 
     def _author_name(self, author_key: str) -> str | None:
         """Resolve an author key (e.g. "/authors/OL23919A") to a name; None if the lookup fails."""
+        cleaned_key = author_key.strip() if isinstance(author_key, str) else ""
+        if not cleaned_key.startswith("/authors/") or "://" in cleaned_key or ".." in cleaned_key:
+            logger.warning("Ignoring unexpected Open Library author key: %r", author_key)
+            return None
         try:
-            response = self.client.get(f"{author_key}.json")
+            response = self.client.get(f"{cleaned_key}.json")
             response.raise_for_status()
             payload = response.json()
         except (httpx.HTTPError, ValueError) as e:
-            logger.warning("Author lookup failed for %s: %s", author_key, e)
+            logger.warning("Author lookup failed for %s: %s", cleaned_key, e)
             return None
 
         if not isinstance(payload, dict):
@@ -92,11 +98,12 @@ class OpenLibraryClient(BookProvider):
 
         raw_authors = data.get("authors")
         author_entries = raw_authors if isinstance(raw_authors, list) else []
-        names = (
-            self._author_name(entry["key"])
+        author_keys = [
+            entry["key"]
             for entry in author_entries
             if isinstance(entry, dict) and isinstance(entry.get("key"), str)
-        )
+        ][:_MAX_AUTHOR_LOOKUPS]
+        names = (self._author_name(author_key) for author_key in author_keys)
 
         raw_covers = data.get("covers")
         cover_entries = raw_covers if isinstance(raw_covers, list) else []
@@ -160,6 +167,13 @@ class OpenLibraryClient(BookProvider):
             else None
         )
 
+        raw_physical_format = data.get("physical_format")
+        book_format = (
+            normalize_book_format(raw_physical_format)
+            if isinstance(raw_physical_format, str)
+            else None
+        )
+
         return normalize_book(
             Book(
                 isbn=clean_isbn,
@@ -169,6 +183,7 @@ class OpenLibraryClient(BookProvider):
                 genres=genres,
                 work_id=work_id,
                 cover_url=f"{COVERS_URL}/{cover_id}-{COVER_SIZE}.jpg" if cover_id else None,
+                format=book_format,
                 language=language,
                 publisher=publisher,
             )

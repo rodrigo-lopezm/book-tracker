@@ -35,6 +35,8 @@ def test_validate_isbn_accepts_valid_isbn(isbn):
         "²" * 10,
         "²" * 13,
         "٢" * 13,
+        None,
+        9780044403371,
     ],
 )
 def test_validate_isbn_rejects_invalid_isbn(isbn):

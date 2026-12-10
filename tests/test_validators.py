@@ -1,7 +1,9 @@
 import pytest
 
 from src.core.validators import (
+    VALID_BOOK_FORMATS,
     VALID_READING_STATUSES,
+    validate_book_format,
     validate_rating,
     validate_read_date,
     validate_reading_status,
@@ -80,6 +82,11 @@ def test_validate_read_date_normalizes_valid_or_blank_values(read_date, expected
         "01/02/2020",
         "2024-2025",
         "not a date 2025",
+        "2025-08-01 garbage text",
+        "[2025]",
+        "2025?",
+        "(2025-08-01)",
+        "Published in August 1, 2025",
         "3000",
         12345,
         True,
@@ -92,3 +99,35 @@ def test_validate_read_date_rejects_invalid_values(read_date):
 
 def test_valid_reading_statuses_lists_the_canonical_values():
     assert VALID_READING_STATUSES == ("to_read", "reading", "completed", "abandoned")
+
+
+def test_valid_book_formats_lists_the_canonical_values():
+    assert VALID_BOOK_FORMATS == ("Paperback", "Hardcover", "E-book", "Audiobook", "Other")
+
+
+@pytest.mark.parametrize(
+    ("raw_format", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("   ", None),
+        ("Paperback", "Paperback"),
+        (" paperback ", "Paperback"),
+        ("HARDCOVER", "Hardcover"),
+        ("E-book", "E-book"),
+        ("ebook", "E-book"),
+        ("e book", "E-book"),
+        ("Audiobook", "Audiobook"),
+        ("audio book", "Audiobook"),
+        ("Other", "Other"),
+        (" other ", "Other"),
+    ],
+)
+def test_validate_book_format_normalizes_valid_or_blank_values(raw_format, expected):
+    assert validate_book_format(raw_format) == expected
+
+
+@pytest.mark.parametrize("raw_format", ["Scroll", "PDF", "Mass Market", 123, True, False])
+def test_validate_book_format_rejects_invalid_values(raw_format):
+    with pytest.raises(ValueError):
+        validate_book_format(raw_format)

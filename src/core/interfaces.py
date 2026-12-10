@@ -1,9 +1,153 @@
 from abc import ABC, abstractmethod
+from types import TracebackType
+from typing import Final, Literal, Protocol, Self
 
-from src.core.models import Book
+from src.core.models import Book, UserBook, Work, WorkRanking
+
+DEFAULT_PAGE_LIMIT = 20
+MAX_PAGE_LIMIT = 100
+
+UserBookSortField = Literal[
+    "title",
+    "author",
+    "rating",
+    "status",
+    "read_date",
+    "publish_date",
+    "rereads",
+    "created_at",
+]
+SortDirection = Literal["asc", "desc"]
+
+
+class _UnsetType:
+    """Sentinel type distinguishing omitted PATCH fields from explicit None."""
+
+
+UNSET: Final[_UnsetType] = _UnsetType()
 
 
 class BookProvider(ABC):
     @abstractmethod
     def get_by_isbn(self, isbn: str) -> Book | None:
         pass
+
+
+class BookRepository(Protocol):
+    def close(self) -> None: ...
+
+    def __enter__(self) -> Self: ...
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None: ...
+
+    def get_book_by_isbn(self, isbn: str) -> Book | None: ...
+
+    def save_book(self, book: Book) -> int: ...
+
+    def search_by_title(self, query: str) -> list[Book]: ...
+
+    def get_work_by_id(self, work_id: int) -> Work | None: ...
+
+    def get_work_for_isbn(self, isbn: str) -> Work | None: ...
+
+    def list_works(self) -> list[Work]: ...
+
+    def query_works(
+        self,
+        *,
+        q: str | None = None,
+        limit: int = DEFAULT_PAGE_LIMIT,
+        offset: int = 0,
+    ) -> tuple[list[Work], int]: ...
+
+    def get_work_editions(self, work_id: int) -> list[Book]: ...
+
+    def link_edition_to_work(self, isbn: str, target_work_id: int) -> None: ...
+
+    def merge_works(self, source_work_id: int, target_work_id: int) -> Work: ...
+
+    def add_user_book(
+        self,
+        user_id: str,
+        book_id: int,
+        status: str = "to_read",
+        rating: int | None = None,
+        rereads: int = 0,
+        notes: str | None = None,
+        read_date: str | None = None,
+    ) -> int: ...
+
+    def save_user_book(
+        self,
+        user_id: str,
+        book_id: int,
+        status: str = "to_read",
+        rating: int | None = None,
+        rereads: int = 0,
+        notes: str | None = None,
+        read_date: str | None = None,
+    ) -> int: ...
+
+    def get_user_book_by_isbn(self, user_id: str, isbn: str) -> UserBook | None: ...
+
+    def list_user_books(self, user_id: str) -> list[UserBook]: ...
+
+    def update_user_book(
+        self,
+        user_id: str,
+        isbn: str,
+        *,
+        status: str = "to_read",
+        rating: int | None = None,
+        rereads: int = 0,
+        notes: str | None = None,
+        read_date: str | None = None,
+    ) -> UserBook | None: ...
+
+    def patch_user_book(
+        self,
+        user_id: str,
+        isbn: str,
+        *,
+        status: str | _UnsetType = UNSET,
+        rating: int | None | _UnsetType = UNSET,
+        rereads: int | _UnsetType = UNSET,
+        notes: str | None | _UnsetType = UNSET,
+        read_date: str | None | _UnsetType = UNSET,
+    ) -> UserBook | None: ...
+
+    def delete_user_book(self, user_id: str, isbn: str) -> bool: ...
+
+    def query_user_books(
+        self,
+        user_id: str,
+        *,
+        q: str | None = None,
+        title: str | None = None,
+        author: str | None = None,
+        genre: str | None = None,
+        status: str | None = None,
+        min_rating: int | None = None,
+        language: str | None = None,
+        literary_form: str | None = None,
+        book_format: str | None = None,
+        sort_by: str = "title",
+        sort_dir: str = "asc",
+        limit: int = DEFAULT_PAGE_LIMIT,
+        offset: int = 0,
+    ) -> tuple[list[UserBook], int]: ...
+
+    def list_user_work_rankings(self, user_id: str) -> list[WorkRanking]: ...
+
+    def query_user_work_rankings(
+        self,
+        user_id: str,
+        *,
+        limit: int = DEFAULT_PAGE_LIMIT,
+        offset: int = 0,
+    ) -> tuple[list[WorkRanking], int]: ...

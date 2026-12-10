@@ -1,11 +1,11 @@
 ---
 name: verify-and-build
-description: Implements new Book Tracker features cleanly with uv and runs automated verification (imports, Ruff, pytest, offline CLI smoke check) before completing any coding task. Use whenever writing, refactoring, or debugging code in book-tracker.
+description: Mandatory skill for implementing Book Tracker features cleanly with uv and running automated verification (imports, Ruff, pytest, offline CLI smoke check) before completing any coding task.
 ---
 
 # Verify and Build Workflow for `book-tracker`
 
-Follow these steps whenever modifying code in this repository:
+**Mandatory:** Follow these steps on every coding, refactoring, or debugging task in this repository:
 
 ## 1. Environment & Dependency Check
 - Ensure dependencies are synced with `uv sync`.

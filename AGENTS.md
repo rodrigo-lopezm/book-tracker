@@ -36,10 +36,10 @@ This project uses **`uv`** exclusively for Python dependency and virtual environ
 book-tracker/
 ├── AGENTS.md                   # Global rules & agent workflow (this file)
 ├── README.md                   # Overview, setup, and self-hosting philosophy
-├── pyproject.toml              # Dependencies (fastapi, uvicorn, httpx, python-dotenv, pytest, ruff)
+├── pyproject.toml              # Dependencies (fastapi, uvicorn, slowapi, psycopg, httpx, python-dotenv, pytest, ruff)
 ├── uv.lock                     # Deterministic uv lockfile
 ├── main.py                     # Thin CLI entry point
-├── .env / .env.example         # Local secrets (USER_AGENT, future DB/API keys)
+├── .env / .env.example         # Local secrets & config (USER_AGENT, DATABASE_URL, CORS/rate limits)
 ├── .aiignore / .gitignore      # Privacy & Git exclusions
 ├── data/                       # Local SQLite DBs & sample fixtures (DBs ignored by Git)
 ├── docs/
@@ -47,23 +47,25 @@ book-tracker/
 │   ├── guides/                 # Step-by-step feature guides (e.g., cli-interaction.md)
 │   └── LEGAL_GDPR.md           # Future legal/licensing checklist
 ├── scripts/                    # Standalone maintenance or seeding scripts (e.g., normalize_catalog.py)
-├── skills/                     # Modular domain & workflow skills loaded on demand
+├── skills/                     # Modular domain & workflow skills (mandatory where noted in Section 5)
 │   ├── book-api-normalizer/SKILL.md
+│   ├── codebase-auditor/SKILL.md
+│   ├── git-github-sync/SKILL.md
 │   ├── grill-me/SKILL.md
 │   ├── security-and-db/SKILL.md
-│   ├── verify-and-build/
-│   │   ├── SKILL.md
-│   │   └── scripts/agent_check.py
-│   └── git-github-sync/SKILL.md
+│   └── verify-and-build/
+│       ├── SKILL.md
+│       └── scripts/agent_check.py
 ├── src/
 │   ├── api/
 │   │   ├── app.py              # FastAPI app factory & ASGI entry point
 │   │   ├── dependencies.py     # Per-request repo, provider chain & user scoping
 │   │   ├── schemas.py          # Pydantic request/response contracts
+│   │   ├── security.py         # Strict CORS, slowapi rate limiting & security headers
 │   │   └── routes/             # /api/books and /api/works routers
 │   ├── core/
 │   │   ├── errors.py           # Domain exceptions (e.g., ConfigurationError)
-│   │   ├── interfaces.py       # Abstract contracts (e.g., BookProvider)
+│   │   ├── interfaces.py       # Abstract contracts (BookProvider, BookRepository)
 │   │   ├── models.py           # Domain dataclasses (Book, UserBook, Work, WorkRanking)
 │   │   ├── normalizers.py      # Cross-provider metadata & work-key normalizers
 │   │   ├── providers.py        # Pure provider combinators (FallbackBookProvider)
@@ -71,8 +73,10 @@ book-tracker/
 │   │   └── validators.py       # Reading status, rating, rereads & read_date validators
 │   └── infrastructure/
 │       ├── database.py         # SQLiteBookRepository & CachedBookProvider
+│       ├── factory.py          # DATABASE_URL parser & SQLite/PostgreSQL repository factory
 │       ├── google_books.py     # GoogleBooksClient implementing BookProvider
-│       └── open_library.py     # OpenLibraryClient implementing BookProvider
+│       ├── open_library.py     # OpenLibraryClient implementing BookProvider
+│       └── postgres.py         # PostgresBookRepository (psycopg v3)
 └── tests/                      # Unit & integration tests (pytest)
 ```
 
@@ -86,11 +90,19 @@ book-tracker/
 
 ---
 
-## 5. Per-Task Agent Workflow
+## 5. Agent Workflow (Per-Task & Milestone Completion)
+
+### Per-Task Workflow
 1. Read `docs/PLAN.md` (and any active guide in `docs/guides/`) to confirm the current milestone/increment.
 2. Run a `skills/grill-me/SKILL.md` round at the start of each new increment to pressure-test scope, assumptions, and edge cases before writing implementation code.
 3. Ensure you are on an appropriate feature branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`) rather than committing directly to `main`.
-4. Load the relevant `SKILL.md` in `skills/` before modifying API adapters, database code, security logic, or Git commits.
+4. **Mandatory security & domain skills:** You **must** load and follow `skills/security-and-db/SKILL.md`—alongside any additional security skills added under `skills/` in the future—before modifying database code, API routes/schemas/dependencies, authentication/session logic, environment/CORS/rate-limit rules, or privacy/GDPR documentation. Also load other relevant skills before touching their scope (e.g., `skills/book-api-normalizer/SKILL.md` for API adapters/normalizers, `skills/git-github-sync/SKILL.md` for Git commits/PRs).
 5. Keep diffs small and well-typed (Python 3.11+ type hints).
-6. Run `uv run python skills/verify-and-build/scripts/agent_check.py` before finishing any coding task, and follow `skills/git-github-sync/SKILL.md` when committing or opening a PR.
+6. **Mandatory build & verification skill:** You **must** follow `skills/verify-and-build/SKILL.md` on every coding task and run `uv run python skills/verify-and-build/scripts/agent_check.py` until it exits `0` before finishing any coding task or committing. Follow `skills/git-github-sync/SKILL.md` when committing or opening a PR.
 7. Tick completed checkboxes in `docs/PLAN.md` when an increment is verified.
+
+### Mandatory Milestone-Completion Audit
+Every time a milestone in `docs/PLAN.md` is finished (before marking the milestone `(Completed)` or merging its final PR):
+1. **Obligatory codebase & documentation audit:** Run a comprehensive audit using `skills/codebase-auditor/SKILL.md` across both the codebase and the rest of the documentation (`AGENTS.md`, `docs/PLAN.md`, `README.md`, `docs/guides/`, and `skills/`), verifying compliance with `skills/security-and-db/SKILL.md` and any future security skills in `skills/`.
+2. **Triage & remediate:** Address `[CRITICAL]` and `[HIGH]` findings (and any user-approved `[MEDIUM]`/`[LOW]` items), and update stale documentation (`AGENTS.md`, `docs/PLAN.md`, `README.md`, guides, and skills) so docs match the codebase.
+3. **Final verification gate:** Re-run `skills/verify-and-build/SKILL.md` (`uv run python skills/verify-and-build/scripts/agent_check.py`) after all audit fixes and documentation updates before closing the milestone.
