@@ -759,3 +759,171 @@ def test_update_and_delete_user_book_affect_only_target_user_record(
     assert repository.get_user_book_by_isbn("other", SECOND_ISBN) is not None
     assert repository.get_book_by_isbn(SECOND_ISBN) is not None
     assert repository.get_work_for_isbn(SECOND_ISBN) is not None
+
+
+def test_query_user_books_filters_sorts_and_paginates_deterministically(
+    repository: SQLiteBookRepository,
+) -> None:
+    dune_id = repository.save_book(
+        Book(
+            isbn=SECOND_ISBN,
+            title="Dune",
+            authors=["Frank Herbert"],
+            genres=["Science Fiction"],
+            publish_date="1965-08-01",
+            language="en",
+        )
+    )
+    en_1984_id = repository.save_book(
+        Book(
+            isbn=THIRD_ISBN,
+            title="1984",
+            authors=["George Orwell"],
+            genres=["Classics", "Science Fiction"],
+            publish_date="1949-06-08",
+            language="en",
+        )
+    )
+    es_1984_id = repository.save_book(
+        Book(
+            isbn=FOURTH_ISBN,
+            title="1984 (100% Edicion)",
+            authors=["George Orwell"],
+            genres=["Fiction"],
+            publish_date="2013",
+            language="es",
+        )
+    )
+    hobbit_id = repository.save_book(
+        Book(
+            isbn=VALID_ISBN,
+            title="The Hobbit",
+            authors=["J. R. R. Tolkien"],
+            genres=["Fantasy"],
+            publish_date="1937",
+            language="en",
+        )
+    )
+    untitled_id = repository.save_book(
+        Book(
+            isbn=FIFTH_ISBN,
+            title="Notes Without Genre",
+            authors=[],
+            genres=None,
+            publish_date=None,
+            language=None,
+        )
+    )
+
+    repository.save_user_book(
+        "local", dune_id, status="completed", rating=5, rereads=3, read_date="2025-01-10"
+    )
+    repository.save_user_book(
+        "local", en_1984_id, status="completed", rating=4, rereads=1, read_date="2025-06-15"
+    )
+    repository.save_user_book(
+        "local", es_1984_id, status="reading", rating=3, rereads=0, read_date=None
+    )
+    repository.save_user_book(
+        "local", hobbit_id, status="to_read", rating=None, rereads=2, read_date=None
+    )
+    repository.save_user_book(
+        "local", untitled_id, status="abandoned", rating=None, rereads=0, read_date="2024-03-01"
+    )
+    repository.save_user_book("other", dune_id, status="completed", rating=5)
+
+    # Genre exactness: 'fiction' must NOT match 'Science Fiction'; 'sci-fi' normalizes cleanly.
+    fiction_items, fiction_total = repository.query_user_books("local", genre="fiction")
+    assert fiction_total == 1
+    assert [item.book.isbn for item in fiction_items] == [FOURTH_ISBN]
+
+    scifi_items, scifi_total = repository.query_user_books("local", genre="sci-fi")
+    assert scifi_total == 2
+    assert [item.book.isbn for item in scifi_items] == [THIRD_ISBN, SECOND_ISBN]
+
+    # Escaped LIKE wildcards: '%' must match literal '%', not every title.
+    pct_items, pct_total = repository.query_user_books("local", title="100%")
+    assert pct_total == 1
+    assert [item.book.isbn for item in pct_items] == [FOURTH_ISBN]
+
+    # Combined filters: q + status + min_rating + language
+    combined_items, combined_total = repository.query_user_books(
+        "local",
+        q="orwell",
+        status="completed",
+        min_rating=4,
+        language="en-US",
+    )
+    assert combined_total == 1
+    assert [item.book.isbn for item in combined_items] == [THIRD_ISBN]
+
+    # Sorting with NULLs always last across both asc & desc
+    by_rating_desc, _ = repository.query_user_books("local", sort_by="rating", sort_dir="desc")
+    assert [item.rating for item in by_rating_desc] == [5, 4, 3, None, None]
+
+    by_rating_asc, _ = repository.query_user_books("local", sort_by="rating", sort_dir="asc")
+    assert [item.rating for item in by_rating_asc] == [3, 4, 5, None, None]
+
+    by_author_asc, _ = repository.query_user_books("local", sort_by="author", sort_dir="asc")
+    assert by_author_asc[-1].book.isbn == FIFTH_ISBN
+
+    by_read_date_desc, _ = repository.query_user_books(
+        "local", sort_by="read_date", sort_dir="desc"
+    )
+    assert [item.read_date for item in by_read_date_desc] == [
+        "2025-06-15",
+        "2025-01-10",
+        "2024-03-01",
+        None,
+        None,
+    ]
+
+    by_rereads_desc, _ = repository.query_user_books("local", sort_by="rereads", sort_dir="desc")
+    assert [item.rereads for item in by_rereads_desc] == [3, 2, 1, 0, 0]
+
+    by_publish_asc, _ = repository.query_user_books("local", sort_by="publish_date", sort_dir="asc")
+    assert [item.book.publish_date for item in by_publish_asc] == [
+        "1937",
+        "1949-06-08",
+        "1965-08-01",
+        "2013",
+        None,
+    ]
+
+    by_status_asc, _ = repository.query_user_books("local", sort_by="status", sort_dir="asc")
+    assert [item.status for item in by_status_asc] == [
+        "abandoned",
+        "completed",
+        "completed",
+        "reading",
+        "to_read",
+    ]
+
+    by_created_desc, _ = repository.query_user_books("local", sort_by="created_at", sort_dir="desc")
+    assert by_created_desc[0].book.isbn == FIFTH_ISBN
+    assert by_created_desc[-1].book.isbn == SECOND_ISBN
+
+    # Pagination preserves exact total across slices
+    page1, total1 = repository.query_user_books("local", limit=2, offset=0)
+    page2, total2 = repository.query_user_books("local", limit=2, offset=2)
+    page3, total3 = repository.query_user_books("local", limit=2, offset=4)
+    assert total1 == total2 == total3 == 5
+    assert len(page1) == 2 and len(page2) == 2 and len(page3) == 1
+    assert len({item.book.isbn for item in [*page1, *page2, *page3]}) == 5
+
+    # Works & rankings pagination
+    works_page, works_total = repository.query_works(q="orwell", limit=1, offset=0)
+    assert works_total == 1
+    assert len(works_page) == 1
+
+    rankings_page, rankings_total = repository.query_user_work_rankings("local", limit=2, offset=0)
+    assert rankings_total == 4
+    assert len(rankings_page) == 2
+
+    # Validation errors on bad sort or pagination args
+    with pytest.raises(ValueError, match="Invalid sort options"):
+        repository.query_user_books("local", sort_by="isbn; DROP TABLE works;")
+    with pytest.raises(ValueError, match="limit"):
+        repository.query_user_books("local", limit=101)
+    with pytest.raises(ValueError, match="offset"):
+        repository.query_user_books("local", offset=-1)
