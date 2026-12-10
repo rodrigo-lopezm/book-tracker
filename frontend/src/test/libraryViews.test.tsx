@@ -1,0 +1,354 @@
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import App from "../App";
+import { BookTrackerApiClient } from "../api/client";
+import type {
+  BookResponse,
+  PaginatedResponse,
+  UserBookResponse,
+  WorkRankingResponse,
+} from "../types/api";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+const DUNE_BOOK: UserBookResponse = {
+  id: 1,
+  user_id: "local-user",
+  book: {
+    isbn: "9780441172719",
+    title: "Dune",
+    authors: ["Frank Herbert"],
+    genres: ["Science Fiction"],
+    publish_date: "1965",
+    work_id: "openlibrary:/works/OL893415W",
+    cover_url: "https://covers.openlibrary.org/b/id/101-M.jpg",
+    literary_form: "novel",
+    format: "paperback",
+    page_count: 412,
+    duration_minutes: null,
+    language: "en",
+    publisher: "Ace",
+    source: "open_library",
+    created_by_user_id: null,
+  },
+  status: "reading",
+  rating: 4,
+  rereads: 1,
+  notes: "Arrakis atmosphere is unmatched.",
+  read_date: "2026-02-01",
+};
+
+const MANUAL_ZINE: UserBookResponse = {
+  id: 2,
+  user_id: "local-user",
+  book: {
+    isbn: null,
+    title: "Indie Poetry Zine",
+    authors: ["Elena Vance"],
+    genres: ["Poetry"],
+    publish_date: "2025",
+    work_id: null,
+    cover_url: null,
+    literary_form: "poetry",
+    format: "audiobook",
+    page_count: null,
+    duration_minutes: 95,
+    language: "en",
+    publisher: null,
+    source: "manual",
+    created_by_user_id: "local-user",
+  },
+  status: "to_read",
+  rating: null,
+  rereads: 0,
+  notes: null,
+  read_date: null,
+};
+
+const DUNE_WORK_RANKING: WorkRankingResponse = {
+  work: {
+    id: 42,
+    canonical_title: "Dune",
+    authors: ["Frank Herbert"],
+    genres: ["Science Fiction"],
+    first_publish_date: "1965",
+    external_key: "openlibrary:/works/OL893415W",
+    match_key: "dune|frank herbert",
+    literary_form: "novel",
+  },
+  edition_count: 2,
+  tracked_editions: 1,
+  best_rating: 5,
+  average_rating: 4.5,
+  total_rereads: 2,
+  isbns: ["9780441172719"],
+};
+
+const DUNE_EDITIONS: BookResponse[] = [
+  DUNE_BOOK.book,
+  {
+    ...DUNE_BOOK.book,
+    isbn: "9788466353779",
+    title: "Dune (Edición en español)",
+    language: "es",
+    publisher: "Debolsillo",
+    format: "hardcover",
+    page_count: 784,
+  },
+];
+
+beforeEach(() => {
+  window.localStorage.clear();
+  document.documentElement.classList.remove("dark");
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings", () => {
+  it("toggles between Cover Grid and Sortable Table, persists mode, and triggers server-side sort & pagination", async () => {
+    const user = userEvent.setup();
+    const requestedUrls: string[] = [];
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      const parsed = new URL(url);
+      const offset = Number(parsed.searchParams.get("offset") ?? "0");
+      const page: PaginatedResponse<UserBookResponse> = {
+        items: offset === 0 ? [DUNE_BOOK, MANUAL_ZINE] : [MANUAL_ZINE],
+        total: 13,
+        limit: 12,
+        offset,
+      };
+      return jsonResponse(page);
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    render(<App client={client} />);
+    expect(await screen.findByTestId("book-cover-grid")).toBeInTheDocument();
+    expect(screen.getByText("Audiobook · 1h 35m")).toBeInTheDocument();
+
+    // Switch to Sortable Table
+    await user.click(screen.getByRole("button", { name: /^table$/i }));
+    expect(screen.getByTestId("book-sortable-table")).toBeInTheDocument();
+    expect(window.localStorage.getItem("book-tracker-view-mode")).toBe("table");
+
+    // Click Rating column header -> triggers sort_by=rating&sort_dir=desc
+    await user.click(screen.getByRole("button", { name: /^rating$/i }));
+    await waitFor(() => {
+      expect(
+        requestedUrls.some(
+          (u) => u.includes("sort_by=rating") && u.includes("sort_dir=desc"),
+        ),
+      ).toBe(true);
+    });
+
+    // Click Rating column header again -> flips direction cleanly to asc
+    await user.click(screen.getByRole("button", { name: /^rating$/i }));
+    await waitFor(() => {
+      expect(
+        requestedUrls.some(
+          (u) => u.includes("sort_by=rating") && u.includes("sort_dir=asc"),
+        ),
+      ).toBe(true);
+    });
+
+    // Click Next pagination button -> triggers offset=12
+    await user.click(screen.getByRole("button", { name: /^next$/i }));
+    await waitFor(() => {
+      expect(requestedUrls.some((u) => u.includes("offset=12"))).toBe(true);
+    });
+  });
+
+  it("performs optimistic inline rating PATCH and rolls back with error toast on failure", async () => {
+    const user = userEvent.setup();
+    let patchCalls = 0;
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      if (init?.method === "PATCH") {
+        patchCalls += 1;
+        if (patchCalls === 1) {
+          return jsonResponse({ ...DUNE_BOOK, rating: 5 });
+        }
+        return jsonResponse({ detail: "Rate limit exceeded." }, 429);
+      }
+      return jsonResponse({
+        items: [DUNE_BOOK],
+        total: 1,
+        limit: 12,
+        offset: 0,
+      });
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    render(<App client={client} />);
+    await screen.findByText("Dune");
+
+    // Happy path: set 5 stars
+    const fiveStarBtn = screen.getByRole("button", {
+      name: /rating for dune: set 5 stars/i,
+    });
+    await user.click(fiveStarBtn);
+    expect(await screen.findByText('Rated "Dune" 5/5.')).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /rating for dune: clear 5 star rating/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // Failure path: click 3 stars -> 429 triggers rollback back to 5 stars + error alert
+    const threeStarBtn = screen.getByRole("button", {
+      name: /rating for dune: set 3 stars/i,
+    });
+    await user.click(threeStarBtn);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/update failed — reverted/i);
+    expect(alert).toHaveTextContent(/429/i);
+    expect(
+      screen.getByRole("button", { name: /rating for dune: clear 5 star rating/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("opens detail drawer to save notes/rereads via PATCH, delete with confirmation, and disable edits for ISBN-less books", async () => {
+    const user = userEvent.setup();
+    let booksState: UserBookResponse[] = [DUNE_BOOK, MANUAL_ZINE];
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      if (init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as Partial<UserBookResponse>;
+        const updated: UserBookResponse = {
+          ...DUNE_BOOK,
+          ...body,
+        };
+        booksState = booksState.map((b) => (b.id === updated.id ? updated : b));
+        return jsonResponse(updated);
+      }
+      if (init?.method === "DELETE") {
+        booksState = booksState.filter((b) => b.book.isbn !== "9780441172719");
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({
+        items: booksState,
+        total: booksState.length,
+        limit: 12,
+        offset: 0,
+      });
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    render(<App client={client} />);
+    await screen.findByText("Dune");
+
+    // Open ISBN-less book drawer -> graceful read-only note
+    await user.click(screen.getByRole("button", { name: /view details for indie poetry zine/i }));
+    const zineDialog = await screen.findByRole("dialog");
+    expect(within(zineDialog).getByRole("note")).toHaveTextContent(/no isbn yet/i);
+    expect(within(zineDialog).getByLabelText(/personal notes/i)).toBeDisabled();
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // Open Dune drawer -> update notes and rereads -> Save
+    await user.click(screen.getByRole("button", { name: /view details for dune/i }));
+    const duneDialog = await screen.findByRole("dialog");
+    const notesBox = within(duneDialog).getByLabelText(/personal notes/i);
+    await user.clear(notesBox);
+    await user.type(notesBox, "Reread before watching Part Two.");
+    await user.click(within(duneDialog).getByRole("button", { name: /save changes/i }));
+    expect(await screen.findByText('Saved changes to "Dune".')).toBeInTheDocument();
+
+    // Two-step confirmed delete
+    await user.click(within(duneDialog).getByRole("button", { name: /^remove$/i }));
+    await user.click(within(duneDialog).getByRole("button", { name: /confirm remove/i }));
+    expect(await screen.findByText('Removed "Dune" from your library.')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByText("Dune")).not.toBeInTheDocument();
+  });
+
+  it("loads Works & Rankings tab and lazily fetches + caches editions on expand", async () => {
+    const user = userEvent.setup();
+    let editionsFetchCount = 0;
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      if (url.includes("/api/works/42/editions")) {
+        editionsFetchCount += 1;
+        return jsonResponse(DUNE_EDITIONS);
+      }
+      if (url.includes("/api/works/rankings")) {
+        return jsonResponse({
+          items: [DUNE_WORK_RANKING],
+          total: 1,
+          limit: 10,
+          offset: 0,
+        });
+      }
+      return jsonResponse({ items: [DUNE_BOOK], total: 1, limit: 12, offset: 0 });
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    render(<App client={client} />);
+    await screen.findByText("Dune");
+
+    // Click Works nav button (first match is desktop rail)
+    const worksNavButtons = screen.getAllByRole("button", { name: /^works$/i });
+    await user.click(worksNavButtons[0]);
+
+    expect(await screen.findByText("Works & Rankings")).toBeInTheDocument();
+    expect(screen.getByText("#1")).toBeInTheDocument();
+    expect(screen.getByText("5/5 ★")).toBeInTheDocument();
+
+    const expandBtn = screen.getByRole("button", { name: /2 editions/i });
+    await user.click(expandBtn);
+
+    expect(await screen.findByText("Dune (Edición en español)")).toBeInTheDocument();
+    expect(editionsFetchCount).toBe(1);
+
+    // Collapse and re-expand -> uses cached editions without another network call
+    await user.click(expandBtn);
+    await user.click(expandBtn);
+    expect(screen.getByText("Dune (Edición en español)")).toBeInTheDocument();
+    expect(editionsFetchCount).toBe(1);
+  });
+});

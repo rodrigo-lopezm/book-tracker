@@ -1,0 +1,100 @@
+import type {
+  BookFormat,
+  BookResponse,
+  CatalogSource,
+  LiteraryForm,
+  ReadingStatus,
+  UserBookSortField,
+} from "../types/api";
+
+export const STATUS_OPTIONS: readonly ReadingStatus[] = [
+  "reading",
+  "to_read",
+  "completed",
+  "abandoned",
+] as const;
+
+export const STATUS_LABELS: Record<ReadingStatus, string> = {
+  reading: "Currently Reading",
+  to_read: "Up Next",
+  completed: "Completed",
+  abandoned: "Abandoned",
+};
+
+export const FORMAT_LABELS: Record<BookFormat, string> = {
+  paperback: "Paperback",
+  hardcover: "Hardcover",
+  ebook: "E-book",
+  audiobook: "Audiobook",
+  other: "Other",
+};
+
+export const LITERARY_FORM_LABELS: Record<LiteraryForm, string> = {
+  novel: "Novel",
+  short_stories: "Short Stories",
+  poetry: "Poetry",
+  essay: "Essay",
+  drama: "Drama",
+  graphic_novel: "Graphic Novel",
+  biography: "Biography",
+  non_fiction: "Non-Fiction",
+  other: "Other",
+};
+
+export const SOURCE_LABELS: Record<CatalogSource, string> = {
+  open_library: "Open Library",
+  google_books: "Google Books",
+  manual: "Manual entry",
+};
+
+export const SORT_FIELD_LABELS: Record<UserBookSortField, string> = {
+  title: "Title",
+  author: "Author",
+  rating: "Rating",
+  status: "Status",
+  read_date: "Read Date",
+  publish_date: "Published",
+  rereads: "Rereads",
+  created_at: "Date Added",
+};
+
+export function formatDuration(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  if (hours > 0 && mins > 0) {
+    return `${hours}h ${mins}m`;
+  }
+  if (hours > 0) {
+    return `${hours}h`;
+  }
+  return `${mins}m`;
+}
+
+export function formatLengthBadge(book: BookResponse): string | null {
+  if (book.duration_minutes !== null) {
+    return formatDuration(book.duration_minutes);
+  }
+  if (book.page_count !== null) {
+    return `${book.page_count} pp.`;
+  }
+  return null;
+}
+
+export function formatEditionMeta(book: BookResponse): string {
+  const parts: string[] = [];
+  if (book.format) {
+    parts.push(FORMAT_LABELS[book.format]);
+  }
+  const length = formatLengthBadge(book);
+  if (length) {
+    parts.push(length);
+  }
+  if (book.language) {
+    parts.push(book.language.toUpperCase());
+  }
+  return parts.join(" · ");
+}
+
+export function formatAuthors(authors: string[]): string {
+  return authors.length > 0 ? authors.join(", ") : "Unknown author";
+}

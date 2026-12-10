@@ -185,9 +185,9 @@ export function AppShell({
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-light-surface dark:bg-dark-surface border-t border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm flex items-center justify-around"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-light-surface dark:bg-dark-surface border-t border-light-outline-variant dark:border-dark-outline-variant px-gutter-xs flex items-center justify-around"
       >
-        {NAV_ITEMS.slice(0, 4).map((item) => {
+        {NAV_ITEMS.map((item) => {
           const isActive = item.id === activeSection;
           return (
             <button
@@ -195,7 +195,7 @@ export function AppShell({
               type="button"
               onClick={() => onSelectSection(item.id)}
               aria-current={isActive ? "page" : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 px-gutter-sm py-1 rounded-md transition-colors duration-state-change ${
+              className={`flex flex-col items-center justify-center gap-0.5 px-gutter-xs py-1 rounded-md transition-colors duration-state-change ${
                 isActive
                   ? "text-light-primary dark:text-dark-primary"
                   : "text-light-on-surface-variant dark:text-dark-on-surface-variant"

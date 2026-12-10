@@ -1,317 +1,573 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, BookTrackerApiClient, apiClient as defaultApiClient } from "./api/client";
 import { AppShell, type NavSection } from "./components/AppShell";
-import { safeCoverUrl } from "./config";
+import { BookDetailDrawer } from "./components/BookDetailDrawer";
+import { BookGrid } from "./components/BookGrid";
+import { BookTable } from "./components/BookTable";
+import { Toast, type ToastMessage } from "./components/Toast";
+import { WorksView } from "./components/WorksView";
 import { useTheme } from "./hooks/useTheme";
-import type { ReadingStatus, UserBookResponse } from "./types/api";
+import type {
+  PatchUserBookRequest,
+  ReadingStatus,
+  SortDirection,
+  UserBookResponse,
+  UserBookSortField,
+} from "./types/api";
+import { SORT_FIELD_LABELS } from "./utils/formatters";
 
 export interface AppProps {
   client?: BookTrackerApiClient;
 }
 
-const STATUS_LABELS: Record<ReadingStatus, string> = {
-  reading: "Currently Reading",
-  to_read: "Up Next",
-  completed: "Completed",
-  abandoned: "Abandoned",
-};
+type ViewMode = "grid" | "table";
 
-interface ConnectionSnapshot {
-  loading: boolean;
-  healthy: boolean | null;
-  books: UserBookResponse[];
-  totalBooks: number | null;
-  error: string | null;
+const VIEW_MODE_STORAGE_KEY = "book-tracker-view-mode";
+const PAGE_SIZE = 12;
+
+const SORT_FIELDS: readonly UserBookSortField[] = [
+  "title",
+  "author",
+  "rating",
+  "status",
+  "read_date",
+  "publish_date",
+  "rereads",
+  "created_at",
+] as const;
+
+const SECTION_HEADINGS: Record<Exclude<NavSection, "works">, { title: string; subtitle: string }> =
+  {
+    library: {
+      title: "My Library",
+      subtitle: "Browse your tracked editions as a visual cover grid or sortable editorial table.",
+    },
+    reading: {
+      title: "Currently Reading",
+      subtitle: "Active books on your nightstand right now.",
+    },
+    to_read: {
+      title: "Up Next",
+      subtitle: "Queued editions waiting for their turn.",
+    },
+    completed: {
+      title: "Completed",
+      subtitle: "Finished reads, ratings, and reread history.",
+    },
+  };
+
+function readInitialViewMode(): ViewMode {
+  if (typeof window === "undefined") {
+    return "grid";
+  }
+  try {
+    const stored = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+    if (stored === "grid" || stored === "table") {
+      return stored;
+    }
+  } catch {
+    return "grid";
+  }
+  return "grid";
 }
 
-const INITIAL_SNAPSHOT: ConnectionSnapshot = {
-  loading: true,
-  healthy: null,
-  books: [],
-  totalBooks: null,
-  error: null,
-};
+function sectionToStatus(section: NavSection): ReadingStatus | undefined {
+  if (section === "reading" || section === "to_read" || section === "completed") {
+    return section;
+  }
+  return undefined;
+}
 
-function formatEditionMeta(item: UserBookResponse): string {
-  const parts: string[] = [];
-  if (item.book.format) {
-    parts.push(item.book.format);
+function formatErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    return `HTTP ${err.status}: ${err.detail}`;
   }
-  if (item.book.page_count !== null) {
-    parts.push(`${item.book.page_count} pp.`);
+  if (err instanceof Error) {
+    return err.message;
   }
-  if (item.book.duration_minutes !== null) {
-    const hours = Math.floor(item.book.duration_minutes / 60);
-    const mins = item.book.duration_minutes % 60;
-    parts.push(hours > 0 ? `${hours}h ${mins}m` : `${mins}m`);
-  }
-  if (item.book.language) {
-    parts.push(item.book.language.toUpperCase());
-  }
-  return parts.join(" · ");
+  return fallback;
 }
 
 export function App({ client = defaultApiClient }: AppProps) {
   const { isDark, toggleTheme } = useTheme();
   const [activeSection, setActiveSection] = useState<NavSection>("library");
-  const [snapshot, setSnapshot] = useState<ConnectionSnapshot>(INITIAL_SNAPSHOT);
+  const [viewMode, setViewMode] = useState<ViewMode>(readInitialViewMode);
+  const [sort, setSort] = useState<{ by: UserBookSortField; dir: SortDirection }>({
+    by: "title",
+    dir: "asc",
+  });
+  const [offset, setOffset] = useState(0);
 
-  const loadSnapshot = useCallback(
+  const [healthy, setHealthy] = useState<boolean | null>(null);
+  const [books, setBooks] = useState<UserBookResponse[]>([]);
+  const [totalBooks, setTotalBooks] = useState<number | null>(null);
+  const [libraryTotal, setLibraryTotal] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [selectedBook, setSelectedBook] = useState<UserBookResponse | null>(null);
+  const [pendingIsbns, setPendingIsbns] = useState<Set<string>>(() => new Set());
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastIdRef = useRef(0);
+
+  const showToast = useCallback((tone: "info" | "error", text: string) => {
+    toastIdRef.current += 1;
+    setToast({ id: toastIdRef.current, tone, text });
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, viewMode);
+    } catch {
+      // Ignore storage failures in restricted contexts.
+    }
+  }, [viewMode]);
+
+  const loadLibrary = useCallback(
     async (signal?: AbortSignal) => {
-      setSnapshot((prev) => ({ ...prev, loading: true, error: null }));
+      setLoading(true);
+      setError(null);
+      const statusFilter = sectionToStatus(activeSection);
 
       try {
         const [health, booksPage] = await Promise.all([
           client.getHealth(signal),
-          client.listBooks({ limit: 12, offset: 0, sort_by: "title", sort_dir: "asc" }, signal),
+          client.listBooks(
+            {
+              status: statusFilter,
+              sort_by: sort.by,
+              sort_dir: sort.dir,
+              limit: PAGE_SIZE,
+              offset,
+            },
+            signal,
+          ),
         ]);
 
         if (signal?.aborted) {
           return;
         }
 
-        setSnapshot({
-          loading: false,
-          healthy: health.status === "ok",
-          books: booksPage.items,
-          totalBooks: booksPage.total,
-          error: null,
-        });
+        setHealthy(health.status === "ok");
+        setBooks(booksPage.items);
+        setTotalBooks(booksPage.total);
+        if (statusFilter === undefined) {
+          setLibraryTotal(booksPage.total);
+        }
+        setLoading(false);
       } catch (err) {
         if (signal?.aborted) {
           return;
         }
-        const message =
-          err instanceof ApiError
-            ? `Backend responded with HTTP ${err.status}: ${err.detail}`
-            : err instanceof Error
-              ? err.message
-              : "Could not reach the Book Tracker API.";
-        setSnapshot({
-          loading: false,
-          healthy: false,
-          books: [],
-          totalBooks: null,
-          error: message,
-        });
+        setHealthy(false);
+        setBooks([]);
+        setTotalBooks(null);
+        setError(formatErrorMessage(err, "Could not reach the Book Tracker API."));
+        setLoading(false);
       }
     },
-    [client],
+    [client, activeSection, sort.by, sort.dir, offset],
   );
 
   useEffect(() => {
-    const controller = new AbortController();
-    void loadSnapshot(controller.signal);
-    return () => controller.abort();
-  }, [loadSnapshot]);
+    if (activeSection === "works") {
+      const controller = new AbortController();
+      client
+        .getHealth(controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setHealthy(res.status === "ok");
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setHealthy(false);
+          }
+        });
+      return () => controller.abort();
+    }
 
-  const filteredPreview =
-    activeSection === "reading" || activeSection === "to_read" || activeSection === "completed"
-      ? snapshot.books.filter((item) => item.status === activeSection)
-      : snapshot.books;
+    const controller = new AbortController();
+    void loadLibrary(controller.signal);
+    return () => controller.abort();
+  }, [activeSection, client, loadLibrary]);
+
+  const handleSelectSection = useCallback((section: NavSection) => {
+    setActiveSection(section);
+    setOffset(0);
+    setSelectedBook(null);
+  }, []);
+
+  const handleSortFieldToggle = useCallback((field: UserBookSortField) => {
+    setOffset(0);
+    setSort((current) => {
+      if (current.by === field) {
+        return { by: field, dir: current.dir === "asc" ? "desc" : "asc" };
+      }
+      const defaultDir: SortDirection =
+        field === "rating" || field === "rereads" || field === "read_date" ? "desc" : "asc";
+      return { by: field, dir: defaultDir };
+    });
+  }, []);
+
+  const applyOptimisticPatch = useCallback(
+    async (
+      item: UserBookResponse,
+      patch: PatchUserBookRequest,
+      successLabel: string,
+    ) => {
+      const isbn = item.book.isbn;
+      if (!isbn) {
+        showToast("error", "Editing books without an ISBN will be enabled in Increment 6.3.");
+        return;
+      }
+
+      const previousItem = item;
+      const optimisticItem: UserBookResponse = {
+        ...item,
+        status: patch.status !== undefined ? patch.status : item.status,
+        rating: patch.rating !== undefined ? patch.rating : item.rating,
+        rereads: patch.rereads !== undefined ? patch.rereads : item.rereads,
+        notes: patch.notes !== undefined ? patch.notes : item.notes,
+        read_date: patch.read_date !== undefined ? patch.read_date : item.read_date,
+      };
+
+      setBooks((prev) => prev.map((entry) => (entry.id === item.id ? optimisticItem : entry)));
+      setSelectedBook((prev) => (prev && prev.id === item.id ? optimisticItem : prev));
+      setPendingIsbns((prev) => {
+        const next = new Set(prev);
+        next.add(isbn);
+        return next;
+      });
+
+      try {
+        const updated = await client.patchBook(isbn, patch);
+        const shelfStatus = sectionToStatus(activeSection);
+        if (shelfStatus !== undefined && updated.status !== shelfStatus) {
+          // Reload current filtered shelf so pagination counts remain accurate.
+          await loadLibrary();
+        } else {
+          setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
+        }
+        setSelectedBook((prev) => (prev && prev.id === updated.id ? updated : prev));
+        showToast("info", successLabel);
+      } catch (err) {
+        setBooks((prev) => prev.map((entry) => (entry.id === item.id ? previousItem : entry)));
+        setSelectedBook((prev) => (prev && prev.id === item.id ? previousItem : prev));
+        showToast("error", `Update failed — reverted: ${formatErrorMessage(err, "Network error")}`);
+      } finally {
+        setPendingIsbns((prev) => {
+          const next = new Set(prev);
+          next.delete(isbn);
+          return next;
+        });
+      }
+    },
+    [activeSection, client, loadLibrary, showToast],
+  );
+
+  const handleQuickStatusChange = useCallback(
+    (item: UserBookResponse, nextStatus: ReadingStatus) => {
+      void applyOptimisticPatch(item, { status: nextStatus }, `Updated "${item.book.title}".`);
+    },
+    [applyOptimisticPatch],
+  );
+
+  const handleQuickRatingChange = useCallback(
+    (item: UserBookResponse, nextRating: number | null) => {
+      const msg =
+        nextRating === null
+          ? `Cleared rating for "${item.book.title}".`
+          : `Rated "${item.book.title}" ${nextRating}/5.`;
+      void applyOptimisticPatch(item, { rating: nextRating }, msg);
+    },
+    [applyOptimisticPatch],
+  );
+
+  const handleDrawerSave = useCallback(
+    async (isbn: string, patch: PatchUserBookRequest) => {
+      const updated = await client.patchBook(isbn, patch);
+      setSelectedBook(updated);
+      const shelfStatus = sectionToStatus(activeSection);
+      if (shelfStatus !== undefined && updated.status !== shelfStatus) {
+        await loadLibrary();
+      } else {
+        setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
+      }
+      showToast("info", `Saved changes to "${updated.book.title}".`);
+    },
+    [activeSection, client, loadLibrary, showToast],
+  );
+
+  const handleDrawerDelete = useCallback(
+    async (isbn: string) => {
+      const deletedTitle = selectedBook?.book.title ?? isbn;
+      await client.deleteBook(isbn);
+      setSelectedBook(null);
+      setLibraryTotal((prev) => (prev !== null ? Math.max(0, prev - 1) : prev));
+      if (books.length <= 1 && offset > 0) {
+        setOffset((prev) => Math.max(0, prev - PAGE_SIZE));
+      } else {
+        await loadLibrary();
+      }
+      showToast("info", `Removed "${deletedTitle}" from your library.`);
+    },
+    [books.length, client, loadLibrary, offset, selectedBook, showToast],
+  );
+
+  const hasPrev = offset > 0;
+  const hasNext = totalBooks !== null && offset + books.length < totalBooks;
+  const currentHeading =
+    activeSection === "works" ? null : SECTION_HEADINGS[activeSection];
 
   return (
     <AppShell
       activeSection={activeSection}
-      onSelectSection={setActiveSection}
+      onSelectSection={handleSelectSection}
       isDark={isDark}
       onToggleTheme={toggleTheme}
-      apiHealthy={snapshot.healthy}
-      totalBooks={snapshot.totalBooks}
+      apiHealthy={healthy}
+      totalBooks={libraryTotal ?? totalBooks}
     >
-      <div className="flex flex-col gap-gutter-xl">
-        {/* Status & Connection Banner */}
-        <section
-          aria-label="Backend connection status"
-          className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-md flex flex-wrap items-center justify-between gap-gutter-md"
-        >
-          <div className="flex items-center gap-gutter-md">
-            <div
-              aria-hidden="true"
-              className="w-10 h-10 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container flex items-center justify-center shrink-0"
-            >
-              <span className="material-symbols-outlined text-[20px]">auto_stories</span>
-            </div>
-            <div>
-              <h1 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
-                Your reading lounge
-              </h1>
-              <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Connected to{" "}
-                <code className="font-mono text-mono-sm text-light-primary dark:text-dark-primary">
-                  {client.baseUrl}
-                </code>
-              </p>
-            </div>
-          </div>
+      {activeSection === "works" ? (
+        <WorksView client={client} />
+      ) : (
+        <div className="flex flex-col gap-gutter-lg">
+          {/* Header & View Toolbar */}
+          <section className="flex flex-col gap-gutter-md">
+            <div className="flex flex-wrap items-end justify-between gap-gutter-md">
+              <div>
+                <h1 className="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface">
+                  {currentHeading?.title}
+                </h1>
+                <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {currentHeading?.subtitle}
+                </p>
+              </div>
 
-          <div className="flex items-center gap-gutter-lg">
-            <div className="flex flex-col">
-              <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                API health
-              </span>
-              <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums">
-                {snapshot.loading
-                  ? "checking..."
-                  : snapshot.healthy
-                    ? "ok"
-                    : "unreachable"}
-              </span>
-            </div>
-
-            <div className="flex flex-col">
-              <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Tracked books
-              </span>
-              <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums">
-                {snapshot.totalBooks ?? "—"}
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void loadSnapshot()}
-              disabled={snapshot.loading}
-              className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container disabled:opacity-60 transition-colors duration-state-change ease-state-change"
-            >
-              <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
-                refresh
-              </span>
-              <span className="font-label text-label-lg">Refresh</span>
-            </button>
-          </div>
-        </section>
-
-        {/* Loading State */}
-        {snapshot.loading && (
-          <section
-            aria-label="Loading library"
-            className="grid grid-cols-1 md:grid-cols-3 gap-gutter-lg"
-          >
-            {[0, 1, 2].map((slot) => (
-              <div
-                key={slot}
-                className="h-44 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant animate-pulse"
-              />
-            ))}
-          </section>
-        )}
-
-        {/* Error State */}
-        {!snapshot.loading && snapshot.error && (
-          <section
-            role="alert"
-            className="rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error p-gutter-lg flex flex-col gap-gutter-sm"
-          >
-            <h2 className="font-headline text-title-lg text-light-on-error-container dark:text-dark-on-error-container">
-              Unable to connect to the FastAPI backend
-            </h2>
-            <p className="font-body text-body-md text-light-on-error-container dark:text-dark-on-error-container">
-              {snapshot.error}
-            </p>
-            <p className="font-mono text-mono-sm text-light-on-error-container dark:text-dark-on-error-container">
-              Start the API locally with: uv run uvicorn src.api.app:app --reload
-            </p>
-          </section>
-        )}
-
-        {/* Connected Empty State */}
-        {!snapshot.loading && !snapshot.error && filteredPreview.length === 0 && (
-          <section className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl text-center flex flex-col items-center gap-gutter-sm">
-            <span
-              aria-hidden="true"
-              className="material-symbols-outlined text-[36px] text-light-primary dark:text-dark-primary"
-            >
-              menu_book
-            </span>
-            <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
-              No books on this shelf yet
-            </h2>
-            <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md">
-              Your backend is connected and healthy. Full Cover Grid, Sortable Table, and ISBN
-              Lookup flows are coming next in Increments 6.2 and 6.3.
-            </p>
-          </section>
-        )}
-
-        {/* Connected Library Preview */}
-        {!snapshot.loading && !snapshot.error && filteredPreview.length > 0 && (
-          <section aria-labelledby="library-preview-heading" className="flex flex-col gap-gutter-md">
-            <div className="flex items-center justify-between gap-gutter-sm">
-              <h2
-                id="library-preview-heading"
-                className="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface"
-              >
-                Library snapshot
-              </h2>
-              <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                Showing {filteredPreview.length} of {snapshot.totalBooks ?? filteredPreview.length}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-gutter-lg">
-              {filteredPreview.map((item) => {
-                const cover = safeCoverUrl(item.book.cover_url);
-                const meta = formatEditionMeta(item);
-                return (
-                  <article
-                    key={item.id}
-                    className="flex gap-gutter-md p-gutter-md rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary transition-colors duration-state-change ease-state-change"
+              {/* View Mode Toggle + Sort Controls + Refresh */}
+              <div className="flex flex-wrap items-center gap-gutter-sm">
+                {/* Sort Field + Direction */}
+                <div className="inline-flex items-center rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden">
+                  <label htmlFor="library-sort-select" className="sr-only">
+                    Sort books by
+                  </label>
+                  <select
+                    id="library-sort-select"
+                    value={sort.by}
+                    onChange={(event) => {
+                      const nextField = event.target.value as UserBookSortField;
+                      setSort((prev) => ({ ...prev, by: nextField }));
+                      setOffset(0);
+                    }}
+                    className="bg-transparent border-none pl-gutter-md pr-7 py-gutter-xs font-label text-label-md text-light-on-surface dark:text-dark-on-surface focus:ring-0"
                   >
-                    <div className="w-16 h-24 rounded-sm overflow-hidden bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0 flex items-center justify-center">
-                      {cover ? (
-                        <img
-                          src={cover}
-                          alt={`Cover of ${item.book.title}`}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <span
-                          aria-hidden="true"
-                          className="material-symbols-outlined text-[24px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                        >
-                          book_2
-                        </span>
-                      )}
-                    </div>
+                    {SORT_FIELDS.map((field) => (
+                      <option key={field} value={field}>
+                        Sort: {SORT_FIELD_LABELS[field]}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSort((prev) => ({
+                        ...prev,
+                        dir: prev.dir === "asc" ? "desc" : "asc",
+                      }));
+                      setOffset(0);
+                    }}
+                    aria-label={
+                      sort.dir === "asc"
+                        ? "Sort ascending (click for descending)"
+                        : "Sort descending (click for ascending)"
+                    }
+                    className="inline-flex items-center justify-center px-gutter-sm py-gutter-xs border-l border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary transition-colors duration-state-change"
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                      {sort.dir === "asc" ? "arrow_upward" : "arrow_downward"}
+                    </span>
+                  </button>
+                </div>
 
-                    <div className="min-w-0 flex-1 flex flex-col justify-between gap-gutter-xs">
-                      <div>
-                        <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface truncate">
-                          {item.book.title}
-                        </h3>
-                        <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                          {item.book.authors.length > 0
-                            ? item.book.authors.join(", ")
-                            : "Unknown author"}
-                        </p>
-                      </div>
+                {/* Cover Grid / Sortable Table Toggle */}
+                <div
+                  role="group"
+                  aria-label="Library view mode"
+                  className="inline-flex items-center rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-0.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("grid")}
+                    aria-pressed={viewMode === "grid"}
+                    className={`inline-flex items-center gap-1 px-gutter-md py-1 rounded-full font-label text-label-md transition-colors duration-state-change ${
+                      viewMode === "grid"
+                        ? "bg-light-inverse-surface dark:bg-dark-inverse-surface text-light-inverse-on-surface dark:text-dark-inverse-on-surface"
+                        : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                    }`}
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                      grid_view
+                    </span>
+                    <span>Grid</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("table")}
+                    aria-pressed={viewMode === "table"}
+                    className={`inline-flex items-center gap-1 px-gutter-md py-1 rounded-full font-label text-label-md transition-colors duration-state-change ${
+                      viewMode === "table"
+                        ? "bg-light-inverse-surface dark:bg-dark-inverse-surface text-light-inverse-on-surface dark:text-dark-inverse-on-surface"
+                        : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                    }`}
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                      table_rows
+                    </span>
+                    <span>Table</span>
+                  </button>
+                </div>
 
-                      <div className="flex flex-wrap items-center gap-gutter-xs">
-                        <span className="px-gutter-sm py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-label-sm">
-                          {STATUS_LABELS[item.status]}
-                        </span>
-                        {item.rating !== null && (
-                          <span className="font-mono text-mono-sm text-light-secondary dark:text-dark-secondary tabular-nums">
-                            {item.rating}/5 ★
-                          </span>
-                        )}
-                      </div>
-
-                      {meta && (
-                        <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums truncate">
-                          {meta}
-                        </p>
-                      )}
-                    </div>
-                  </article>
-                );
-              })}
+                {/* Refresh */}
+                <button
+                  type="button"
+                  onClick={() => void loadLibrary()}
+                  disabled={loading}
+                  aria-label="Refresh library"
+                  className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary hover:text-light-primary dark:hover:text-dark-primary disabled:opacity-50 transition-colors duration-state-change"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                    refresh
+                  </span>
+                </button>
+              </div>
             </div>
           </section>
-        )}
-      </div>
+
+          {/* Loading State */}
+          {loading && (
+            <section
+              aria-label="Loading library"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-gutter-lg"
+            >
+              {[0, 1, 2].map((slot) => (
+                <div
+                  key={slot}
+                  className="h-64 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant animate-pulse"
+                />
+              ))}
+            </section>
+          )}
+
+          {/* Error State */}
+          {!loading && error && (
+            <section
+              role="alert"
+              className="rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error p-gutter-lg flex flex-col gap-gutter-sm"
+            >
+              <h2 className="font-headline text-title-lg text-light-on-error-container dark:text-dark-on-error-container">
+                Unable to connect to the FastAPI backend
+              </h2>
+              <p className="font-body text-body-md text-light-on-error-container dark:text-dark-on-error-container">
+                {error}
+              </p>
+              <p className="font-mono text-mono-sm text-light-on-error-container dark:text-dark-on-error-container">
+                Start the API locally with: uv run uvicorn src.api.app:app --reload
+              </p>
+            </section>
+          )}
+
+          {/* Empty State */}
+          {!loading && !error && books.length === 0 && (
+            <section className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl text-center flex flex-col items-center gap-gutter-sm">
+              <span
+                aria-hidden="true"
+                className="material-symbols-outlined text-[36px] text-light-primary dark:text-dark-primary"
+              >
+                menu_book
+              </span>
+              <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
+                No books on this shelf yet
+              </h2>
+              <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md">
+                {activeSection === "library"
+                  ? "Track books via the CLI or API—ISBN lookup and manual entry UI flows are coming next in Increment 6.3."
+                  : "Switch to Library to browse all tracked books or update a book's reading status."}
+              </p>
+            </section>
+          )}
+
+          {/* Library Content (Cover Grid or Sortable Table) */}
+          {!loading && !error && books.length > 0 && (
+            <>
+              {viewMode === "grid" ? (
+                <BookGrid
+                  books={books}
+                  pendingIsbns={pendingIsbns}
+                  onSelectBook={setSelectedBook}
+                  onQuickStatusChange={handleQuickStatusChange}
+                  onQuickRatingChange={handleQuickRatingChange}
+                />
+              ) : (
+                <BookTable
+                  books={books}
+                  sortBy={sort.by}
+                  sortDir={sort.dir}
+                  pendingIsbns={pendingIsbns}
+                  onSortChange={handleSortFieldToggle}
+                  onSelectBook={setSelectedBook}
+                  onQuickStatusChange={handleQuickStatusChange}
+                  onQuickRatingChange={handleQuickRatingChange}
+                />
+              )}
+
+              {/* Server-Side Pagination Footer */}
+              <footer className="flex flex-wrap items-center justify-between gap-gutter-md pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+                <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                  Showing {offset + 1}–{offset + books.length} of {totalBooks ?? books.length}
+                </span>
+
+                <div className="flex items-center gap-gutter-sm">
+                  <button
+                    type="button"
+                    disabled={!hasPrev}
+                    onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
+                    className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary font-label text-label-md text-light-on-surface dark:text-dark-on-surface disabled:opacity-40 transition-colors duration-state-change"
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                      chevron_left
+                    </span>
+                    <span>Previous</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!hasNext}
+                    onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+                    className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary font-label text-label-md text-light-on-surface dark:text-dark-on-surface disabled:opacity-40 transition-colors duration-state-change"
+                  >
+                    <span>Next</span>
+                    <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                      chevron_right
+                    </span>
+                  </button>
+                </div>
+              </footer>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Edition & Reading Record Detail Drawer */}
+      <BookDetailDrawer
+        book={selectedBook}
+        onClose={() => setSelectedBook(null)}
+        onSave={handleDrawerSave}
+        onDelete={handleDrawerDelete}
+      />
+
+      {/* Feedback & Rollback Toast */}
+      <Toast toast={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );
 }

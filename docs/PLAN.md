@@ -66,7 +66,7 @@ This document merges the original milestones from `context.md` with the long-ter
 ## Milestone 6: Interactive Frontend & Views
 **Goal:** Build a visual library interface on top of the API based on a **Stitch** design mockup.
 - [x] **6.1 — Stitch Mockup & Frontend Foundation:** Design the UI in **Stitch**, scaffold the decoupled web frontend (React + Vite + TypeScript + Tailwind CSS in `frontend/`), wire typed API client calls against the FastAPI backend, and integrate frontend verification into `agent_check.py` and CI.
-- [ ] **6.2 — Library Views (Cover Grid & Sortable Table):** Implement toggleable **Cover Grid (YouTube-thumbnail style)** and **Sortable Table View**, edition/work detail views, and in-place reading status/rating updates.
+- [x] **6.2 — Library Views (Cover Grid & Sortable Table):** Implement toggleable **Cover Grid (YouTube-thumbnail style)** and **Sortable Table View**, edition/work detail views, and in-place reading status/rating updates.
 - [ ] **6.3 — Reactive Search, Combined Filters & Add-Book Flow:** Add reactive search bar, combined filter controls (`genre`, `status`, `min_rating`, `author`), and ISBN lookup / manual-entry UI flow.
 
 ---

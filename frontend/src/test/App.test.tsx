@@ -50,7 +50,7 @@ afterEach(() => {
 });
 
 describe("App foundation shell", () => {
-  it("renders connected status and live library preview from FastAPI", async () => {
+  it("renders connected status and Cover Grid from FastAPI", async () => {
     const booksPage: PaginatedResponse<UserBookResponse> = {
       items: [SAMPLE_BOOK],
       total: 1,
@@ -76,10 +76,11 @@ describe("App foundation shell", () => {
 
     render(<App client={client} />);
 
-    expect(await screen.findByText("Piranesi")).toBeInTheDocument();
+    expect(await screen.findByTestId("book-cover-grid")).toBeInTheDocument();
+    expect(screen.getByText("Piranesi")).toBeInTheDocument();
     expect(screen.getByText("Susanna Clarke")).toBeInTheDocument();
     expect(screen.getByText("API connected")).toBeInTheDocument();
-    expect(screen.getByText("hardcover · 245 pp. · EN")).toBeInTheDocument();
+    expect(screen.getByText("Hardcover · 245 pp.")).toBeInTheDocument();
     expect(screen.getByText("1 book tracked")).toBeInTheDocument();
   });
 
