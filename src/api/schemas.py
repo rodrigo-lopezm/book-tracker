@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -13,6 +13,8 @@ from src.core.validators import (
     validate_rereads,
 )
 
+T = TypeVar("T")
+
 
 def _validate_positive_work_id(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
@@ -22,6 +24,13 @@ def _validate_positive_work_id(value: object) -> int:
 
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
+
+
+class PaginatedResponse(BaseModel, Generic[T]):
+    items: list[T]
+    total: int
+    limit: int
+    offset: int
 
 
 class BookResponse(BaseModel):

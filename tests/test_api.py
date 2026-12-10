@@ -94,7 +94,12 @@ def test_healthcheck_returns_ok(api_context) -> None:
 def test_books_crud_happy_path_and_isbn10_equivalence(api_context) -> None:
     client, repository, provider = api_context
 
-    assert client.get("/api/books").json() == []
+    assert client.get("/api/books").json() == {
+        "items": [],
+        "total": 0,
+        "limit": 20,
+        "offset": 0,
+    }
 
     # Create via ISBN-10 -> normalized to ISBN-13 and fetched once from provider
     create_response = client.post(
@@ -142,7 +147,11 @@ def test_books_crud_happy_path_and_isbn10_equivalence(api_context) -> None:
     # GET list and GET by ISBN-10 / ISBN-13
     list_response = client.get("/api/books")
     assert list_response.status_code == 200
-    assert len(list_response.json()) == 1
+    list_body = list_response.json()
+    assert list_body["total"] == 1
+    assert list_body["limit"] == 20
+    assert list_body["offset"] == 0
+    assert len(list_body["items"]) == 1
 
     get_response = client.get(f"/api/books/{DUNE_ISBN10}")
     assert get_response.status_code == 200
@@ -319,7 +328,9 @@ def test_works_rankings_editions_relink_and_merge_endpoints(api_context) -> None
 
     works_response = client.get("/api/works")
     assert works_response.status_code == 200
-    works = works_response.json()
+    works_body = works_response.json()
+    assert works_body["total"] == 3
+    works = works_body["items"]
     assert len(works) == 3
 
     works_by_title = {work["canonical_title"]: work for work in works}
@@ -363,13 +374,117 @@ def test_works_rankings_editions_relink_and_merge_endpoints(api_context) -> None
     # Work rankings aggregate across editions
     rankings_response = client.get("/api/works/rankings")
     assert rankings_response.status_code == 200
-    rankings = rankings_response.json()
+    rankings_body = rankings_response.json()
+    assert rankings_body["total"] == 2
+    rankings = rankings_body["items"]
     assert len(rankings) == 2
     by_title = {item["work"]["canonical_title"]: item for item in rankings}
     assert by_title["1984"]["tracked_editions"] == 3
     assert by_title["1984"]["best_rating"] == 5
     assert by_title["1984"]["average_rating"] == 4.5
     assert by_title["1984"]["total_rereads"] == 3
+
+
+def test_books_and_works_filtering_sorting_and_pagination_endpoints(api_context) -> None:
+    client, _, _ = api_context
+
+    for payload in (
+        {
+            "isbn": DUNE_ISBN13,
+            "status": "completed",
+            "rating": 5,
+            "rereads": 2,
+            "read_date": "2025-01-10",
+        },
+        {
+            "isbn": NINETEEN_EIGHTY_FOUR_EN,
+            "status": "completed",
+            "rating": 4,
+            "rereads": 1,
+            "read_date": "2025-05-20",
+        },
+        {
+            "isbn": NINETEEN_EIGHTY_FOUR_ES,
+            "status": "reading",
+            "rating": 3,
+            "rereads": 0,
+        },
+        {
+            "isbn": HOBBIT_ISBN,
+            "title": "The Hobbit",
+            "authors": ["J. R. R. Tolkien"],
+            "genres": ["Fantasy"],
+            "publish_date": "1937",
+            "language": "en",
+            "status": "to_read",
+        },
+    ):
+        assert client.post("/api/books", json=payload).status_code == 201
+
+    # Combined filters: genre alias + status + min_rating + language
+    filtered = client.get(
+        "/api/books",
+        params={
+            "genre": "sci-fi",
+            "status": " Completed ",
+            "min_rating": 4,
+            "language": "en-US",
+            "sort_by": "rating",
+            "sort_dir": "desc",
+        },
+    )
+    assert filtered.status_code == 200
+    body = filtered.json()
+    assert body["total"] == 2
+    assert [item["book"]["title"] for item in body["items"]] == ["Dune", "1984"]
+
+    # Unified q search matches author or title
+    by_q = client.get("/api/books", params={"q": "tolkien"})
+    assert by_q.status_code == 200
+    assert by_q.json()["total"] == 1
+    assert by_q.json()["items"][0]["book"]["title"] == "The Hobbit"
+
+    # Sorting with NULLs last + pagination slice
+    paged = client.get(
+        "/api/books",
+        params={"sort_by": "rating", "sort_dir": "desc", "limit": 2, "offset": 2},
+    )
+    assert paged.status_code == 200
+    paged_body = paged.json()
+    assert paged_body["total"] == 4
+    assert paged_body["limit"] == 2
+    assert paged_body["offset"] == 2
+    assert [item["rating"] for item in paged_body["items"]] == [3, None]
+
+    # Paginated works search and paginated rankings
+    works_page = client.get("/api/works", params={"q": "orwell", "limit": 1, "offset": 0})
+    assert works_page.status_code == 200
+    assert works_page.json()["total"] == 1
+    assert len(works_page.json()["items"]) == 1
+
+    rankings_page = client.get("/api/works/rankings", params={"limit": 1, "offset": 1})
+    assert rankings_page.status_code == 200
+    assert rankings_page.json()["total"] == 3
+    assert len(rankings_page.json()["items"]) == 1
+
+    # Blank whitespace-only optional filters are treated as unset
+    blank_filters = client.get(
+        "/api/books",
+        params={"q": "   ", "genre": "  ", "status": "   ", "language": "  "},
+    )
+    assert blank_filters.status_code == 200
+    assert blank_filters.json()["total"] == 4
+
+    # Strict 422 validation on query parameters
+    assert client.get("/api/books", params={"limit": 0}).status_code == 422
+    assert client.get("/api/books", params={"limit": 101}).status_code == 422
+    assert client.get("/api/books", params={"offset": -1}).status_code == 422
+    assert client.get("/api/books", params={"status": "finished"}).status_code == 422
+    assert client.get("/api/books", params={"min_rating": 6}).status_code == 422
+    assert client.get("/api/books", params={"sort_by": "notes"}).status_code == 422
+    assert client.get("/api/books", params={"sort_dir": "sideways"}).status_code == 422
+    assert client.get("/api/works", params={"limit": 101}).status_code == 422
+    assert client.get("/api/works/rankings", params={"offset": -1}).status_code == 422
 
 
 def test_per_request_file_backed_repository_is_thread_safe(tmp_path: Path) -> None:
@@ -393,7 +508,8 @@ def test_per_request_file_backed_repository_is_thread_safe(tmp_path: Path) -> No
         assert created.status_code == 201
         listed = client.get("/api/books")
         assert listed.status_code == 200
-        assert len(listed.json()) == 1
+        assert listed.json()["total"] == 1
+        assert len(listed.json()["items"]) == 1
 
 
 def test_get_external_provider_degrades_gracefully_without_user_agent(monkeypatch) -> None:

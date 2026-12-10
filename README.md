@@ -4,20 +4,20 @@ A fast, minimalist, open-source personal reading tracker and analytics app desig
 
 ## Project Status
 
-**Active development** — **Milestones 0–4 and 5.1–5.2 completed**, continuing **Milestone 5** of the [development roadmap](docs/PLAN.md).
+**Active development** — **Milestones 0–4 and 5.1–5.3 completed**, continuing **Milestone 5** of the [development roadmap](docs/PLAN.md).
 
-### Implemented (Milestones 0–5.2)
+### Implemented (Milestones 0–5.3)
 
 - **Local ISBN Validation & Canonicalization (`src/core/utils.py`):** Cleans formatted inputs, validates ISBN-10 and ISBN-13 checksums (modulo 10/11) locally before any database or network call, and canonicalizes ISBN-10 values to ISBN-13.
 - **Cross-Provider Normalization & Works vs. Editions (`src/core/normalizers.py`, `src/core/validators.py`, `src/infrastructure/database.py`):** Normalizes titles, author names (`"Last, First"` → `"First Last"`), sortable ISO-8601 dates, languages, publishers, and a compact canonical genre taxonomy; separates canonical `works` from ISBN-specific editions with Dual-Key Work Resolution, merging, and work-level rankings.
 - **Multi-Provider Fallback Chain (`src/core/providers.py`, `src/infrastructure/`):** Resolves ISBNs strictly in order — **Local SQLite → Open Library → Google Books → Manual Entry** — caching results automatically in SQLite.
-- **FastAPI Backend (`src/api/`):** Decoupled REST API exposing `/health`, `/api/books` CRUD (with ISBN lookup + manual entry fallback), and `/api/works` (works list, rankings, editions, merge, and edition re-linking) backed by per-request SQLite repositories and Pydantic validation.
+- **FastAPI Backend (`src/api/`):** Decoupled REST API exposing `/health`, `/api/books` CRUD (with ISBN lookup + manual entry fallback, combined filtering by `q`/`title`/`author`/`genre`/`status`/`min_rating`/`language`, deterministic sorting with `NULL`s last, and bounded pagination), and `/api/works` (paginated works search, paginated work rankings, editions, merge, and edition re-linking) backed by per-request SQLite repositories and Pydantic validation.
 - **Minimal Interactive CLI (`main.py`):** Thin terminal wrapper supporting ISBN lookup/tracking, manual entry, personal library listing, and local FTS5 title search with clean exits (`q`, blank line, `Ctrl+C`, `Ctrl+D`).
-- **Automated Verification (`tests/`, `skills/`):** 333 unit and integration tests (`pytest` with mocked HTTP transports, `TestClient`, and SQLite), Ruff lint/format checks, and an offline CLI smoke check.
+- **Automated Verification (`tests/`, `skills/`):** 335 unit and integration tests (`pytest` with mocked HTTP transports, `TestClient`, and SQLite), Ruff lint/format checks, and an offline CLI smoke check.
 
-### Planned Roadmap (Milestones 5.3–7)
+### Planned Roadmap (Milestones 5.4–7)
 
-- **Milestone 5.3–5.4 — Filtering, Pagination & API Hardening:** Add combined filters (`title`, `author`, `genre`, `status`, `min_rating`), deterministic sorting, mandatory server-side pagination, rate limiting (`slowapi`), strict CORS, and `DATABASE_URL` SQLite/PostgreSQL switching.
+- **Milestone 5.4 — API Hardening & `DATABASE_URL` Portability:** Add rate limiting (`slowapi`), strict allowlist CORS configuration, and `DATABASE_URL` support switching cleanly between local SQLite (self-hosted) and PostgreSQL (cloud).
 - **Milestone 6 — Interactive Frontend:** Build a decoupled React/Next.js web UI based on a **Stitch** design mockup with toggleable cover-grid and sortable-table views plus reactive search and filters.
 - **Milestone 7 — Analytics, Auth & Deployment:** Reading analytics dashboard, Argon2 + JWT / OAuth authentication, Docker Compose self-hosting guide, and Spain/EU GDPR compliance.
 

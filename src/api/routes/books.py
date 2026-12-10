@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from src.api.dependencies import get_current_user_id, get_external_provider, get_repository
 from src.api.schemas import (
     LinkEditionWorkRequest,
+    PaginatedResponse,
     TrackBookRequest,
     UpdateUserBookRequest,
     UserBookResponse,
@@ -16,7 +17,14 @@ from src.core.interfaces import BookProvider
 from src.core.models import Book
 from src.core.normalizers import normalize_book
 from src.core.utils import to_isbn13, validate_isbn
-from src.infrastructure.database import SQLiteBookRepository
+from src.core.validators import validate_reading_status
+from src.infrastructure.database import (
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    SortDirection,
+    SQLiteBookRepository,
+    UserBookSortField,
+)
 
 router = APIRouter(prefix="/api/books", tags=["books"])
 
@@ -34,12 +42,52 @@ def _require_valid_isbn(isbn: str) -> str:
     return to_isbn13(isbn)
 
 
-@router.get("", response_model=list[UserBookResponse])
+@router.get("", response_model=PaginatedResponse[UserBookResponse])
 def list_books(
     repository: RepositoryDep,
     user_id: UserIdDep,
-) -> list[UserBookResponse]:
-    return [UserBookResponse.from_domain(item) for item in repository.list_user_books(user_id)]
+    q: Annotated[str | None, Query()] = None,
+    title: Annotated[str | None, Query()] = None,
+    author: Annotated[str | None, Query()] = None,
+    genre: Annotated[str | None, Query()] = None,
+    book_status: Annotated[str | None, Query(alias="status")] = None,
+    min_rating: Annotated[int | None, Query(ge=1, le=5)] = None,
+    language: Annotated[str | None, Query()] = None,
+    sort_by: Annotated[UserBookSortField, Query()] = "title",
+    sort_dir: Annotated[SortDirection, Query()] = "asc",
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> PaginatedResponse[UserBookResponse]:
+    validated_status: str | None = None
+    if book_status is not None and book_status.strip():
+        try:
+            validated_status = validate_reading_status(book_status)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+
+    items, total = repository.query_user_books(
+        user_id,
+        q=q,
+        title=title,
+        author=author,
+        genre=genre,
+        status=validated_status,
+        min_rating=min_rating,
+        language=language,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        limit=limit,
+        offset=offset,
+    )
+    return PaginatedResponse[UserBookResponse](
+        items=[UserBookResponse.from_domain(item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/{isbn}", response_model=UserBookResponse)

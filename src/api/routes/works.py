@@ -2,16 +2,21 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from src.api.dependencies import get_current_user_id, get_repository
 from src.api.schemas import (
     BookResponse,
     MergeWorksRequest,
+    PaginatedResponse,
     WorkRankingResponse,
     WorkResponse,
 )
-from src.infrastructure.database import SQLiteBookRepository
+from src.infrastructure.database import (
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    SQLiteBookRepository,
+)
 
 router = APIRouter(prefix="/api/works", tags=["works"])
 
@@ -19,20 +24,36 @@ RepositoryDep = Annotated[SQLiteBookRepository, Depends(get_repository)]
 UserIdDep = Annotated[str, Depends(get_current_user_id)]
 
 
-@router.get("", response_model=list[WorkResponse])
-def list_works(repository: RepositoryDep) -> list[WorkResponse]:
-    return [WorkResponse.from_domain(work) for work in repository.list_works()]
+@router.get("", response_model=PaginatedResponse[WorkResponse])
+def list_works(
+    repository: RepositoryDep,
+    q: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> PaginatedResponse[WorkResponse]:
+    items, total = repository.query_works(q=q, limit=limit, offset=offset)
+    return PaginatedResponse[WorkResponse](
+        items=[WorkResponse.from_domain(work) for work in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
-@router.get("/rankings", response_model=list[WorkRankingResponse])
+@router.get("/rankings", response_model=PaginatedResponse[WorkRankingResponse])
 def list_work_rankings(
     repository: RepositoryDep,
     user_id: UserIdDep,
-) -> list[WorkRankingResponse]:
-    return [
-        WorkRankingResponse.from_domain(ranking)
-        for ranking in repository.list_user_work_rankings(user_id)
-    ]
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> PaginatedResponse[WorkRankingResponse]:
+    items, total = repository.query_user_work_rankings(user_id, limit=limit, offset=offset)
+    return PaginatedResponse[WorkRankingResponse](
+        items=[WorkRankingResponse.from_domain(ranking) for ranking in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/{work_id}/editions", response_model=list[BookResponse])

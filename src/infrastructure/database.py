@@ -3,7 +3,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Self, cast
+from typing import Literal, Self, cast
 
 from src.core.interfaces import BookProvider
 from src.core.models import Book, ReadingStatus, UserBook, Work, WorkRanking
@@ -27,6 +27,86 @@ from src.core.validators import (
 )
 
 DEFAULT_DATABASE_PATH = Path("data") / "books.db"
+DEFAULT_PAGE_LIMIT = 20
+MAX_PAGE_LIMIT = 100
+
+UserBookSortField = Literal[
+    "title",
+    "author",
+    "rating",
+    "status",
+    "read_date",
+    "publish_date",
+    "rereads",
+    "created_at",
+]
+SortDirection = Literal["asc", "desc"]
+
+_USER_BOOK_ORDER_BY: dict[tuple[str, str], str] = {
+    ("title", "asc"): "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC",
+    ("title", "desc"): "books_catalog.title COLLATE NOCASE DESC, user_books.id ASC",
+    ("author", "asc"): (
+        "(json_extract(books_catalog.authors, '$[0]') IS NULL) ASC, "
+        "json_extract(books_catalog.authors, '$[0]') COLLATE NOCASE ASC, "
+        "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("author", "desc"): (
+        "(json_extract(books_catalog.authors, '$[0]') IS NULL) ASC, "
+        "json_extract(books_catalog.authors, '$[0]') COLLATE NOCASE DESC, "
+        "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("rating", "asc"): (
+        "(user_books.rating IS NULL) ASC, user_books.rating ASC, "
+        "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("rating", "desc"): (
+        "(user_books.rating IS NULL) ASC, user_books.rating DESC, "
+        "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("status", "asc"): (
+        "user_books.status ASC, books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("status", "desc"): (
+        "user_books.status DESC, books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("read_date", "asc"): (
+        "(user_books.read_date IS NULL) ASC, user_books.read_date ASC, "
+        "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("read_date", "desc"): (
+        "(user_books.read_date IS NULL) ASC, user_books.read_date DESC, "
+        "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("publish_date", "asc"): (
+        "(books_catalog.publish_date IS NULL) ASC, books_catalog.publish_date ASC, "
+        "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("publish_date", "desc"): (
+        "(books_catalog.publish_date IS NULL) ASC, books_catalog.publish_date DESC, "
+        "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("rereads", "asc"): (
+        "user_books.rereads ASC, books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("rereads", "desc"): (
+        "user_books.rereads DESC, books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
+    ),
+    ("created_at", "asc"): "books_catalog.created_at ASC, user_books.id ASC",
+    ("created_at", "desc"): "books_catalog.created_at DESC, user_books.id DESC",
+}
+
+
+def _escape_like_pattern(raw: str) -> str:
+    escaped = raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _validate_pagination(limit: int, offset: int) -> tuple[int, int]:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_PAGE_LIMIT:
+        raise ValueError(f"limit must be an integer between 1 and {MAX_PAGE_LIMIT}.")
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise ValueError("offset must be a non-negative integer.")
+    return limit, offset
 
 
 @dataclass(frozen=True)
@@ -529,6 +609,43 @@ class SQLiteBookRepository:
         ).fetchall()
         return [_work_from_row(row) for row in rows]
 
+    def query_works(
+        self,
+        *,
+        q: str | None = None,
+        limit: int = DEFAULT_PAGE_LIMIT,
+        offset: int = 0,
+    ) -> tuple[list[Work], int]:
+        valid_limit, valid_offset = _validate_pagination(limit, offset)
+        conditions: list[str] = []
+        params: list[object] = []
+
+        if q is not None and q.strip():
+            pattern = _escape_like_pattern(q.strip())
+            conditions.append(
+                "(LOWER(works.canonical_title) LIKE LOWER(?) ESCAPE '\\' "
+                "OR EXISTS ("
+                "SELECT 1 FROM json_each(works.authors) "
+                "WHERE LOWER(json_each.value) LIKE LOWER(?) ESCAPE '\\'"
+                "))"
+            )
+            params.extend([pattern, pattern])
+
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        total_row = self._connection.execute(
+            f"SELECT COUNT(*) AS total FROM works {where_sql}",
+            tuple(params),
+        ).fetchone()
+        total = int(total_row["total"]) if total_row is not None else 0
+
+        rows = self._connection.execute(
+            f"{_WORK_SELECT} {where_sql} "
+            "ORDER BY canonical_title COLLATE NOCASE ASC, id ASC "
+            "LIMIT ? OFFSET ?",
+            tuple([*params, valid_limit, valid_offset]),
+        ).fetchall()
+        return [_work_from_row(row) for row in rows], total
+
     def get_work_editions(self, work_id: int) -> list[Book]:
         rows = self._connection.execute(
             f"{_BOOK_SELECT} "
@@ -822,6 +939,113 @@ class SQLiteBookRepository:
             )
         return cursor.rowcount > 0
 
+    def query_user_books(
+        self,
+        user_id: str,
+        *,
+        q: str | None = None,
+        title: str | None = None,
+        author: str | None = None,
+        genre: str | None = None,
+        status: str | None = None,
+        min_rating: int | None = None,
+        language: str | None = None,
+        sort_by: str = "title",
+        sort_dir: str = "asc",
+        limit: int = DEFAULT_PAGE_LIMIT,
+        offset: int = 0,
+    ) -> tuple[list[UserBook], int]:
+        clean_user_id = _validate_user_id(user_id)
+        valid_limit, valid_offset = _validate_pagination(limit, offset)
+
+        order_key = (sort_by.strip().lower(), sort_dir.strip().lower())
+        if order_key not in _USER_BOOK_ORDER_BY:
+            raise ValueError(f"Invalid sort options ({sort_by!r}, {sort_dir!r}).")
+        order_by_sql = _USER_BOOK_ORDER_BY[order_key]
+
+        conditions: list[str] = ["user_books.user_id = ?"]
+        params: list[object] = [clean_user_id]
+
+        if q is not None and q.strip():
+            q_pattern = _escape_like_pattern(q.strip())
+            conditions.append(
+                "(LOWER(books_catalog.title) LIKE LOWER(?) ESCAPE '\\' "
+                "OR EXISTS ("
+                "SELECT 1 FROM json_each(books_catalog.authors) "
+                "WHERE LOWER(json_each.value) LIKE LOWER(?) ESCAPE '\\'"
+                "))"
+            )
+            params.extend([q_pattern, q_pattern])
+
+        if title is not None and title.strip():
+            conditions.append("LOWER(books_catalog.title) LIKE LOWER(?) ESCAPE '\\'")
+            params.append(_escape_like_pattern(title.strip()))
+
+        if author is not None and author.strip():
+            conditions.append(
+                "EXISTS ("
+                "SELECT 1 FROM json_each(books_catalog.authors) "
+                "WHERE LOWER(json_each.value) LIKE LOWER(?) ESCAPE '\\'"
+                ")"
+            )
+            params.append(_escape_like_pattern(author.strip()))
+
+        if genre is not None and genre.strip():
+            normalized_genres = normalize_genres([genre])
+            target_genre = normalized_genres[0] if normalized_genres else genre.strip()
+            conditions.append(
+                "EXISTS ("
+                "SELECT 1 FROM json_each(books_catalog.genres) "
+                "WHERE LOWER(json_each.value) = LOWER(?)"
+                ")"
+            )
+            params.append(target_genre)
+
+        if status is not None and status.strip():
+            conditions.append("user_books.status = ?")
+            params.append(validate_reading_status(status))
+
+        if min_rating is not None:
+            validated_min_rating = validate_rating(min_rating)
+            conditions.append("user_books.rating >= ?")
+            params.append(validated_min_rating)
+
+        if language is not None and language.strip():
+            target_language = normalize_language(language) or language.strip().lower()
+            conditions.append("LOWER(books_catalog.language) = LOWER(?)")
+            params.append(target_language)
+
+        where_sql = " AND ".join(conditions)
+        total_row = self._connection.execute(
+            "SELECT COUNT(*) AS total "
+            "FROM user_books "
+            "JOIN books_catalog ON books_catalog.id = user_books.book_id "
+            f"WHERE {where_sql}",
+            tuple(params),
+        ).fetchone()
+        total = int(total_row["total"]) if total_row is not None else 0
+
+        rows = self._connection.execute(
+            f"{_USER_BOOK_SELECT} WHERE {where_sql} ORDER BY {order_by_sql} LIMIT ? OFFSET ?",
+            tuple([*params, valid_limit, valid_offset]),
+        ).fetchall()
+        return [_user_book_from_row(row) for row in rows], total
+
+    @staticmethod
+    def _work_ranking_from_row(row: sqlite3.Row) -> WorkRanking:
+        isbns = sorted(row["tracked_isbns"].split(",")) if row["tracked_isbns"] else []
+        return WorkRanking(
+            work=_work_from_row(row, id_column="work_id"),
+            edition_count=int(row["edition_count"]),
+            tracked_editions=int(row["tracked_editions"]),
+            best_rating=int(row["best_rating"]) if row["best_rating"] is not None else None,
+            average_rating=float(row["average_rating"])
+            if row["average_rating"] is not None
+            else None,
+            total_rereads=int(row["total_rereads"]),
+            isbns=isbns,
+        )
+
     def list_user_work_rankings(self, user_id: str) -> list[WorkRanking]:
         clean_user_id = _validate_user_id(user_id)
         rows = self._connection.execute(
@@ -856,23 +1080,63 @@ class SQLiteBookRepository:
             """,
             (clean_user_id,),
         ).fetchall()
-        rankings: list[WorkRanking] = []
-        for row in rows:
-            isbns = sorted(row["tracked_isbns"].split(",")) if row["tracked_isbns"] else []
-            rankings.append(
-                WorkRanking(
-                    work=_work_from_row(row, id_column="work_id"),
-                    edition_count=int(row["edition_count"]),
-                    tracked_editions=int(row["tracked_editions"]),
-                    best_rating=int(row["best_rating"]) if row["best_rating"] is not None else None,
-                    average_rating=float(row["average_rating"])
-                    if row["average_rating"] is not None
-                    else None,
-                    total_rereads=int(row["total_rereads"]),
-                    isbns=isbns,
-                )
-            )
-        return rankings
+        return [self._work_ranking_from_row(row) for row in rows]
+
+    def query_user_work_rankings(
+        self,
+        user_id: str,
+        *,
+        limit: int = DEFAULT_PAGE_LIMIT,
+        offset: int = 0,
+    ) -> tuple[list[WorkRanking], int]:
+        clean_user_id = _validate_user_id(user_id)
+        valid_limit, valid_offset = _validate_pagination(limit, offset)
+        total_row = self._connection.execute(
+            """
+            SELECT COUNT(DISTINCT books_catalog.work_id) AS total
+            FROM user_books
+            JOIN books_catalog ON books_catalog.id = user_books.book_id
+            JOIN works ON works.id = books_catalog.work_id
+            WHERE user_books.user_id = ?
+            """,
+            (clean_user_id,),
+        ).fetchone()
+        total = int(total_row["total"]) if total_row is not None else 0
+
+        rows = self._connection.execute(
+            """
+            SELECT works.id AS work_id,
+                   works.external_key,
+                   works.match_key,
+                   works.canonical_title,
+                   works.authors,
+                   works.genres,
+                   works.first_publish_date,
+                   (
+                       SELECT COUNT(*)
+                       FROM books_catalog AS bc_all
+                       WHERE bc_all.work_id = works.id
+                   ) AS edition_count,
+                   COUNT(user_books.id) AS tracked_editions,
+                   MAX(user_books.rating) AS best_rating,
+                   AVG(user_books.rating) AS average_rating,
+                   COALESCE(SUM(user_books.rereads), 0) AS total_rereads,
+                   GROUP_CONCAT(books_catalog.isbn, ',') AS tracked_isbns
+            FROM user_books
+            JOIN books_catalog ON books_catalog.id = user_books.book_id
+            JOIN works ON works.id = books_catalog.work_id
+            WHERE user_books.user_id = ?
+            GROUP BY works.id
+            ORDER BY (MAX(user_books.rating) IS NULL) ASC,
+                     MAX(user_books.rating) DESC,
+                     AVG(user_books.rating) DESC,
+                     works.canonical_title COLLATE NOCASE ASC,
+                     works.id ASC
+            LIMIT ? OFFSET ?
+            """,
+            (clean_user_id, valid_limit, valid_offset),
+        ).fetchall()
+        return [self._work_ranking_from_row(row) for row in rows], total
 
     def normalize_catalog(
         self,
