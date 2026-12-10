@@ -23,11 +23,13 @@ This project uses **`uv`** exclusively for Python dependency and virtual environ
   `uv run python main.py`
 * Run the FastAPI server locally:
   `uv run uvicorn src.api.app:app --reload`
-* Run the full verification gate (imports, Ruff, pytest, offline CLI smoke check):
+* Run the full verification gate (Python imports, Ruff lint/format, pytest, offline CLI smoke check, plus frontend typecheck, ESLint, Vitest, and Vite build):
   `uv run python skills/verify-and-build/scripts/agent_check.py`
 * Run test suite or linter individually:
-  `uv run pytest`
-  `uv run ruff check .`
+  `uv run python -m pytest`
+  `uv run python -m ruff check .`
+* Frontend (React + Vite, run from `frontend/`; use `npm.cmd` on Windows PowerShell):
+  `npm ci` (install), `npm run dev` (dev server on `http://localhost:5173`), `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`
 
 ---
 
@@ -41,11 +43,23 @@ book-tracker/
 ├── main.py                     # Thin CLI entry point
 ├── .env / .env.example         # Local secrets & config (USER_AGENT, DATABASE_URL, CORS/rate limits)
 ├── .aiignore / .gitignore      # Privacy & Git exclusions
+├── .github/workflows/CI.yml    # CI: runs the full agent_check.py gate on PRs and pushes to main
 ├── data/                       # Local SQLite DBs & sample fixtures (DBs ignored by Git)
 ├── docs/
 │   ├── PLAN.md                 # Phased roadmap & live progress tracker
 │   ├── guides/                 # Step-by-step feature guides (e.g., cli-interaction.md)
+│   ├── design/                 # Local-only Stitch mock-ups (gitignored; never commit)
 │   └── LEGAL_GDPR.md           # Future legal/licensing checklist
+├── frontend/                   # Decoupled React 19 + Vite + TypeScript + Tailwind web UI (Milestone 6)
+│   ├── .env.example            # VITE_API_BASE_URL (backend origin)
+│   ├── tailwind.config.ts      # Stitch design tokens
+│   └── src/
+│       ├── api/client.ts       # Typed BookTrackerApiClient (books + works endpoints)
+│       ├── components/         # AppShell, BookGrid, BookTable, BookCover, BookDetailDrawer, StarRating, WorksView, Toast
+│       ├── hooks/              # useTheme (light/dark)
+│       ├── types/api.ts        # API contract types
+│       ├── utils/formatters.ts # Rating (0-10 -> stars) & display formatters
+│       └── test/               # Vitest + Testing Library suites
 ├── scripts/                    # Standalone maintenance or seeding scripts (e.g., normalize_catalog.py)
 ├── skills/                     # Modular domain & workflow skills (mandatory where noted in Section 5)
 │   ├── book-api-normalizer/SKILL.md
@@ -70,7 +84,7 @@ book-tracker/
 │   │   ├── normalizers.py      # Cross-provider metadata & work-key normalizers
 │   │   ├── providers.py        # Pure provider combinators (FallbackBookProvider)
 │   │   ├── utils.py            # ISBN cleaning, modulo 10/11 validation & ISBN-13 conversion
-│   │   └── validators.py       # Reading status, rating, rereads & read_date validators
+│   │   └── validators.py       # Reading status, rating (0-10 half-stars), rereads & read_date validators
 │   └── infrastructure/
 │       ├── database.py         # SQLiteBookRepository & CachedBookProvider
 │       ├── factory.py          # DATABASE_URL parser & SQLite/PostgreSQL repository factory
