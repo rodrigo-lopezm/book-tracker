@@ -195,7 +195,7 @@ describe("BookTrackerApiClient", () => {
           {
             detail: [
               { loc: ["body", "isbn"], msg: "ISBN must be a valid ISBN-10 or ISBN-13." },
-              { loc: ["body", "rating"], msg: "Rating must be between 1 and 5." },
+              { loc: ["body", "rating"], msg: "Rating must be between 0 and 10." },
             ],
           },
           422,
@@ -224,7 +224,7 @@ describe("BookTrackerApiClient", () => {
     await expect(client.trackBook({ isbn: "bad" })).rejects.toMatchObject({
       name: "ApiError",
       status: 422,
-      detail: "ISBN must be a valid ISBN-10 or ISBN-13.; Rating must be between 1 and 5.",
+      detail: "ISBN must be a valid ISBN-10 or ISBN-13.; Rating must be between 0 and 10.",
     } satisfies Partial<ApiError>);
 
     await expect(client.getHealth()).rejects.toMatchObject({

@@ -5,7 +5,9 @@ import type { BookResponse, WorkRankingResponse } from "../types/api";
 import {
   LITERARY_FORM_LABELS,
   formatAuthors,
+  formatAverageStars,
   formatEditionMeta,
+  formatRatingOutOfFive,
 } from "../utils/formatters";
 
 export interface WorksViewProps {
@@ -237,7 +239,9 @@ export function WorksView({ client }: WorksViewProps) {
                           Best
                         </span>
                         <span className="text-light-secondary dark:text-dark-secondary">
-                          {entry.best_rating !== null ? `${entry.best_rating}/5 ★` : "—"}
+                          {entry.best_rating !== null
+                            ? `${formatRatingOutOfFive(entry.best_rating)} ★`
+                            : "—"}
                         </span>
                       </div>
 
@@ -246,7 +250,9 @@ export function WorksView({ client }: WorksViewProps) {
                           Avg
                         </span>
                         <span className="text-light-on-surface dark:text-dark-on-surface">
-                          {entry.average_rating !== null ? entry.average_rating.toFixed(1) : "—"}
+                          {entry.average_rating !== null
+                            ? formatAverageStars(entry.average_rating)
+                            : "—"}
                         </span>
                       </div>
 

@@ -170,7 +170,7 @@ CREATE TABLE {table_name} (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     book_id INTEGER NOT NULL REFERENCES books_catalog(id) ON DELETE RESTRICT,
     status TEXT NOT NULL DEFAULT 'to_read',
-    rating INTEGER CHECK (rating IS NULL OR (rating BETWEEN 1 AND 5)),
+    rating INTEGER CHECK (rating IS NULL OR (rating BETWEEN 0 AND 10)),
     rereads INTEGER NOT NULL DEFAULT 0 CHECK (rereads >= 0),
     notes TEXT,
     read_date TEXT,
@@ -543,6 +543,14 @@ class SQLiteBookRepository:
         books_ddl = str(books_ddl_row["sql"]) if books_ddl_row and books_ddl_row["sql"] else ""
         books_fks = self._connection.execute("PRAGMA foreign_key_list(books_catalog)").fetchall()
 
+        user_books_ddl_row = self._connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_books'"
+        ).fetchone()
+        user_books_ddl = (
+            str(user_books_ddl_row["sql"])
+            if user_books_ddl_row and user_books_ddl_row["sql"]
+            else ""
+        )
         user_books_fks = self._connection.execute("PRAGMA foreign_key_list(user_books)").fetchall()
 
         with self._connection:
@@ -603,7 +611,14 @@ class SQLiteBookRepository:
             and str(fk["on_delete"]).upper() == "CASCADE"
             for fk in user_books_fks
         )
-        needs_user_books_recreate = not (has_book_restrict_fk and has_user_cascade_fk)
+        user_books_ddl_upper = user_books_ddl.upper()
+        has_10_point_rating_check = "BETWEEN 0 AND 10" in user_books_ddl_upper
+        rescale_legacy_ratings = (
+            "BETWEEN 1 AND 5" in user_books_ddl_upper and not has_10_point_rating_check
+        )
+        needs_user_books_recreate = not (
+            has_book_restrict_fk and has_user_cascade_fk and has_10_point_rating_check
+        )
 
         legacy_literary_forms: dict[int, LiteraryForm] = {}
         if "literary_form" in books_info:
@@ -625,7 +640,7 @@ class SQLiteBookRepository:
                 if needs_books_recreate:
                     self._recreate_books_catalog_table(books_info)
                 if needs_user_books_recreate:
-                    self._recreate_user_books_table()
+                    self._recreate_user_books_table(rescale_legacy_ratings=rescale_legacy_ratings)
                 self._connection.execute("COMMIT")
             except Exception:
                 if self._connection.in_transaction:
@@ -774,11 +789,16 @@ class SQLiteBookRepository:
             "INSERT INTO books_catalog_fts(books_catalog_fts) VALUES('rebuild')"
         )
 
-    def _recreate_user_books_table(self) -> None:
+    def _recreate_user_books_table(self, *, rescale_legacy_ratings: bool = False) -> None:
         self._connection.execute("DROP TABLE IF EXISTS user_books_new")
         self._connection.execute(_USER_BOOKS_TABLE_DDL.format(table_name="user_books_new"))
+        rating_select = (
+            "CASE WHEN rating IS NOT NULL THEN rating * 2 ELSE NULL END"
+            if rescale_legacy_ratings
+            else "rating"
+        )
         self._connection.execute(
-            """
+            f"""
             INSERT INTO user_books_new (
                 id, user_id, book_id, status, rating, rereads, notes, read_date
             )
@@ -786,7 +806,7 @@ class SQLiteBookRepository:
                    TRIM(user_id),
                    book_id,
                    COALESCE(NULLIF(TRIM(status), ''), 'to_read'),
-                   rating,
+                   {rating_select},
                    rereads,
                    notes,
                    read_date

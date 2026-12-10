@@ -253,7 +253,8 @@ def test_books_endpoints_validate_inputs_strictly(api_context) -> None:
         client.post("/api/books", json={"isbn": DUNE_ISBN13, "status": "finished"}).status_code
         == 422
     )
-    assert client.post("/api/books", json={"isbn": DUNE_ISBN13, "rating": 6}).status_code == 422
+    assert client.post("/api/books", json={"isbn": DUNE_ISBN13, "rating": 11}).status_code == 422
+    assert client.post("/api/books", json={"isbn": DUNE_ISBN13, "rating": -1}).status_code == 422
     assert client.post("/api/books", json={"isbn": DUNE_ISBN13, "rating": True}).status_code == 422
     assert client.post("/api/books", json={"isbn": DUNE_ISBN13, "rereads": -1}).status_code == 422
     assert (
@@ -504,7 +505,8 @@ def test_books_and_works_filtering_sorting_and_pagination_endpoints(api_context)
     assert client.get("/api/books", params={"limit": 101}).status_code == 422
     assert client.get("/api/books", params={"offset": -1}).status_code == 422
     assert client.get("/api/books", params={"status": "finished"}).status_code == 422
-    assert client.get("/api/books", params={"min_rating": 6}).status_code == 422
+    assert client.get("/api/books", params={"min_rating": 11}).status_code == 422
+    assert client.get("/api/books", params={"min_rating": -1}).status_code == 422
     assert client.get("/api/books", params={"sort_by": "notes"}).status_code == 422
     assert client.get("/api/books", params={"sort_dir": "sideways"}).status_code == 422
     assert client.get("/api/works", params={"limit": 101}).status_code == 422
@@ -1127,7 +1129,8 @@ def test_api_put_validation_list_bounds_blank_title_and_valid_cover_url(api_cont
 
     # PUT /api/books/{isbn} enforces strict 422 validation on every field
     assert client.put(f"/api/books/{HOBBIT_ISBN}", json={"status": "finished"}).status_code == 422
-    assert client.put(f"/api/books/{HOBBIT_ISBN}", json={"rating": 6}).status_code == 422
+    assert client.put(f"/api/books/{HOBBIT_ISBN}", json={"rating": 11}).status_code == 422
+    assert client.put(f"/api/books/{HOBBIT_ISBN}", json={"rating": -1}).status_code == 422
     assert client.put(f"/api/books/{HOBBIT_ISBN}", json={"rereads": -1}).status_code == 422
     assert (
         client.put(f"/api/books/{HOBBIT_ISBN}", json={"read_date": "2024-02-30"}).status_code == 422
@@ -1245,3 +1248,51 @@ def test_security_config_rejects_invalid_trusted_proxy_hops_and_short_xff_chain(
             )
     finally:
         repository.close()
+
+
+def test_api_half_star_rating_scale_zero_through_ten(api_context) -> None:
+    client, _repository, _provider = api_context
+
+    # Track three books: 0★ (0), 4.5★ (9), and unrated (None)
+    zero_resp = client.post(
+        "/api/books",
+        json={"isbn": DUNE_ISBN13, "status": "abandoned", "rating": 0},
+    )
+    assert zero_resp.status_code == 201
+    assert zero_resp.json()["rating"] == 0
+
+    half_resp = client.post(
+        "/api/books",
+        json={"isbn": HOBBIT_ISBN, "title": "The Hobbit", "status": "completed", "rating": 9},
+    )
+    assert half_resp.status_code == 201
+    assert half_resp.json()["rating"] == 9
+
+    unrated_resp = client.post(
+        "/api/books",
+        json={"isbn": EXTRA_ISBN, "title": "Extra Book", "status": "to_read", "rating": None},
+    )
+    assert unrated_resp.status_code == 201
+    assert unrated_resp.json()["rating"] is None
+
+    # min_rating=0 matches rated books including 0★, while excluding unrated (NULL)
+    at_least_zero = client.get("/api/books", params={"min_rating": 0})
+    assert at_least_zero.status_code == 200
+    assert {item["book"]["isbn"] for item in at_least_zero.json()["items"]} == {
+        DUNE_ISBN13,
+        HOBBIT_ISBN,
+    }
+
+    # min_rating=9 matches only 4.5★+
+    at_least_four_half = client.get("/api/books", params={"min_rating": 9})
+    assert at_least_four_half.status_code == 200
+    assert [item["book"]["isbn"] for item in at_least_four_half.json()["items"]] == [HOBBIT_ISBN]
+
+    # PATCH supports setting 10 (5.0★), 0 (0★), and clearing back to None
+    patched_ten = client.patch(f"/api/books/{HOBBIT_ISBN}", json={"rating": 10})
+    assert patched_ten.status_code == 200
+    assert patched_ten.json()["rating"] == 10
+
+    patched_clear = client.patch(f"/api/books/{DUNE_ISBN13}", json={"rating": None})
+    assert patched_clear.status_code == 200
+    assert patched_clear.json()["rating"] is None

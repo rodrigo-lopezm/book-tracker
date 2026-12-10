@@ -316,12 +316,13 @@ export function BookDetailDrawer({
 
               <div className="flex flex-col gap-gutter-xs">
                 <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Rating (1–5)
+                  Rating (0–5 ★)
                 </span>
                 <div className="flex items-center gap-gutter-sm h-[42px]">
                   <StarRating
                     value={rating}
                     size="md"
+                    showZeroOption={canMutate}
                     disabled={!canMutate || saving}
                     labelPrefix="Drawer rating"
                     onChange={setRating}
