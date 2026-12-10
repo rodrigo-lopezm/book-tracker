@@ -189,6 +189,13 @@ class GoogleBooksClient(BookProvider):
         raw_publisher = volume_info.get("publisher")
         publisher = raw_publisher if isinstance(raw_publisher, str) else None
 
+        raw_pages = volume_info.get("pageCount")
+        page_count = (
+            raw_pages
+            if isinstance(raw_pages, int) and not isinstance(raw_pages, bool) and raw_pages > 0
+            else None
+        )
+
         return normalize_book(
             Book(
                 isbn=canonical_isbn,
@@ -199,5 +206,7 @@ class GoogleBooksClient(BookProvider):
                 cover_url=_extract_cover_url(volume_info),
                 language=language,
                 publisher=publisher,
+                page_count=page_count,
+                source="google_books",
             )
         )

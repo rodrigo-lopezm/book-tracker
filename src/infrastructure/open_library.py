@@ -174,6 +174,13 @@ class OpenLibraryClient(BookProvider):
             else None
         )
 
+        raw_pages = data.get("number_of_pages")
+        page_count = (
+            raw_pages
+            if isinstance(raw_pages, int) and not isinstance(raw_pages, bool) and raw_pages > 0
+            else None
+        )
+
         return normalize_book(
             Book(
                 isbn=clean_isbn,
@@ -186,6 +193,8 @@ class OpenLibraryClient(BookProvider):
                 format=book_format,
                 language=language,
                 publisher=publisher,
+                page_count=page_count,
+                source="open_library",
             )
         )
 

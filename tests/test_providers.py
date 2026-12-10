@@ -171,7 +171,8 @@ def test_open_library_and_google_books_produce_matching_normalized_fields(
 
     assert ol_book is not None
     assert gb_book is not None
-    assert ol_book == gb_book
+    assert ol_book.source == "open_library"
+    assert gb_book.source == "google_books"
     assert ol_book == Book(
         isbn=VALID_ISBN13,
         title="Dune",
@@ -181,4 +182,16 @@ def test_open_library_and_google_books_produce_matching_normalized_fields(
         cover_url=None,
         language="en",
         publisher="Chilton Books",
+        source="open_library",
+    )
+    assert gb_book == Book(
+        isbn=VALID_ISBN13,
+        title="Dune",
+        authors=["Frank Herbert"],
+        genres=["Horror & Dark", "Science Fiction"],
+        publish_date="1965-08-01",
+        cover_url=None,
+        language="en",
+        publisher="Chilton Books",
+        source="google_books",
     )

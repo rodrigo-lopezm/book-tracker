@@ -500,11 +500,11 @@ def test_open_library_rejects_whitespace_padded_default_user_agent(monkeypatch):
 @pytest.mark.parametrize(
     ("physical_format", "expected_format"),
     [
-        ("Mass Market Paperback", "Paperback"),
-        ("Hardcover", "Hardcover"),
-        ("Electronic resource", "E-book"),
-        ("Audio CD", "Audiobook"),
-        ("Spiral-bound", "Other"),
+        ("Mass Market Paperback", "paperback"),
+        ("Hardcover", "hardcover"),
+        ("Electronic resource", "ebook"),
+        ("Audio CD", "audiobook"),
+        ("Spiral-bound", "other"),
         ("Unknown Binding", None),
     ],
 )
@@ -520,6 +520,7 @@ def test_get_by_isbn_extracts_and_normalizes_physical_format(
                     "title": "The Hobbit",
                     "authors": [],
                     "physical_format": physical_format,
+                    "number_of_pages": 310,
                 },
             )
         return httpx.Response(404)
@@ -529,3 +530,5 @@ def test_get_by_isbn_extracts_and_normalizes_physical_format(
 
     assert book is not None
     assert book.format == expected_format
+    assert book.page_count == 310
+    assert book.source == "open_library"

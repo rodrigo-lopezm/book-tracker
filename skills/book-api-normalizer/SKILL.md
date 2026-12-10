@@ -19,28 +19,28 @@ Implemented in `src/core/utils.py`:
 ## 2. Provider Contract (`BookProvider`) & External Adapters
 * All external providers must implement `BookProvider` in `src/core/interfaces.py` and return `Optional[Book]` (from `src/core/models.py`) passed through `normalize_book(...)`.
 * **Primary Provider (`src/infrastructure/open_library.py`):**
-  * Uses `GET https://openlibrary.org/isbn/{clean_isbn}.json?default=false`, resolves author keys via `GET {author_key}.json`, extracts `works[0].key`, `languages[0].key`, `publishers[0]`, `physical_format`, `subjects`, and cover URLs (`https://covers.openlibrary.org/b/id/{cover_id}-M.jpg`).
+  * Uses `GET https://openlibrary.org/isbn/{clean_isbn}.json?default=false`, resolves author keys via `GET {author_key}.json`, extracts `works[0].key`, `languages[0].key`, `publishers[0]`, `physical_format`, `number_of_pages` (`page_count`), `subjects`, cover URLs (`https://covers.openlibrary.org/b/id/{cover_id}-M.jpg`), and sets `source="open_library"`.
   * Enforces a non-default `USER_AGENT` loaded from `.env` (raises `ConfigurationError`, a `ValueError` subclass, at initialization if missing or default).
   * Uses `httpx` with explicit timeouts and redirect following; returns `None` cleanly on invalid ISBN, `404`, or network errors while logging at `WARNING`/`ERROR`.
 * **Fallback Provider (`src/infrastructure/google_books.py`):**
   * Uses `GET https://www.googleapis.com/books/v1/volumes?q=isbn:{clean_isbn}` and sends `GOOGLE_BOOKS_API_KEY` via the `X-Goog-Api-Key` header (never in URL query strings so logs never leak keys).
-  * Selects the volume matching canonical ISBN-13 (falling back to the first item without conflicting ISBNs), extracts `title`, `authors`, `categories`, `publishedDate`, `language`, `publisher`, and HTTPS `imageLinks`.
+  * Selects the volume matching canonical ISBN-13 (falling back to the first item without conflicting ISBNs), extracts `title`, `authors`, `categories`, `publishedDate`, `language`, `publisher`, `pageCount` (`page_count`), HTTPS `imageLinks`, and sets `source="google_books"`.
 
 ## 3. Fallback Chain
 Resolve in this strict order via `CachedBookProvider(FallbackBookProvider([open_library, google_books]), repository)`:
 1. **Local Catalog (SQLite/PostgreSQL):** Look up by canonical ISBN-13 first. Return immediately if found.
 2. **Open Library (`OpenLibraryClient`):** Primary external source.
 3. **Google Books (`GoogleBooksClient`):** Fallback when Open Library returns `None`.
-4. **Manual Entry:** Prompt the user to supply book metadata if all providers miss.
+4. **Manual Entry:** Prompt the user to supply book metadata if all providers miss (or for ISBN-less manual entries with `isbn=None`, `source="manual"`, and `created_by_user_id` set to the creator).
 
 ## 4. Normalization Rules (`src/core/normalizers.py`)
-* **Single Pipeline:** Always run provider and manual-entry `Book` objects through `normalize_book(book)` for cross-provider parity.
+* **Single Pipeline:** Always run provider and manual-entry `Book` objects through `normalize_book(book)` for cross-provider parity. Blank `isbn` values normalize to `None`.
 * **Titles & Authors:** Collapse whitespace (`"Unknown title"` fallback); flip single-comma `"Last, First"` authors into `"First Last"`, strip edge punctuation (preserving trailing initials like `K.`), and deduplicate case-insensitively.
 * **Dates (`normalize_date` / `normalize_publish_date`):** Locale-independent ISO-8601 prefixes (`YYYY-MM-DD`, `YYYY-MM`, `YYYY`), strictly returning `None` for impossible calendar dates or ambiguous numeric formats (`01/02/2020`).
 * **Genres (`normalize_genres` & `normalize_genre_filter`):** Accent-stripped word-padded matching into a compact 12-genre canonical taxonomy (plus `"Other"` fallback on ingest), collapsing synonyms (e.g., `"grim"`/`"dark"`/`"gothic"`/`"horror"` → `"Horror & Dark"`), pruning redundant broad parents (`"Fiction"`/`"Non-Fiction"`), discarding noisy tags (`"Protected DAISY"`, `"In library"`), and returning deterministic sorted order. For user queries, `normalize_genre_filter` maps `"Other"` only when explicitly queried and returns `None` on unrecognized/noisy terms so queries return 0 matches.
 * **Edition & Work Fields (Milestone 5.1+):**
-  * **Literary Form (`normalize_literary_form`):** Collapse whitespace and trim edge punctuation (`None` if blank) for reading-habit analytics (e.g., `"Novel"`, `"Short Stories"`, `"Poetry"`, `"Essay"`).
-  * **Edition Format (`normalize_book_format` / `validate_book_format`):** Map provider physical formats (e.g., Open Library `physical_format`) and user input into the 5 canonical values: `"Paperback"`, `"Hardcover"`, `"E-book"`, `"Audiobook"`, or `"Other"` (ignoring `"Unknown Binding"` → `None`).
+  * **Literary Form (`normalize_literary_form` / `validate_literary_form`):** Stored on `works.literary_form`; maps provider/user input into the 9 canonical lowercase snake_case values (`"novel"`, `"short_stories"`, `"poetry"`, `"essay"`, `"drama"`, `"graphic_novel"`, `"biography"`, `"non_fiction"`, `"other"`) or `None`.
+  * **Edition Format (`normalize_book_format` / `validate_book_format`):** Stored on `books_catalog.format`; maps provider physical formats (e.g., Open Library `physical_format`) and user input into the 5 canonical lowercase values: `"paperback"`, `"hardcover"`, `"ebook"`, `"audiobook"`, or `"other"` (ignoring `"Unknown Binding"` → `None`).
   * **Language (`normalize_language`):** Map Open Library keys (`"/languages/eng"`), ISO 639-2 codes, and BCP-47 tags (`"en-US"`) to lowercase ISO 639-1 2-letter codes (`"en"`, `"es"`, etc.).
   * **Publisher (`normalize_publisher`):** Collapse whitespace and trim edges (`None` if blank).
   * **Work Keys (`normalize_work_key` & `build_work_match_key`):** Canonicalize provider work IDs (`"openlibrary:/works/..."`) and compute deterministic `(title, primary_author)` fallback fingerprints for dual-key work resolution (never matching on missing titles or empty authors).

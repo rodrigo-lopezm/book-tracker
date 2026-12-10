@@ -322,10 +322,12 @@ def test_normalize_book_canonicalizes_all_filterable_fields():
         publish_date="August 1, 1965",
         work_id="/works/OL893415W",
         cover_url="  https://example.test/dune.jpg  ",
-        literary_form="  Novel,  ",
+        literary_form="  Novel,  ",  # type: ignore[arg-type]
         format="Mass Market Paperback",  # type: ignore[arg-type]
         language="/languages/eng",
         publisher="  Chilton Books, ",
+        page_count=412,
+        source="open_library",
     )
 
     assert normalize_book(raw_book) == Book(
@@ -336,11 +338,35 @@ def test_normalize_book_canonicalizes_all_filterable_fields():
         publish_date="1965-08-01",
         work_id="openlibrary:/works/OL893415W",
         cover_url="https://example.test/dune.jpg",
-        literary_form="Novel",
-        format="Paperback",
+        literary_form="novel",
+        format="paperback",
         language="en",
         publisher="Chilton Books",
+        page_count=412,
+        duration_minutes=None,
+        source="open_library",
+        created_by_user_id=None,
     )
+
+
+def test_normalize_book_turns_blank_isbn_into_none_and_preserves_audiobook_fields():
+    raw_book = Book(
+        isbn="   ",
+        title="  Oral Histories  ",
+        authors=["Studs Terkel"],
+        literary_form="Non-Fiction",  # type: ignore[arg-type]
+        format="Audio CD",  # type: ignore[arg-type]
+        duration_minutes=540,
+        source="manual",
+        created_by_user_id="  user-1  ",
+    )
+    normalized = normalize_book(raw_book)
+    assert normalized.isbn is None
+    assert normalized.literary_form == "non_fiction"
+    assert normalized.format == "audiobook"
+    assert normalized.duration_minutes == 540
+    assert normalized.source == "manual"
+    assert normalized.created_by_user_id == "user-1"
 
 
 @pytest.mark.parametrize(
@@ -374,9 +400,12 @@ def test_build_work_match_key_rejects_punctuation_only_title_or_author() -> None
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("  Novel  ", "Novel"),
-        ("Short   Stories,", "Short Stories"),
-        ("Graphic Novel;", "Graphic Novel"),
+        ("  Novel  ", "novel"),
+        ("Short   Stories,", "short_stories"),
+        ("Graphic Novel;", "graphic_novel"),
+        ("Non-Fiction", "non_fiction"),
+        ("Biography", "biography"),
+        ("Poetry", "poetry"),
         ("   ", None),
         (",,,", None),
         (None, None),
@@ -389,20 +418,20 @@ def test_normalize_literary_form(raw, expected):
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("Paperback", "Paperback"),
-        ("Mass Market Paperback", "Paperback"),
-        ("Tapa blanda", "Paperback"),
-        ("Hardcover", "Hardcover"),
-        ("Library Binding", "Hardcover"),
-        ("Tapa dura", "Hardcover"),
-        ("E-book", "E-book"),
-        ("Electronic resource", "E-book"),
-        ("Kindle Edition", "E-book"),
-        ("Audiobook", "Audiobook"),
-        ("Audio CD", "Audiobook"),
-        ("Electronic Audiobook", "Audiobook"),
-        ("Other", "Other"),
-        ("Spiral-bound", "Other"),
+        ("Paperback", "paperback"),
+        ("Mass Market Paperback", "paperback"),
+        ("Tapa blanda", "paperback"),
+        ("Hardcover", "hardcover"),
+        ("Library Binding", "hardcover"),
+        ("Tapa dura", "hardcover"),
+        ("E-book", "ebook"),
+        ("Electronic resource", "ebook"),
+        ("Kindle Edition", "ebook"),
+        ("Audiobook", "audiobook"),
+        ("Audio CD", "audiobook"),
+        ("Electronic Audiobook", "audiobook"),
+        ("Other", "other"),
+        ("Spiral-bound", "other"),
         ("Unknown Binding", None),
         ("unknown", None),
         ("", None),

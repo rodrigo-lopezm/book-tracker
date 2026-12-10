@@ -286,8 +286,16 @@ def test_normalize_catalog_normalizes_and_refreshes_literary_form_and_format(
         with repo._connection:
             repo._connection.execute(
                 """
-                INSERT INTO books_catalog (isbn, title, authors, literary_form)
-                VALUES ('9780441172719', 'Dune', '["Frank Herbert"]', '  Novel,  ')
+                INSERT INTO works (
+                    match_key, canonical_title, authors, genres, literary_form
+                )
+                VALUES ('dune|frank herbert', 'Dune', '["Frank Herbert"]', '[]', 'novel')
+                """
+            )
+            repo._connection.execute(
+                """
+                INSERT INTO books_catalog (isbn, work_id, title, authors)
+                VALUES ('9780441172719', 1, 'Dune', '["Frank Herbert"]')
                 """
             )
 
@@ -299,7 +307,7 @@ def test_normalize_catalog_normalizes_and_refreshes_literary_form_and_format(
                 authors=["Frank Herbert"],
                 language="en",
                 publisher="Chilton Books",
-                format="Hardcover",
+                format="hardcover",
             )
         }
     )
@@ -310,8 +318,8 @@ def test_normalize_catalog_normalizes_and_refreshes_literary_form_and_format(
     with SQLiteBookRepository(db_path) as repo:
         book = repo.get_book_by_isbn("9780441172719")
         assert book is not None
-        assert book.literary_form == "Novel"
-        assert book.format == "Hardcover"
+        assert book.literary_form == "novel"
+        assert book.format == "hardcover"
 
 
 def test_normalize_catalog_refreshes_missing_format_even_when_other_edition_fields_exist(
@@ -342,7 +350,7 @@ def test_normalize_catalog_refreshes_missing_format_even_when_other_edition_fiel
                 work_id="openlibrary:/works/OL893415W",
                 language="en",
                 publisher="Chilton Books",
-                format="Paperback",
+                format="paperback",
             )
         }
     )
@@ -353,7 +361,7 @@ def test_normalize_catalog_refreshes_missing_format_even_when_other_edition_fiel
     with SQLiteBookRepository(db_path) as repo:
         book = repo.get_book_by_isbn("9780441172719")
         assert book is not None
-        assert book.format == "Paperback"
+        assert book.format == "paperback"
 
 
 def test_build_refresh_provider_and_format_summary_conflict_line(
