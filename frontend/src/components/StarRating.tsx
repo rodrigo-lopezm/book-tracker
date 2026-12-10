@@ -25,8 +25,9 @@ export function StarRating({
   const [hoverValue, setHoverValue] = useState<number | null>(null);
   const interactive = !disabled && Boolean(onChange);
   const displayValue = hoverValue ?? value;
-  const iconClass = size === "md" ? "text-[24px]" : "text-[18px]";
-  const slotSizeClass = size === "md" ? "w-6 h-6" : "w-[18px] h-[18px]";
+  const iconClass = size === "md" ? "text-[24px]" : "text-[16px]";
+  const slotSizeClass = size === "md" ? "w-6 h-6" : "w-4 h-4";
+  const starsGapClass = size === "md" ? "gap-0.5" : "gap-0";
 
   const handleSelect = (
     event: React.MouseEvent<HTMLButtonElement>,
@@ -45,7 +46,7 @@ export function StarRating({
       role="group"
       aria-label={labelPrefix}
       onMouseLeave={() => setHoverValue(null)}
-      className="inline-flex items-center gap-1"
+      className="inline-flex items-center gap-1 shrink-0"
     >
       {showZeroOption && (
         <button
@@ -74,7 +75,7 @@ export function StarRating({
         </button>
       )}
 
-      <div className="inline-flex items-center gap-0.5">
+      <div className={`inline-flex items-center ${starsGapClass}`}>
         {STARS.map((star) => {
           const halfVal = star * 2 - 1;
           const fullVal = star * 2;
@@ -155,11 +156,15 @@ export function StarRating({
         })}
       </div>
 
-      {displayValue !== null && (
-        <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums ml-0.5">
-          {formatStarValue(displayValue)}
-        </span>
-      )}
+      {/* Fixed-width readout prevents horizontal layout shift when toggling between null, whole, and half stars */}
+      <span
+        aria-hidden="true"
+        className={`inline-block shrink-0 text-right font-mono tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant ${
+          size === "md" ? "w-8 text-mono-sm" : "w-6 text-[11px] leading-none"
+        }`}
+      >
+        {displayValue !== null ? formatStarValue(displayValue) : ""}
+      </span>
     </div>
   );
 }
