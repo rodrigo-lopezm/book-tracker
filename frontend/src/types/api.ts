@@ -61,6 +61,7 @@ export interface UserBookResponse {
   user_id: string;
   book: BookResponse;
   status: ReadingStatus;
+  /** Integer 0–10 half-star scale (0 = 0★, 1 = 0.5★, ..., 10 = 5.0★) or null when unrated. */
   rating: number | null;
   rereads: number;
   notes: string | null;
@@ -82,7 +83,9 @@ export interface WorkRankingResponse {
   work: WorkResponse;
   edition_count: number;
   tracked_editions: number;
+  /** Highest tracked rating on the 0–10 half-star scale, or null if unrated. */
   best_rating: number | null;
+  /** Mean tracked rating on the 0–10 half-star scale, or null if unrated. */
   average_rating: number | null;
   total_rereads: number;
   isbns: string[];

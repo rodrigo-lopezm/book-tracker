@@ -153,12 +153,53 @@ _POSTGRES_SCHEMA_STATEMENTS: tuple[str, ...] = (
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         book_id INTEGER NOT NULL REFERENCES books_catalog(id) ON DELETE RESTRICT,
         status TEXT NOT NULL DEFAULT 'to_read',
-        rating INTEGER CHECK (rating IS NULL OR (rating BETWEEN 1 AND 5)),
+        rating INTEGER CHECK (rating IS NULL OR (rating BETWEEN 0 AND 10)),
         rereads INTEGER NOT NULL DEFAULT 0 CHECK (rereads >= 0),
         notes TEXT,
         read_date TEXT,
         UNIQUE(user_id, book_id)
     )
+    """,
+    """
+    DO $$
+    DECLARE
+        legacy_constraint TEXT;
+        has_ten_point_check BOOLEAN;
+    BEGIN
+        SELECT conname
+        INTO legacy_constraint
+        FROM pg_constraint
+        WHERE conrelid = 'user_books'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%rating%'
+          AND (
+              pg_get_constraintdef(oid) ~* 'between\\s+1\\s+and\\s+5'
+              OR pg_get_constraintdef(oid) ~* 'rating\\s*>=\\s*1.*rating\\s*<=\\s*5'
+          )
+          AND pg_get_constraintdef(oid) NOT ILIKE '%10%'
+        LIMIT 1;
+
+        IF legacy_constraint IS NOT NULL THEN
+            EXECUTE format('ALTER TABLE user_books DROP CONSTRAINT %I', legacy_constraint);
+            UPDATE user_books SET rating = rating * 2 WHERE rating IS NOT NULL;
+        END IF;
+
+        SELECT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conrelid = 'user_books'::regclass
+              AND contype = 'c'
+              AND pg_get_constraintdef(oid) ILIKE '%rating%'
+              AND pg_get_constraintdef(oid) ILIKE '%10%'
+        )
+        INTO has_ten_point_check;
+
+        IF NOT has_ten_point_check THEN
+            ALTER TABLE user_books
+            ADD CONSTRAINT user_books_rating_check
+            CHECK (rating IS NULL OR (rating BETWEEN 0 AND 10));
+        END IF;
+    END $$;
     """,
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_user_books_user_book ON user_books(user_id, book_id)",
     "CREATE INDEX IF NOT EXISTS idx_user_books_user_id ON user_books(user_id)",

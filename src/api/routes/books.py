@@ -57,7 +57,7 @@ def list_books(
     author: Annotated[str | None, Query()] = None,
     genre: Annotated[str | None, Query()] = None,
     book_status: Annotated[str | None, Query(alias="status")] = None,
-    min_rating: Annotated[int | None, Query(ge=1, le=5)] = None,
+    min_rating: Annotated[int | None, Query(ge=0, le=10)] = None,
     language: Annotated[str | None, Query()] = None,
     literary_form: Annotated[str | None, Query()] = None,
     book_format: Annotated[str | None, Query(alias="format")] = None,

@@ -91,7 +91,7 @@ def test_format_user_book_displays_personal_reading_fields() -> None:
             publish_date="1965-08-01",
         ),
         status="completed",
-        rating=5,
+        rating=10,
         rereads=1,
         notes="Masterpiece",
         read_date="2025-08-01",
@@ -105,6 +105,16 @@ def test_format_user_book_displays_personal_reading_fields() -> None:
         "Status: completed | Rating: 5/5 | Rereads: 1 | Read date: 2025-08-01\n"
         "Notes: Masterpiece"
     )
+
+
+def test_format_rating_handles_half_stars_zero_and_unrated() -> None:
+    assert cli.format_rating(None) == "Unrated"
+    assert cli.format_rating(0) == "0/5"
+    assert cli.format_rating(1) == "0.5/5"
+    assert cli.format_rating(5) == "2.5/5"
+    assert cli.format_rating(8) == "4/5"
+    assert cli.format_rating(9) == "4.5/5"
+    assert cli.format_rating(10) == "5/5"
 
 
 def test_prompt_manual_book_normalizes_full_user_input(
@@ -229,7 +239,7 @@ def test_run_cli_saves_manual_entry_tracks_updates_lists_and_searches(
             "9780441172719",
             "y",
             "completed",
-            "5",
+            "9",
             "1",
             "2025-09-10",
             "Finished and loved it",
@@ -259,14 +269,14 @@ def test_run_cli_saves_manual_entry_tracks_updates_lists_and_searches(
             publish_date="1965-08-01",
         ),
         status="completed",
-        rating=5,
+        rating=9,
         rereads=1,
         notes="Finished and loved it",
         read_date="2025-09-10",
     )
     assert "Your library is empty." in output
     assert "Reading record saved." in output
-    assert "Status: completed | Rating: 5/5 | Rereads: 1 | Read date: 2025-09-10" in output
+    assert "Status: completed | Rating: 4.5/5 | Rereads: 1 | Read date: 2025-09-10" in output
     assert "Notes: Finished and loved it" in output
 
 

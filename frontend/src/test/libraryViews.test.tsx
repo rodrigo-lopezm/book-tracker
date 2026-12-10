@@ -39,7 +39,7 @@ const DUNE_BOOK: UserBookResponse = {
     created_by_user_id: null,
   },
   status: "reading",
-  rating: 4,
+  rating: 8,
   rereads: 1,
   notes: "Arrakis atmosphere is unmatched.",
   read_date: "2026-02-01",
@@ -85,8 +85,8 @@ const DUNE_WORK_RANKING: WorkRankingResponse = {
   },
   edition_count: 2,
   tracked_editions: 1,
-  best_rating: 5,
-  average_rating: 4.5,
+  best_rating: 9,
+  average_rating: 9.5,
   total_rereads: 2,
   isbns: ["9780441172719"],
 };
@@ -176,9 +176,10 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
     });
   });
 
-  it("performs optimistic inline rating PATCH and rolls back with error toast on failure", async () => {
+  it("performs optimistic inline half-star rating PATCH and rolls back with error toast on failure", async () => {
     const user = userEvent.setup();
     let patchCalls = 0;
+    const patchPayloads: Array<Record<string, unknown>> = [];
 
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       const url = String(input);
@@ -187,8 +188,9 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
       }
       if (init?.method === "PATCH") {
         patchCalls += 1;
+        patchPayloads.push(JSON.parse(String(init.body)) as Record<string, unknown>);
         if (patchCalls === 1) {
-          return jsonResponse({ ...DUNE_BOOK, rating: 5 });
+          return jsonResponse({ ...DUNE_BOOK, rating: 9 });
         }
         return jsonResponse({ detail: "Rate limit exceeded." }, 429);
       }
@@ -208,33 +210,36 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
     render(<App client={client} />);
     await screen.findByText("Dune");
 
-    // Happy path: set 5 stars
-    const fiveStarBtn = screen.getByRole("button", {
-      name: /rating for dune: set 5 stars/i,
+    // Happy path: set 4.5 stars (integer 9 on 0-10 scale)
+    const fourHalfBtn = screen.getByRole("button", {
+      name: /rating for dune: set 4\.5 stars/i,
     });
-    await user.click(fiveStarBtn);
-    expect(await screen.findByText('Rated "Dune" 5/5.')).toBeInTheDocument();
+    await user.click(fourHalfBtn);
+    expect(await screen.findByText('Rated "Dune" 4.5/5.')).toBeInTheDocument();
+    expect(patchPayloads[0]).toEqual({ rating: 9 });
     expect(
-      screen.getByRole("button", { name: /rating for dune: clear 5 star rating/i }),
+      screen.getByRole("button", { name: /rating for dune: clear 4\.5 star rating/i }),
     ).toHaveAttribute("aria-pressed", "true");
 
-    // Failure path: click 3 stars -> 429 triggers rollback back to 5 stars + error alert
-    const threeStarBtn = screen.getByRole("button", {
-      name: /rating for dune: set 3 stars/i,
+    // Failure path: click 2.5 stars (5) -> 429 triggers rollback back to 4.5 stars + error alert
+    const twoHalfBtn = screen.getByRole("button", {
+      name: /rating for dune: set 2\.5 stars/i,
     });
-    await user.click(threeStarBtn);
+    await user.click(twoHalfBtn);
+    expect(patchPayloads[1]).toEqual({ rating: 5 });
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/update failed — reverted/i);
     expect(alert).toHaveTextContent(/429/i);
     expect(
-      screen.getByRole("button", { name: /rating for dune: clear 5 star rating/i }),
+      screen.getByRole("button", { name: /rating for dune: clear 4\.5 star rating/i }),
     ).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("opens detail drawer to save notes/rereads via PATCH, delete with confirmation, and disable edits for ISBN-less books", async () => {
+  it("opens detail drawer to save notes/rereads/0★ rating via PATCH, delete with confirmation, and disable edits for ISBN-less books", async () => {
     const user = userEvent.setup();
     let booksState: UserBookResponse[] = [DUNE_BOOK, MANUAL_ZINE];
+    let lastPatchBody: Record<string, unknown> | null = null;
 
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       const url = String(input);
@@ -243,6 +248,7 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
       }
       if (init?.method === "PATCH") {
         const body = JSON.parse(String(init.body)) as Partial<UserBookResponse>;
+        lastPatchBody = body as Record<string, unknown>;
         const updated: UserBookResponse = {
           ...DUNE_BOOK,
           ...body,
@@ -280,14 +286,19 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
-    // Open Dune drawer -> update notes and rereads -> Save
+    // Open Dune drawer -> select 0★, update notes -> Save
     await user.click(screen.getByRole("button", { name: /view details for dune/i }));
     const duneDialog = await screen.findByRole("dialog");
+    await user.click(within(duneDialog).getByRole("button", { name: /drawer rating: set 0 stars/i }));
     const notesBox = within(duneDialog).getByLabelText(/personal notes/i);
     await user.clear(notesBox);
     await user.type(notesBox, "Reread before watching Part Two.");
     await user.click(within(duneDialog).getByRole("button", { name: /save changes/i }));
     expect(await screen.findByText('Saved changes to "Dune".')).toBeInTheDocument();
+    expect(lastPatchBody).toMatchObject({
+      rating: 0,
+      notes: "Reread before watching Part Two.",
+    });
 
     // Two-step confirmed delete
     await user.click(within(duneDialog).getByRole("button", { name: /^remove$/i }));
@@ -337,7 +348,8 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
 
     expect(await screen.findByText("Works & Rankings")).toBeInTheDocument();
     expect(screen.getByText("#1")).toBeInTheDocument();
-    expect(screen.getByText("5/5 ★")).toBeInTheDocument();
+    expect(screen.getByText("4.5/5 ★")).toBeInTheDocument();
+    expect(screen.getByText("4.75")).toBeInTheDocument();
 
     const expandBtn = screen.getByRole("button", { name: /2 editions/i });
     await user.click(expandBtn);

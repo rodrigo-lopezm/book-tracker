@@ -62,8 +62,16 @@ def format_book(book: Book) -> str:
     return "\n".join(lines)
 
 
+def format_rating(rating: int | None) -> str:
+    if rating is None:
+        return "Unrated"
+    if rating % 2 == 0:
+        return f"{rating // 2}/5"
+    return f"{rating / 2:.1f}/5"
+
+
 def format_user_book(record: UserBook) -> str:
-    rating = f"{record.rating}/5" if record.rating is not None else "Unrated"
+    rating = format_rating(record.rating)
     read_date = record.read_date or "Unknown"
     notes = record.notes or "None"
     return (
@@ -117,7 +125,9 @@ def prompt_user_book(existing: UserBook | None = None) -> ReadingRecordInput | N
 
     default_rating = existing.rating if existing is not None else None
     rating_hint = str(default_rating) if default_rating is not None else "none"
-    raw_rating = input(f"Rating (1-5, '-' to clear, blank to keep {rating_hint}): ").strip()
+    raw_rating = input(
+        f"Rating (0-10 where 10=5★, '-' to clear, blank to keep {rating_hint}): "
+    ).strip()
 
     default_rereads = existing.rereads if existing is not None else 0
     raw_rereads = input(f"Rereads [{default_rereads}]: ").strip()

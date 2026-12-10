@@ -116,7 +116,10 @@ def test_add_user_book_enforces_domain_validation_and_uniqueness(
         repository.add_user_book(user_id="local", book_id=book_id, status="finished")
 
     with pytest.raises(ValueError, match="Rating must be an integer"):
-        repository.add_user_book(user_id="local", book_id=book_id, rating=6)
+        repository.add_user_book(user_id="local", book_id=book_id, rating=11)
+
+    with pytest.raises(ValueError, match="Rating must be an integer"):
+        repository.add_user_book(user_id="local", book_id=book_id, rating=-1)
 
     with pytest.raises(ValueError, match="Rereads must be a non-negative integer"):
         repository.add_user_book(user_id="local", book_id=book_id, rereads=-1)
@@ -1012,7 +1015,12 @@ def test_sqlite_schema_constraints_cascade_fts_triggers_and_underscore_escaping(
     # Raw SQL CHECK constraints reject out-of-range rating and negative rereads
     with pytest.raises(sqlite3.IntegrityError):
         repository._connection.execute(
-            "UPDATE user_books SET rating = 9 WHERE user_id = 'local' AND book_id = ?",
+            "UPDATE user_books SET rating = 11 WHERE user_id = 'local' AND book_id = ?",
+            (book_id,),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute(
+            "UPDATE user_books SET rating = -1 WHERE user_id = 'local' AND book_id = ?",
             (book_id,),
         )
     with pytest.raises(sqlite3.IntegrityError):
@@ -1098,7 +1106,7 @@ def test_query_user_books_unrecognized_genre_returns_zero_matches(
     with pytest.raises(ValueError, match="Invalid reading status"):
         repository.query_user_books("local", genre="Poetry", status="bogus")
     with pytest.raises(ValueError, match="Rating"):
-        repository.query_user_books("local", genre="Poetry", min_rating=9)
+        repository.query_user_books("local", genre="Poetry", min_rating=11)
 
 
 def test_literary_form_and_format_persistence_filtering_and_constraint(
@@ -1559,3 +1567,106 @@ def test_legacy_sqlite_migration_makes_isbn_nullable_moves_literary_form_and_reb
         assert [b.isbn for b in reopened.search_by_title("Legacy Edition")] == [SECOND_ISBN]
         assert len(reopened.search_by_title("Migration Zine")) == 1
         assert len(reopened.list_user_books("local")) == 1
+
+
+def test_sqlite_migrates_legacy_five_point_ratings_to_ten_point_scale_idempotently(
+    tmp_path: Path,
+) -> None:
+    legacy_db = tmp_path / "legacy_five_star.db"
+    with sqlite3.connect(legacy_db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY,
+                email TEXT UNIQUE,
+                password_hash TEXT,
+                tier TEXT NOT NULL DEFAULT 'self_hosted'
+                    CHECK (tier IN ('free', 'pro', 'self_hosted')),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO users (id, tier) VALUES ('local', 'self_hosted');
+
+            CREATE TABLE works (
+                id INTEGER PRIMARY KEY,
+                external_key TEXT UNIQUE,
+                match_key TEXT NOT NULL DEFAULT '',
+                canonical_title TEXT NOT NULL,
+                authors TEXT NOT NULL DEFAULT '[]',
+                genres TEXT NOT NULL DEFAULT '[]',
+                first_publish_date TEXT,
+                literary_form TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO works (id, match_key, canonical_title) VALUES (1, 'a', 'Book A');
+            INSERT INTO works (id, match_key, canonical_title) VALUES (2, 'b', 'Book B');
+            INSERT INTO works (id, match_key, canonical_title) VALUES (3, 'c', 'Book C');
+
+            CREATE TABLE books_catalog (
+                id INTEGER PRIMARY KEY,
+                isbn TEXT UNIQUE CHECK (isbn IS NULL OR LENGTH(TRIM(isbn)) > 0),
+                work_id INTEGER REFERENCES works(id),
+                title TEXT NOT NULL,
+                authors TEXT NOT NULL,
+                genres TEXT,
+                publish_date TEXT,
+                format TEXT,
+                page_count INTEGER,
+                duration_minutes INTEGER,
+                language TEXT,
+                publisher TEXT,
+                cover_url TEXT,
+                source TEXT NOT NULL DEFAULT 'manual',
+                created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO books_catalog (id, isbn, work_id, title, authors)
+            VALUES (1, '9780441172719', 1, 'Book A', '["Author A"]');
+            INSERT INTO books_catalog (id, isbn, work_id, title, authors)
+            VALUES (2, '9780044403371', 2, 'Book B', '["Author B"]');
+            INSERT INTO books_catalog (id, isbn, work_id, title, authors)
+            VALUES (3, '9780261103573', 3, 'Book C', '["Author C"]');
+
+            CREATE TABLE user_books (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                book_id INTEGER NOT NULL REFERENCES books_catalog(id) ON DELETE RESTRICT,
+                status TEXT NOT NULL DEFAULT 'to_read',
+                rating INTEGER CHECK (rating IS NULL OR (rating BETWEEN 1 AND 5)),
+                rereads INTEGER NOT NULL DEFAULT 0 CHECK (rereads >= 0),
+                notes TEXT,
+                read_date TEXT,
+                UNIQUE(user_id, book_id)
+            );
+            INSERT INTO user_books (user_id, book_id, status, rating)
+            VALUES ('local', 1, 'completed', 5);
+            INSERT INTO user_books (user_id, book_id, status, rating)
+            VALUES ('local', 2, 'completed', 3);
+            INSERT INTO user_books (user_id, book_id, status, rating)
+            VALUES ('local', 3, 'to_read', NULL);
+            """
+        )
+
+    with SQLiteBookRepository(legacy_db) as repo:
+        first_ratings = {
+            record.book.isbn: record.rating for record in repo.list_user_books("local")
+        }
+        assert first_ratings == {
+            "9780441172719": 10,
+            "9780044403371": 6,
+            "9780261103573": None,
+        }
+
+        # New 0 and 9 (4.5★) values persist cleanly after migration
+        repo.save_user_book("local", 3, status="abandoned", rating=0)
+        repo.save_user_book("local", 2, status="completed", rating=9)
+
+    # Re-opening must NOT rescale ratings a second time
+    with SQLiteBookRepository(legacy_db) as reopened:
+        second_ratings = {
+            record.book.isbn: record.rating for record in reopened.list_user_books("local")
+        }
+        assert second_ratings == {
+            "9780441172719": 10,
+            "9780044403371": 9,
+            "9780261103573": 0,
+        }

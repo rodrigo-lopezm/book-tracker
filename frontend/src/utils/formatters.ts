@@ -98,3 +98,18 @@ export function formatEditionMeta(book: BookResponse): string {
 export function formatAuthors(authors: string[]): string {
   return authors.length > 0 ? authors.join(", ") : "Unknown author";
 }
+
+/** Format a 0–10 half-star integer rating on the 0–5 star scale (e.g. 9 -> "4.5", 10 -> "5", 0 -> "0"). */
+export function formatStarValue(rating: number): string {
+  return rating % 2 === 0 ? String(rating / 2) : (rating / 2).toFixed(1);
+}
+
+/** Format a 0–10 half-star integer rating as "<stars>/5" (e.g. "4.5/5", "5/5", "0/5"). */
+export function formatRatingOutOfFive(rating: number): string {
+  return `${formatStarValue(rating)}/5`;
+}
+
+/** Format an average 0–10 rating on the 0–5 star scale (e.g. 9.0 -> "4.5", 9.5 -> "4.75", 10.0 -> "5.0"). */
+export function formatAverageStars(averageRating: number): string {
+  return (averageRating / 2).toFixed(2).replace(/0$/, "");
+}

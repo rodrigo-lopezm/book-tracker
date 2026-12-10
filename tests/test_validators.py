@@ -42,12 +42,12 @@ def test_validate_reading_status_rejects_invalid_values(status):
         validate_reading_status(status)
 
 
-@pytest.mark.parametrize("rating", [None, 1, 2, 3, 4, 5])
+@pytest.mark.parametrize("rating", [None, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
 def test_validate_rating_accepts_valid_values(rating):
     assert validate_rating(rating) == rating
 
 
-@pytest.mark.parametrize("rating", [0, 6, -1, True, False, 2.5, "5", ""])
+@pytest.mark.parametrize("rating", [-1, 11, True, False, 2.5, "5", ""])
 def test_validate_rating_rejects_invalid_values(rating):
     with pytest.raises(ValueError):
         validate_rating(rating)

@@ -195,8 +195,8 @@ def validate_user_tier(tier: str) -> UserTier:
 def validate_rating(rating: int | None) -> int | None:
     if rating is None:
         return None
-    if isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 5:
-        raise ValueError("Rating must be an integer from 1 to 5, or None.")
+    if isinstance(rating, bool) or not isinstance(rating, int) or not 0 <= rating <= 10:
+        raise ValueError("Rating must be an integer from 0 to 10, or None.")
     return rating
 
 

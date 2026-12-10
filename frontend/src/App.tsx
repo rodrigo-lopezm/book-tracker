@@ -15,7 +15,7 @@ import type {
   UserBookResponse,
   UserBookSortField,
 } from "./types/api";
-import { SORT_FIELD_LABELS } from "./utils/formatters";
+import { SORT_FIELD_LABELS, formatRatingOutOfFive } from "./utils/formatters";
 
 export interface AppProps {
   client?: BookTrackerApiClient;
@@ -279,7 +279,7 @@ export function App({ client = defaultApiClient }: AppProps) {
       const msg =
         nextRating === null
           ? `Cleared rating for "${item.book.title}".`
-          : `Rated "${item.book.title}" ${nextRating}/5.`;
+          : `Rated "${item.book.title}" ${formatRatingOutOfFive(nextRating)}.`;
       void applyOptimisticPatch(item, { rating: nextRating }, msg);
     },
     [applyOptimisticPatch],
