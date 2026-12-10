@@ -1,0 +1,31 @@
+/**
+ * Placeholder application brand name (easily renamed in one place).
+ */
+export const APP_NAME = "Leafline";
+
+export const DEFAULT_API_BASE_URL = "http://localhost:8000";
+
+export function resolveApiBaseUrl(raw?: string): string {
+  const candidate = (raw ?? import.meta.env.VITE_API_BASE_URL ?? DEFAULT_API_BASE_URL).trim();
+  const normalized = candidate.replace(/\/+$/, "");
+  return normalized || DEFAULT_API_BASE_URL;
+}
+
+export function safeCoverUrl(url: string | null | undefined): string | null {
+  if (!url) {
+    return null;
+  }
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

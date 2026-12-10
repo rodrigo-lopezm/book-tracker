@@ -1,0 +1,253 @@
+import { resolveApiBaseUrl } from "../config";
+import type {
+  BookResponse,
+  HealthResponse,
+  LinkEditionWorkRequest,
+  ListBooksParams,
+  ListWorksParams,
+  MergeWorksRequest,
+  PaginatedResponse,
+  PaginationParams,
+  PatchUserBookRequest,
+  TrackBookRequest,
+  UpdateUserBookRequest,
+  UserBookResponse,
+  WorkRankingResponse,
+  WorkResponse,
+} from "../types/api";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: string;
+  readonly url: string;
+
+  constructor(status: number, detail: string, url: string) {
+    super(detail);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+    this.url = url;
+  }
+}
+
+export interface ApiClientOptions {
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+}
+
+function buildQueryString(params: Record<string, string | number | undefined>): string {
+  const searchParams = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined) {
+      continue;
+    }
+    const serialized = String(value).trim();
+    if (serialized.length > 0) {
+      searchParams.set(key, serialized);
+    }
+  }
+  const query = searchParams.toString();
+  return query ? `?${query}` : "";
+}
+
+async function extractErrorDetail(response: Response): Promise<string> {
+  const fallback = response.statusText || `HTTP ${response.status}`;
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    return fallback;
+  }
+
+  try {
+    const body = (await response.json()) as {
+      detail?: string | Array<{ msg?: string; loc?: Array<string | number> }>;
+    };
+    if (typeof body.detail === "string" && body.detail.trim()) {
+      return body.detail.trim();
+    }
+    if (Array.isArray(body.detail) && body.detail.length > 0) {
+      const messages = body.detail
+        .map((item) => item.msg?.trim())
+        .filter((msg): msg is string => Boolean(msg));
+      if (messages.length > 0) {
+        return messages.join("; ");
+      }
+    }
+  } catch {
+    return fallback;
+  }
+
+  return fallback;
+}
+
+export class BookTrackerApiClient {
+  readonly baseUrl: string;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options: ApiClientOptions = {}) {
+    this.baseUrl = resolveApiBaseUrl(options.baseUrl);
+    this.fetchImpl = options.fetchImpl ?? ((...args) => globalThis.fetch(...args));
+  }
+
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+    expectNoContent = false,
+  ): Promise<T> {
+    const url = `${this.baseUrl}${path}`;
+    const headers = new Headers(init.headers);
+    headers.set("Accept", "application/json");
+    if (init.body !== undefined && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+
+    const response = await this.fetchImpl(url, {
+      ...init,
+      headers,
+    });
+
+    if (!response.ok) {
+      const detail = await extractErrorDetail(response);
+      throw new ApiError(response.status, detail, url);
+    }
+
+    if (expectNoContent || response.status === 204) {
+      return undefined as T;
+    }
+
+    return (await response.json()) as T;
+  }
+
+  getHealth(signal?: AbortSignal): Promise<HealthResponse> {
+    return this.request<HealthResponse>("/health", { method: "GET", signal });
+  }
+
+  listBooks(
+    params: ListBooksParams = {},
+    signal?: AbortSignal,
+  ): Promise<PaginatedResponse<UserBookResponse>> {
+    const query = buildQueryString({
+      q: params.q,
+      title: params.title,
+      author: params.author,
+      genre: params.genre,
+      status: params.status,
+      min_rating: params.min_rating,
+      language: params.language,
+      literary_form: params.literary_form,
+      format: params.format,
+      sort_by: params.sort_by,
+      sort_dir: params.sort_dir,
+      limit: params.limit,
+      offset: params.offset,
+    });
+    return this.request<PaginatedResponse<UserBookResponse>>(`/api/books${query}`, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  getBook(isbn: string, signal?: AbortSignal): Promise<UserBookResponse> {
+    return this.request<UserBookResponse>(`/api/books/${encodeURIComponent(isbn)}`, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  trackBook(payload: TrackBookRequest, signal?: AbortSignal): Promise<UserBookResponse> {
+    return this.request<UserBookResponse>("/api/books", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  updateBook(
+    isbn: string,
+    payload: UpdateUserBookRequest,
+    signal?: AbortSignal,
+  ): Promise<UserBookResponse> {
+    return this.request<UserBookResponse>(`/api/books/${encodeURIComponent(isbn)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  patchBook(
+    isbn: string,
+    payload: PatchUserBookRequest,
+    signal?: AbortSignal,
+  ): Promise<UserBookResponse> {
+    return this.request<UserBookResponse>(`/api/books/${encodeURIComponent(isbn)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  deleteBook(isbn: string, signal?: AbortSignal): Promise<void> {
+    return this.request<void>(
+      `/api/books/${encodeURIComponent(isbn)}`,
+      { method: "DELETE", signal },
+      true,
+    );
+  }
+
+  linkEditionWork(
+    isbn: string,
+    payload: LinkEditionWorkRequest,
+    signal?: AbortSignal,
+  ): Promise<WorkResponse> {
+    return this.request<WorkResponse>(`/api/books/${encodeURIComponent(isbn)}/work`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  listWorks(
+    params: ListWorksParams = {},
+    signal?: AbortSignal,
+  ): Promise<PaginatedResponse<WorkResponse>> {
+    const query = buildQueryString({
+      q: params.q,
+      limit: params.limit,
+      offset: params.offset,
+    });
+    return this.request<PaginatedResponse<WorkResponse>>(`/api/works${query}`, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  listWorkRankings(
+    params: PaginationParams = {},
+    signal?: AbortSignal,
+  ): Promise<PaginatedResponse<WorkRankingResponse>> {
+    const query = buildQueryString({
+      limit: params.limit,
+      offset: params.offset,
+    });
+    return this.request<PaginatedResponse<WorkRankingResponse>>(`/api/works/rankings${query}`, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  listWorkEditions(workId: number, signal?: AbortSignal): Promise<BookResponse[]> {
+    return this.request<BookResponse[]>(`/api/works/${workId}/editions`, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  mergeWorks(payload: MergeWorksRequest, signal?: AbortSignal): Promise<WorkResponse> {
+    return this.request<WorkResponse>("/api/works/merge", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+}
+
+export const apiClient = new BookTrackerApiClient();

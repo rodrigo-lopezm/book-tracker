@@ -1,0 +1,236 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { ApiError, BookTrackerApiClient } from "../api/client";
+import { resolveApiBaseUrl, safeCoverUrl } from "../config";
+import type { PaginatedResponse, UserBookResponse, WorkResponse } from "../types/api";
+
+function jsonResponse(body: unknown, status = 200, statusText = "OK"): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    statusText,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+const SAMPLE_USER_BOOK: UserBookResponse = {
+  id: 1,
+  user_id: "local-user",
+  book: {
+    isbn: "9780441172719",
+    title: "Dune",
+    authors: ["Frank Herbert"],
+    genres: ["Science Fiction"],
+    publish_date: "1965",
+    work_id: "openlibrary:/works/OL893415W",
+    cover_url: "https://covers.openlibrary.org/b/id/123-M.jpg",
+    literary_form: "novel",
+    format: "paperback",
+    page_count: 412,
+    duration_minutes: null,
+    language: "en",
+    publisher: "Ace",
+    source: "open_library",
+    created_by_user_id: null,
+  },
+  status: "completed",
+  rating: 5,
+  rereads: 2,
+  notes: "Timeless classic.",
+  read_date: "2026-01-15",
+};
+
+describe("config helpers", () => {
+  it("normalizes trailing slashes on API base URLs", () => {
+    expect(resolveApiBaseUrl("http://localhost:8000///")).toBe("http://localhost:8000");
+    expect(resolveApiBaseUrl("  https://api.example.com/ ")).toBe("https://api.example.com");
+    expect(resolveApiBaseUrl("   ")).toBe("http://localhost:8000");
+  });
+
+  it("allows only http and https cover URLs", () => {
+    expect(safeCoverUrl("https://covers.openlibrary.org/b/id/1-M.jpg")).toBe(
+      "https://covers.openlibrary.org/b/id/1-M.jpg",
+    );
+    expect(safeCoverUrl("http://example.com/cover.png")).toBe("http://example.com/cover.png");
+    expect(safeCoverUrl("javascript:alert(1)")).toBeNull();
+    expect(safeCoverUrl("data:image/png;base64,AAAA")).toBeNull();
+    expect(safeCoverUrl("   ")).toBeNull();
+    expect(safeCoverUrl(null)).toBeNull();
+  });
+});
+
+describe("BookTrackerApiClient", () => {
+  it("fetches /health and returns status ok", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ status: "ok" }));
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000/",
+      fetchImpl: fetchMock,
+    });
+
+    const health = await client.getHealth();
+    expect(health).toEqual({ status: "ok" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://localhost:8000/health");
+    expect(init?.method).toBe("GET");
+    expect(new Headers(init?.headers).get("Accept")).toBe("application/json");
+  });
+
+  it("serializes combined filters, sorting, and pagination on listBooks", async () => {
+    const page: PaginatedResponse<UserBookResponse> = {
+      items: [SAMPLE_USER_BOOK],
+      total: 1,
+      limit: 20,
+      offset: 0,
+    };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(page));
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    const result = await client.listBooks({
+      q: "  dune  ",
+      status: "completed",
+      min_rating: 4,
+      literary_form: "novel",
+      format: "paperback",
+      sort_by: "rating",
+      sort_dir: "desc",
+      limit: 20,
+      offset: 0,
+      author: "   ",
+    });
+
+    expect(result.total).toBe(1);
+    const [url] = fetchMock.mock.calls[0];
+    const parsed = new URL(String(url));
+    expect(parsed.pathname).toBe("/api/books");
+    expect(parsed.searchParams.get("q")).toBe("dune");
+    expect(parsed.searchParams.get("status")).toBe("completed");
+    expect(parsed.searchParams.get("min_rating")).toBe("4");
+    expect(parsed.searchParams.get("literary_form")).toBe("novel");
+    expect(parsed.searchParams.get("format")).toBe("paperback");
+    expect(parsed.searchParams.get("sort_by")).toBe("rating");
+    expect(parsed.searchParams.get("sort_dir")).toBe("desc");
+    expect(parsed.searchParams.get("limit")).toBe("20");
+    expect(parsed.searchParams.get("offset")).toBe("0");
+    expect(parsed.searchParams.has("author")).toBe(false);
+  });
+
+  it("sends JSON payloads for trackBook, patchBook, and handles 204 on deleteBook", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(SAMPLE_USER_BOOK, 201, "Created"))
+      .mockResolvedValueOnce(jsonResponse({ ...SAMPLE_USER_BOOK, rating: 4 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204, statusText: "No Content" }));
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    const created = await client.trackBook({
+      isbn: "9780441172719",
+      status: "completed",
+      rating: 5,
+    });
+    expect(created.book.title).toBe("Dune");
+
+    const patched = await client.patchBook("9780441172719", { rating: 4 });
+    expect(patched.rating).toBe(4);
+    expect(fetchMock.mock.calls[1][0]).toBe("http://localhost:8000/api/books/9780441172719");
+    expect(fetchMock.mock.calls[1][1]?.method).toBe("PATCH");
+    expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get("Content-Type")).toBe(
+      "application/json",
+    );
+
+    await expect(client.deleteBook("9780441172719")).resolves.toBeUndefined();
+    expect(fetchMock.mock.calls[2][1]?.method).toBe("DELETE");
+  });
+
+  it("supports works listing, rankings, editions, and merge", async () => {
+    const sampleWork: WorkResponse = {
+      id: 10,
+      canonical_title: "Dune",
+      authors: ["Frank Herbert"],
+      genres: ["Science Fiction"],
+      first_publish_date: "1965",
+      external_key: "openlibrary:/works/OL893415W",
+      match_key: "dune|frank herbert",
+      literary_form: "novel",
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ items: [sampleWork], total: 1, limit: 10, offset: 0 }),
+      )
+      .mockResolvedValueOnce(jsonResponse([SAMPLE_USER_BOOK.book]))
+      .mockResolvedValueOnce(jsonResponse(sampleWork));
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    const works = await client.listWorks({ q: "dune", limit: 10 });
+    expect(works.items[0].canonical_title).toBe("Dune");
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:8000/api/works?q=dune&limit=10");
+
+    const editions = await client.listWorkEditions(10);
+    expect(editions).toHaveLength(1);
+    expect(fetchMock.mock.calls[1][0]).toBe("http://localhost:8000/api/works/10/editions");
+
+    const merged = await client.mergeWorks({ source_work_id: 11, target_work_id: 10 });
+    expect(merged.id).toBe(10);
+    expect(fetchMock.mock.calls[2][0]).toBe("http://localhost:8000/api/works/merge");
+  });
+
+  it("parses FastAPI string detail and Pydantic 422 error arrays into ApiError", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ detail: "Tracked book not found." }, 404, "Not Found"))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            detail: [
+              { loc: ["body", "isbn"], msg: "ISBN must be a valid ISBN-10 or ISBN-13." },
+              { loc: ["body", "rating"], msg: "Rating must be between 1 and 5." },
+            ],
+          },
+          422,
+          "Unprocessable Content",
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response("Too Many Requests", {
+          status: 429,
+          statusText: "Too Many Requests",
+          headers: { "Content-Type": "text/plain" },
+        }),
+      );
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    await expect(client.getBook("9780441172719")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 404,
+      detail: "Tracked book not found.",
+    } satisfies Partial<ApiError>);
+
+    await expect(client.trackBook({ isbn: "bad" })).rejects.toMatchObject({
+      name: "ApiError",
+      status: 422,
+      detail: "ISBN must be a valid ISBN-10 or ISBN-13.; Rating must be between 1 and 5.",
+    } satisfies Partial<ApiError>);
+
+    await expect(client.getHealth()).rejects.toMatchObject({
+      name: "ApiError",
+      status: 429,
+      detail: "Too Many Requests",
+    } satisfies Partial<ApiError>);
+  });
+});

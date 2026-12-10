@@ -3,12 +3,38 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 SRC = ROOT / "src"
+FRONTEND = ROOT / "frontend"
+
+
+def _find_npm() -> tuple[str | None, str | None]:
+    """Return (npm_executable, bin_dir_to_prepend) across platforms."""
+    candidates = ["npm.cmd", "npm"] if os.name == "nt" else ["npm"]
+    for name in candidates:
+        resolved = shutil.which(name)
+        if resolved:
+            return resolved, str(Path(resolved).parent)
+
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA", "")
+        fallback_dirs = [
+            Path(local_app_data) / "Programs" / "nodejs" if local_app_data else None,
+            Path(r"C:\Program Files\nodejs"),
+        ]
+        for folder in fallback_dirs:
+            if folder is None:
+                continue
+            npm_cmd = folder / "npm.cmd"
+            if npm_cmd.exists():
+                return str(npm_cmd), str(folder)
+
+    return None, None
 
 
 def run_step(
@@ -17,13 +43,14 @@ def run_step(
     env: dict[str, str],
     stdin_input: str | None = None,
     timeout: int = 15,
+    cwd: Path = ROOT,
 ) -> bool:
     print(f"\n=== [{label}] ===")
     print(f"$ {' '.join(cmd)}")
     try:
         result = subprocess.run(
             cmd,
-            cwd=ROOT,
+            cwd=cwd,
             env=env,
             input=stdin_input,
             text=True,
@@ -106,7 +133,7 @@ def main() -> int:
     # 3. Run pytest if tests/ exists
     tests_dir = ROOT / "tests"
     if tests_dir.exists() and any(tests_dir.glob("test*.py")):
-        if not run_step("Pytest Suite", [sys.executable, "-m", "pytest", "-v"], env):
+        if not run_step("Pytest Suite", [sys.executable, "-m", "pytest", "-v"], env, timeout=60):
             return 1
     else:
         print("\n=== [Pytest Suite] ===")
@@ -124,6 +151,32 @@ def main() -> int:
         timeout=5,
     ):
         return 1
+
+    # 5. Frontend checks (typecheck, lint, Vitest, production Vite build)
+    if (FRONTEND / "package.json").exists():
+        npm_exe, node_dir = _find_npm()
+        if npm_exe is None:
+            print("\n=== [Frontend Verification] ===")
+            print("[FAIL] Node.js / npm not found. Install Node.js LTS to verify frontend/.")
+            return 1
+        if not (FRONTEND / "node_modules").exists():
+            print("\n=== [Frontend Verification] ===")
+            print("[FAIL] frontend/node_modules missing. Run 'npm ci' inside frontend/.")
+            return 1
+
+        frontend_env = env.copy()
+        if node_dir:
+            frontend_env["PATH"] = f"{node_dir}{os.pathsep}{frontend_env.get('PATH', '')}"
+
+        frontend_steps = [
+            ("Frontend Typecheck", [npm_exe, "run", "typecheck"], 60),
+            ("Frontend Lint", [npm_exe, "run", "lint"], 60),
+            ("Frontend Tests (Vitest)", [npm_exe, "test"], 90),
+            ("Frontend Build", [npm_exe, "run", "build"], 90),
+        ]
+        for label, cmd, step_timeout in frontend_steps:
+            if not run_step(label, cmd, frontend_env, timeout=step_timeout, cwd=FRONTEND):
+                return 1
 
     print("\n[SUCCESS] All verification gates passed.")
     return 0
