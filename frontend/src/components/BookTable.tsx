@@ -1,4 +1,3 @@
-import { safeCoverUrl } from "../config";
 import type {
   ReadingStatus,
   SortDirection,
@@ -11,6 +10,7 @@ import {
   formatAuthors,
   formatEditionMeta,
 } from "../utils/formatters";
+import { BookCover } from "./BookCover";
 import { StarRating } from "./StarRating";
 
 export interface BookTableProps {
@@ -106,7 +106,6 @@ export function BookTable({
 
         <tbody className="divide-y divide-light-surface-container-high dark:divide-dark-outline-variant">
           {books.map((item) => {
-            const cover = safeCoverUrl(item.book.cover_url);
             const editionMeta = formatEditionMeta(item.book);
             const canEditInline = item.book.isbn !== null;
             const isPending = item.book.isbn !== null && pendingIsbns.has(item.book.isbn);
@@ -123,23 +122,14 @@ export function BookTable({
                     onClick={() => onSelectBook(item)}
                     className="flex items-center gap-gutter-sm text-left group w-full focus:outline-none focus-visible:underline"
                   >
-                    <div className="w-8 h-12 rounded-sm overflow-hidden bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0 flex items-center justify-center">
-                      {cover ? (
-                        <img
-                          src={cover}
-                          alt={`Cover of ${item.book.title}`}
-                          loading="lazy"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <span
-                          aria-hidden="true"
-                          className="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                        >
-                          book_2
-                        </span>
-                      )}
-                    </div>
+                    <BookCover
+                      title={item.book.title}
+                      authors={item.book.authors}
+                      coverUrl={item.book.cover_url}
+                      variant="compact"
+                      className="w-8 h-12 rounded-sm shrink-0"
+                      imgClassName="object-cover border border-light-outline-variant dark:border-dark-outline-variant"
+                    />
                     <div className="min-w-0">
                       <p className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface group-hover:text-light-primary dark:group-hover:text-dark-primary truncate">
                         {item.book.title}

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -362,5 +362,65 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
     await user.click(expandBtn);
     expect(screen.getByText("Dune (Edición en español)")).toBeInTheDocument();
     expect(editionsFetchCount).toBe(1);
+  });
+
+  it("renders editorial clothbound placeholders for missing, broken, and 1x1 cover images", async () => {
+    const user = userEvent.setup();
+    const booksWithCovers: UserBookResponse[] = [
+      DUNE_BOOK,
+      MANUAL_ZINE,
+      {
+        ...DUNE_BOOK,
+        id: 3,
+        book: {
+          ...DUNE_BOOK.book,
+          isbn: "9780261103573",
+          title: "Tiny Pixel Edition",
+          cover_url: "https://covers.openlibrary.org/b/id/999999-M.jpg",
+        },
+      },
+    ];
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      return jsonResponse({ items: booksWithCovers, total: 3, limit: 12, offset: 0 });
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    render(<App client={client} />);
+
+    // Null cover_url immediately renders editorial placeholder
+    expect(
+      await screen.findByRole("img", { name: /placeholder cover for indie poetry zine/i }),
+    ).toBeInTheDocument();
+
+    // Simulate network 404/error on Dune cover -> swaps to placeholder
+    const duneImg = screen.getByRole("img", { name: /^cover of dune$/i });
+    fireEvent.error(duneImg);
+    expect(
+      screen.getByRole("img", { name: /placeholder cover for dune/i }),
+    ).toBeInTheDocument();
+
+    // Simulate Open Library 1x1 blank GIF on Tiny Pixel Edition -> swaps to placeholder
+    const tinyImg = screen.getByRole("img", { name: /^cover of tiny pixel edition$/i });
+    Object.defineProperty(tinyImg, "naturalWidth", { value: 1, configurable: true });
+    Object.defineProperty(tinyImg, "naturalHeight", { value: 1, configurable: true });
+    fireEvent.load(tinyImg);
+    expect(
+      screen.getByRole("img", { name: /placeholder cover for tiny pixel edition/i }),
+    ).toBeInTheDocument();
+
+    // Table view renders compact monogram placeholder cleanly too
+    await user.click(screen.getByRole("button", { name: /^table$/i }));
+    expect(
+      screen.getByRole("img", { name: /placeholder cover for indie poetry zine/i }),
+    ).toHaveTextContent("I");
   });
 });
