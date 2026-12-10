@@ -1021,7 +1021,7 @@ def test_sqlite_schema_constraints_cascade_fts_triggers_and_underscore_escaping(
             (book_id,),
         )
 
-    # FTS5 update trigger reflects title updates and delete trigger + CASCADE cleans user_books
+    # FTS5 update trigger reflects title updates; ON DELETE RESTRICT protects tracked books
     with repository._connection:
         repository._connection.execute(
             "UPDATE books_catalog SET title = 'Arrakis Chronicles' WHERE id = ?",
@@ -1030,10 +1030,17 @@ def test_sqlite_schema_constraints_cascade_fts_triggers_and_underscore_escaping(
     assert [b.isbn for b in repository.search_by_title("Arrakis")] == [SECOND_ISBN]
     assert repository.search_by_title("Dune_Special") == []
 
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute("DELETE FROM books_catalog WHERE id = ?", (book_id,))
+
+    # Deleting the user cascades user_books (GDPR), allowing catalog deletion & FTS5 delete trigger
+    with repository._connection:
+        repository._connection.execute("DELETE FROM users WHERE id = 'local'")
+    assert repository.get_user_book_by_isbn("local", SECOND_ISBN) is None
+
     with repository._connection:
         repository._connection.execute("DELETE FROM books_catalog WHERE id = ?", (book_id,))
     assert repository.search_by_title("Arrakis") == []
-    assert repository.get_user_book_by_isbn("local", SECOND_ISBN) is None
 
 
 def test_link_edition_noop_and_merge_missing_target_error(
@@ -1103,8 +1110,9 @@ def test_literary_form_and_format_persistence_filtering_and_constraint(
             isbn=SECOND_ISBN,
             title="Dune",
             authors=["Frank Herbert"],
-            literary_form="  Novel  ",
-            format="paperback",  # type: ignore[arg-type]
+            literary_form="  Novel  ",  # type: ignore[arg-type]
+            format="paperback",
+            page_count=412,
         )
     )
     audio_id = repository.save_book(
@@ -1112,8 +1120,9 @@ def test_literary_form_and_format_persistence_filtering_and_constraint(
             isbn=THIRD_ISBN,
             title="Selected Stories",
             authors=["Jorge Luis Borges"],
-            literary_form="Short Stories",
-            format="Audiobook",
+            literary_form="Short Stories",  # type: ignore[arg-type]
+            format="Audiobook",  # type: ignore[arg-type]
+            duration_minutes=480,
         )
     )
     repository.save_user_book("local", novel_id, status="completed", rating=5)
@@ -1121,14 +1130,25 @@ def test_literary_form_and_format_persistence_filtering_and_constraint(
 
     loaded = repository.get_book_by_isbn(SECOND_ISBN)
     assert loaded is not None
-    assert loaded.literary_form == "Novel"
-    assert loaded.format == "Paperback"
+    assert loaded.literary_form == "novel"
+    assert loaded.format == "paperback"
+    assert loaded.page_count == 412
+
+    work = repository.get_work_for_isbn(SECOND_ISBN)
+    assert work is not None
+    assert work.literary_form == "novel"
+
+    loaded_audio = repository.get_book_by_isbn(THIRD_ISBN)
+    assert loaded_audio is not None
+    assert loaded_audio.literary_form == "short_stories"
+    assert loaded_audio.format == "audiobook"
+    assert loaded_audio.duration_minutes == 480
 
     # Search by title preserves literary_form and format
     searched = repository.search_by_title("Dune")
     assert len(searched) == 1
-    assert searched[0].literary_form == "Novel"
-    assert searched[0].format == "Paperback"
+    assert searched[0].literary_form == "novel"
+    assert searched[0].format == "paperback"
 
     # Filter by format and literary_form
     paperbacks, pb_total = repository.query_user_books("local", book_format="Paperback")
@@ -1148,6 +1168,9 @@ def test_literary_form_and_format_persistence_filtering_and_constraint(
     with pytest.raises(ValueError, match="Invalid format"):
         repository.query_user_books("local", book_format="Scroll")
 
+    with pytest.raises(ValueError, match="Invalid literary form"):
+        repository.query_user_books("local", literary_form="fanfic")
+
     with pytest.raises(ValueError, match="Invalid format"):
         repository.save_book(
             Book(
@@ -1157,14 +1180,29 @@ def test_literary_form_and_format_persistence_filtering_and_constraint(
             )
         )
 
-    # DB-level CHECK constraint rejects invalid format values directly
+    # DB-level CHECK constraints reject invalid format, literary_form, page_count, duration_minutes
     with pytest.raises(sqlite3.IntegrityError):
         repository._connection.execute(
             "UPDATE books_catalog SET format = 'Scroll' WHERE id = ?",
             (novel_id,),
         )
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute(
+            "UPDATE works SET literary_form = 'fanfic' WHERE id = ?",
+            (work.id,),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute(
+            "UPDATE books_catalog SET page_count = 0 WHERE id = ?",
+            (novel_id,),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute(
+            "UPDATE books_catalog SET duration_minutes = -5 WHERE id = ?",
+            (audio_id,),
+        )
 
-    # Additive migration adds literary_form and format columns to legacy SQLite DBs
+    # Additive migration adds new columns to legacy SQLite DBs
     legacy_db = tmp_path / "legacy_pre_format.db"
     conn = sqlite3.connect(legacy_db)
     try:
@@ -1211,14 +1249,14 @@ def test_literary_form_and_format_persistence_filtering_and_constraint(
                 isbn=THIRD_ISBN,
                 title="1984",
                 authors=["George Orwell"],
-                literary_form="Novel",
-                format="Hardcover",
+                literary_form="novel",
+                format="hardcover",
             )
         )
         new_book = migrated.get_book_by_isbn(THIRD_ISBN)
         assert new_book is not None
-        assert new_book.literary_form == "Novel"
-        assert new_book.format == "Hardcover"
+        assert new_book.literary_form == "novel"
+        assert new_book.format == "hardcover"
 
 
 def test_sqlite_edge_cases_author_filter_earliest_date_and_patch_fields(
@@ -1236,8 +1274,8 @@ def test_sqlite_edge_cases_author_filter_earliest_date_and_patch_fields(
             isbn=SECOND_ISBN,
             title="Dune",
             authors=["Frank Herbert"],
-            literary_form="Novel",
-            format="Paperback",
+            literary_form="novel",
+            format="paperback",
         )
     )
     with pytest.raises(ValueError, match="Notes must be a string"):
@@ -1253,11 +1291,271 @@ def test_sqlite_edge_cases_author_filter_earliest_date_and_patch_fields(
     with pytest.raises(ValueError, match="Notes must be a string"):
         repository.patch_user_book("local", SECOND_ISBN, notes=456)  # type: ignore[arg-type]
 
-    # Author filter and punctuation-only literary_form returning 0
+    # Author filter works and invalid literary_form raises ValueError
     by_author, total_author = repository.query_user_books("local", author="herbert")
     assert total_author == 1
     assert by_author[0].book.isbn == SECOND_ISBN
 
-    empty_form, empty_total = repository.query_user_books("local", literary_form=",,,")
-    assert empty_form == []
-    assert empty_total == 0
+    with pytest.raises(ValueError, match="Invalid literary form"):
+        repository.query_user_books("local", literary_form=",,,")
+
+
+def test_optional_isbn_insert_query_and_multiple_null_isbns(
+    repository: SQLiteBookRepository,
+) -> None:
+    # Insert multiple ISBN-less books (None, "", and whitespace) without UNIQUE constraint errors
+    first_id = repository.save_book(
+        Book(
+            isbn=None,
+            title="Unpublished Manuscript",
+            authors=["Ada Lovelace"],
+            literary_form="essay",
+            format="ebook",
+            page_count=120,
+            source="manual",
+            created_by_user_id="alice",
+        )
+    )
+    second_id = repository.save_book(
+        Book(
+            isbn="",
+            title="Oral History Recording",
+            authors=["Studs Terkel"],
+            literary_form="biography",
+            format="audiobook",
+            duration_minutes=615,
+            source="manual",
+            created_by_user_id="alice",
+        )
+    )
+    third_id = repository.save_book(
+        Book(
+            isbn="   ",
+            title="Pocket Poetry Chapbook",
+            authors=["Emily Dickinson"],
+            literary_form="poetry",
+            format="paperback",
+            page_count=48,
+            source="manual",
+            created_by_user_id="bob",
+        )
+    )
+
+    assert len({first_id, second_id, third_id}) == 3
+
+    # Verify stored ISBNs are NULL (never empty strings) and round-trip cleanly via get_book_by_id
+    first_book = repository.get_book_by_id(first_id)
+    second_book = repository.get_book_by_id(second_id)
+    third_book = repository.get_book_by_id(third_id)
+    assert first_book is not None and first_book.isbn is None
+    assert second_book is not None and second_book.isbn is None
+    assert third_book is not None and third_book.isbn is None
+    assert second_book.format == "audiobook"
+    assert second_book.duration_minutes == 615
+    assert second_book.literary_form == "biography"
+    assert second_book.source == "manual"
+    assert second_book.created_by_user_id == "alice"
+    assert third_book.created_by_user_id == "bob"
+
+    assert repository.get_book_by_id(0) is None
+    assert repository.get_book_by_id(-1) is None
+    assert repository.get_book_by_id(True) is None  # type: ignore[arg-type]
+
+    # DB-level CHECK constraint prevents storing empty or whitespace-only ISBN strings
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute(
+            "INSERT INTO books_catalog (isbn, title, authors) VALUES ('', 'Bad Empty', '[]')"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute(
+            "INSERT INTO books_catalog (isbn, title, authors) VALUES ('   ', 'Bad Blank', '[]')"
+        )
+
+    # Track and query ISBN-less books via user_books, rankings, and FTS5 title search
+    repository.save_user_book("alice", first_id, status="completed", rating=5)
+    repository.save_user_book("alice", second_id, status="reading", rating=4)
+    repository.save_user_book("bob", third_id, status="to_read")
+
+    alice_books = repository.list_user_books("alice")
+    assert len(alice_books) == 2
+    assert all(record.book.isbn is None for record in alice_books)
+
+    audio_items, audio_total = repository.query_user_books(
+        "alice",
+        literary_form="biography",
+        book_format="audiobook",
+    )
+    assert audio_total == 1
+    assert audio_items[0].book.title == "Oral History Recording"
+    assert audio_items[0].book.duration_minutes == 615
+
+    rankings = repository.list_user_work_rankings("alice")
+    assert len(rankings) == 2
+    assert rankings[0].isbns == []
+
+    fts_hits = repository.search_by_title("Oral History")
+    assert len(fts_hits) == 1
+    assert fts_hits[0].isbn is None
+    assert fts_hits[0].title == "Oral History Recording"
+
+    # Deleting creator user sets books_catalog.created_by_user_id to NULL (ON DELETE SET NULL)
+    with repository._connection:
+        repository._connection.execute("DELETE FROM users WHERE id = 'bob'")
+    reloaded_third = repository.get_book_by_id(third_id)
+    assert reloaded_third is not None
+    assert reloaded_third.created_by_user_id is None
+    assert repository.list_user_books("bob") == []
+
+
+def test_legacy_sqlite_migration_makes_isbn_nullable_moves_literary_form_and_rebuilds_fts5(
+    tmp_path: Path,
+) -> None:
+    legacy_db = tmp_path / "legacy_pre_optional_isbn.db"
+    conn = sqlite3.connect(legacy_db)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE works (
+                id INTEGER PRIMARY KEY,
+                external_key TEXT UNIQUE,
+                match_key TEXT NOT NULL DEFAULT '',
+                canonical_title TEXT NOT NULL,
+                authors TEXT NOT NULL,
+                genres TEXT NOT NULL DEFAULT '[]',
+                first_publish_date TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE books_catalog (
+                id INTEGER PRIMARY KEY,
+                isbn TEXT NOT NULL UNIQUE,
+                work_id INTEGER REFERENCES works(id),
+                title TEXT NOT NULL,
+                authors TEXT NOT NULL,
+                genres TEXT,
+                publish_date TEXT,
+                literary_form TEXT,
+                format TEXT CHECK (
+                    format IS NULL OR format IN (
+                        'Paperback', 'Hardcover', 'E-book', 'Audiobook', 'Other'
+                    )
+                ),
+                language TEXT,
+                publisher TEXT,
+                cover_url TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE user_books (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                book_id INTEGER NOT NULL REFERENCES books_catalog(id) ON DELETE CASCADE,
+                status TEXT NOT NULL DEFAULT 'to_read',
+                rating INTEGER CHECK (rating IS NULL OR (rating BETWEEN 1 AND 5)),
+                rereads INTEGER NOT NULL DEFAULT 0 CHECK (rereads >= 0),
+                notes TEXT,
+                read_date TEXT
+            );
+            CREATE VIRTUAL TABLE books_catalog_fts
+            USING fts5(title, content='books_catalog', content_rowid='id');
+            CREATE TRIGGER books_catalog_ai AFTER INSERT ON books_catalog BEGIN
+                INSERT INTO books_catalog_fts(rowid, title) VALUES (new.id, new.title);
+            END;
+
+            INSERT INTO works (id, external_key, match_key, canonical_title, authors, genres)
+            VALUES (
+                1,
+                'openlibrary:/works/OL893415W',
+                'dune|frank herbert',
+                'Dune',
+                '["Frank Herbert"]',
+                '["Science Fiction"]'
+            );
+            INSERT INTO books_catalog (
+                id, isbn, work_id, title, authors, genres, literary_form, format, language
+            )
+            VALUES (
+                1,
+                '9780441172719',
+                1,
+                'Dune Legacy Edition',
+                '["Frank Herbert"]',
+                '["Science Fiction"]',
+                'Short Stories',
+                'Hardcover',
+                'en'
+            );
+            INSERT INTO user_books (user_id, book_id, status, rating, rereads)
+            VALUES ('local', 1, 'completed', 5, 1);
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # First open runs the full table-recreation migration + FTS5 rebuild
+    with SQLiteBookRepository(legacy_db) as repo:
+        # Schema inspection: isbn is nullable, literary_form moved to works
+        catalog_cols = {
+            row["name"]: row
+            for row in repo._connection.execute("PRAGMA table_info(books_catalog)").fetchall()
+        }
+        assert catalog_cols["isbn"]["notnull"] == 0
+        assert "literary_form" not in catalog_cols
+        assert {"format", "page_count", "duration_minutes", "source", "created_by_user_id"} <= set(
+            catalog_cols
+        )
+
+        # Foreign key check passes cleanly
+        assert repo._connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+        # Migrated user exists with self_hosted tier
+        user_row = repo._connection.execute(
+            "SELECT id, tier FROM users WHERE id = 'local'"
+        ).fetchone()
+        assert user_row is not None
+        assert user_row["tier"] == "self_hosted"
+
+        # Migrated values normalized to lowercase enums; literary_form lives on works
+        migrated_book = repo.get_book_by_isbn(SECOND_ISBN)
+        assert migrated_book is not None
+        assert migrated_book.format == "hardcover"
+        assert migrated_book.literary_form == "short_stories"
+        migrated_work = repo.get_work_for_isbn(SECOND_ISBN)
+        assert migrated_work is not None
+        assert migrated_work.literary_form == "short_stories"
+
+        # FTS5 title search works immediately after table recreation & rebuild
+        fts_legacy = repo.search_by_title("Legacy Edition")
+        assert [b.isbn for b in fts_legacy] == [SECOND_ISBN]
+
+        # New ISBN-less books can be inserted and found via FTS5 immediately after migration
+        manual_id = repo.save_book(
+            Book(
+                isbn=None,
+                title="Post Migration Zine",
+                authors=["Local Writer"],
+                literary_form="essay",
+                format="other",
+                source="manual",
+                created_by_user_id="local",
+            )
+        )
+        assert manual_id > 1
+        fts_new = repo.search_by_title("Migration Zine")
+        assert len(fts_new) == 1
+        assert fts_new[0].isbn is None
+
+        # ON DELETE RESTRICT is enforced on user_books.book_id after migration
+        with pytest.raises(sqlite3.IntegrityError):
+            repo._connection.execute("DELETE FROM books_catalog WHERE id = 1")
+
+        # UNIQUE(user_id, book_id) is enforced on user_books after migration
+        with pytest.raises(sqlite3.IntegrityError):
+            repo._connection.execute(
+                "INSERT INTO user_books (user_id, book_id, status) VALUES ('local', 1, 'reading')"
+            )
+
+    # Re-opening is completely idempotent and preserves all data + FTS5 index
+    with SQLiteBookRepository(legacy_db) as reopened:
+        assert [b.isbn for b in reopened.search_by_title("Legacy Edition")] == [SECOND_ISBN]
+        assert len(reopened.search_by_title("Migration Zine")) == 1
+        assert len(reopened.list_user_books("local")) == 1

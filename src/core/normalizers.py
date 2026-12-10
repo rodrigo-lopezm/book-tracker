@@ -4,7 +4,7 @@ import string
 import unicodedata
 from collections.abc import Sequence
 
-from src.core.models import Book, BookFormat
+from src.core.models import Book, BookFormat, LiteraryForm
 from src.core.utils import clean_isbn, to_isbn13, validate_isbn
 
 _AUTHOR_EDGE_CHARS = string.punctuation + string.whitespace
@@ -607,7 +607,7 @@ def normalize_publisher(raw: str | None) -> str | None:
 _UNKNOWN_BOOK_FORMATS = frozenset({"unknown", "unknown binding", "none", "n a", "na"})
 _BOOK_FORMAT_KEYWORDS: tuple[tuple[BookFormat, tuple[str, ...]], ...] = (
     (
-        "Audiobook",
+        "audiobook",
         (
             "audiobook",
             "audio book",
@@ -621,7 +621,7 @@ _BOOK_FORMAT_KEYWORDS: tuple[tuple[BookFormat, tuple[str, ...]], ...] = (
         ),
     ),
     (
-        "E-book",
+        "ebook",
         (
             "e book",
             "ebook",
@@ -635,7 +635,7 @@ _BOOK_FORMAT_KEYWORDS: tuple[tuple[BookFormat, tuple[str, ...]], ...] = (
         ),
     ),
     (
-        "Hardcover",
+        "hardcover",
         (
             "hardcover",
             "hardback",
@@ -647,7 +647,7 @@ _BOOK_FORMAT_KEYWORDS: tuple[tuple[BookFormat, tuple[str, ...]], ...] = (
         ),
     ),
     (
-        "Paperback",
+        "paperback",
         (
             "paperback",
             "softcover",
@@ -663,12 +663,49 @@ _PADDED_BOOK_FORMAT_KEYWORDS: tuple[tuple[BookFormat, tuple[str, ...]], ...] = t
     for book_format, keywords in _BOOK_FORMAT_KEYWORDS
 )
 
+_LITERARY_FORM_ALIASES: dict[str, LiteraryForm] = {
+    "novel": "novel",
+    "novela": "novel",
+    "short stories": "short_stories",
+    "short story": "short_stories",
+    "cuentos": "short_stories",
+    "relatos": "short_stories",
+    "poetry": "poetry",
+    "poem": "poetry",
+    "poems": "poetry",
+    "poesia": "poetry",
+    "essay": "essay",
+    "essays": "essay",
+    "ensayo": "essay",
+    "drama": "drama",
+    "play": "drama",
+    "plays": "drama",
+    "teatro": "drama",
+    "graphic novel": "graphic_novel",
+    "graphic novels": "graphic_novel",
+    "novela grafica": "graphic_novel",
+    "comic": "graphic_novel",
+    "comics": "graphic_novel",
+    "manga": "graphic_novel",
+    "biography": "biography",
+    "autobiography": "biography",
+    "memoir": "biography",
+    "memoirs": "biography",
+    "biografia": "biography",
+    "non fiction": "non_fiction",
+    "nonfiction": "non_fiction",
+    "no ficcion": "non_fiction",
+    "other": "other",
+}
 
-def normalize_literary_form(raw: str | None) -> str | None:
+
+def normalize_literary_form(raw: str | None) -> LiteraryForm | None:
     if not isinstance(raw, str):
         return None
-    cleaned = " ".join(raw.split()).strip(_PUBLISHER_EDGE_CHARS)
-    return cleaned or None
+    normalized = _normalize_genre_text(raw)
+    if not normalized:
+        return None
+    return _LITERARY_FORM_ALIASES.get(normalized)
 
 
 def normalize_book_format(raw: str | None) -> BookFormat | None:
@@ -678,13 +715,13 @@ def normalize_book_format(raw: str | None) -> BookFormat | None:
     if not normalized or normalized in _UNKNOWN_BOOK_FORMATS:
         return None
     if normalized == "other":
-        return "Other"
+        return "other"
 
     padded = f" {normalized} "
     for canonical, keywords in _PADDED_BOOK_FORMAT_KEYWORDS:
         if any(keyword in padded for keyword in keywords):
             return canonical
-    return "Other"
+    return "other"
 
 
 def normalize_work_key(raw: str | None) -> str | None:
@@ -742,8 +779,20 @@ def build_work_match_key(title: str | None, authors: Sequence[str | None] | None
 
 
 def normalize_book(book: Book) -> Book:
-    isbn = to_isbn13(book.isbn) if validate_isbn(book.isbn) else clean_isbn(book.isbn)
+    isbn: str | None
+    if book.isbn is None or not isinstance(book.isbn, str) or not book.isbn.strip():
+        isbn = None
+    elif validate_isbn(book.isbn):
+        isbn = to_isbn13(book.isbn)
+    else:
+        isbn = clean_isbn(book.isbn) or None
+
     cover_url = book.cover_url.strip() or None if isinstance(book.cover_url, str) else None
+    created_by_user_id = (
+        book.created_by_user_id.strip() or None
+        if isinstance(book.created_by_user_id, str)
+        else None
+    )
     return Book(
         isbn=isbn,
         title=normalize_title(book.title),
@@ -756,4 +805,8 @@ def normalize_book(book: Book) -> Book:
         format=normalize_book_format(book.format),
         language=normalize_language(book.language),
         publisher=normalize_publisher(book.publisher),
+        page_count=book.page_count,
+        duration_minutes=book.duration_minutes,
+        source=book.source,
+        created_by_user_id=created_by_user_id,
     )

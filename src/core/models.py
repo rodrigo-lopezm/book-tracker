@@ -2,22 +2,39 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 ReadingStatus = Literal["to_read", "reading", "completed", "abandoned"]
-BookFormat = Literal["Paperback", "Hardcover", "E-book", "Audiobook", "Other"]
+LiteraryForm = Literal[
+    "novel",
+    "short_stories",
+    "poetry",
+    "essay",
+    "drama",
+    "graphic_novel",
+    "biography",
+    "non_fiction",
+    "other",
+]
+BookFormat = Literal["paperback", "hardcover", "ebook", "audiobook", "other"]
+CatalogSource = Literal["open_library", "google_books", "manual"]
+UserTier = Literal["free", "pro", "self_hosted"]
 
 
 @dataclass
 class Book:
-    isbn: str
+    isbn: str | None
     title: str
     authors: list[str | None] = field(default_factory=list)
     genres: list[str] | None = field(default_factory=list)
     publish_date: str | None = None
     work_id: str | None = None
     cover_url: str | None = None
-    literary_form: str | None = None
+    literary_form: LiteraryForm | None = None
     format: BookFormat | None = None
     language: str | None = None
     publisher: str | None = None
+    page_count: int | None = None
+    duration_minutes: int | None = None
+    source: CatalogSource = "manual"
+    created_by_user_id: str | None = None
 
 
 @dataclass
@@ -29,6 +46,7 @@ class Work:
     first_publish_date: str | None = None
     external_key: str | None = None
     match_key: str = ""
+    literary_form: LiteraryForm | None = None
 
 
 @dataclass

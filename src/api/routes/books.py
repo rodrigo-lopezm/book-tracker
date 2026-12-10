@@ -26,7 +26,11 @@ from src.core.interfaces import (
 from src.core.models import Book
 from src.core.normalizers import normalize_book
 from src.core.utils import to_isbn13, validate_isbn
-from src.core.validators import validate_book_format, validate_reading_status
+from src.core.validators import (
+    validate_book_format,
+    validate_literary_form,
+    validate_reading_status,
+)
 
 router = APIRouter(prefix="/api/books", tags=["books"])
 
@@ -72,6 +76,16 @@ def list_books(
                 detail=str(exc),
             ) from exc
 
+    validated_literary_form: str | None = None
+    if literary_form is not None and literary_form.strip():
+        try:
+            validated_literary_form = validate_literary_form(literary_form)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+
     validated_format: str | None = None
     if book_format is not None and book_format.strip():
         try:
@@ -91,7 +105,7 @@ def list_books(
         status=validated_status,
         min_rating=min_rating,
         language=language,
-        literary_form=literary_form,
+        literary_form=validated_literary_form,
         book_format=validated_format,
         sort_by=sort_by,
         sort_dir=sort_dir,
@@ -137,7 +151,11 @@ def track_book(
     else:
         fetched = external_provider.get_by_isbn(canonical_isbn)
         if fetched is not None:
-            if not validate_isbn(fetched.isbn) or to_isbn13(fetched.isbn) != canonical_isbn:
+            if (
+                fetched.isbn is None
+                or not validate_isbn(fetched.isbn)
+                or to_isbn13(fetched.isbn) != canonical_isbn
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail="External book provider returned a mismatched ISBN.",
@@ -147,6 +165,10 @@ def track_book(
                 normalized_fetched.literary_form = payload.literary_form
             if normalized_fetched.format is None and payload.format is not None:
                 normalized_fetched.format = payload.format
+            if normalized_fetched.page_count is None and payload.page_count is not None:
+                normalized_fetched.page_count = payload.page_count
+            if normalized_fetched.duration_minutes is None and payload.duration_minutes is not None:
+                normalized_fetched.duration_minutes = payload.duration_minutes
             book_id = repository.save_book(normalize_book(normalized_fetched))
         elif payload.title and payload.title.strip():
             manual_book = normalize_book(
@@ -158,9 +180,12 @@ def track_book(
                     publish_date=payload.publish_date,
                     literary_form=payload.literary_form,
                     format=payload.format,
+                    page_count=payload.page_count,
+                    duration_minutes=payload.duration_minutes,
                     language=payload.language,
                     publisher=payload.publisher,
                     cover_url=payload.cover_url,
+                    source="manual",
                 )
             )
             book_id = repository.save_book(manual_book)

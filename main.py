@@ -51,6 +51,10 @@ def format_book(book: Book) -> str:
         lines.append(f"Literary form: {book.literary_form}")
     if book.format:
         lines.append(f"Format: {book.format}")
+    if book.page_count is not None:
+        lines.append(f"Pages: {book.page_count}")
+    if book.duration_minutes is not None:
+        lines.append(f"Duration: {book.duration_minutes} min")
     if book.language:
         lines.append(f"Language: {book.language}")
     if book.publisher:
@@ -176,7 +180,8 @@ def _handle_isbn_lookup(
         print(format_book(book))
         return
 
-    existing = repository.get_user_book_by_isbn(DEFAULT_USER_ID, book.isbn)
+    lookup_isbn = book.isbn or isbn
+    existing = repository.get_user_book_by_isbn(DEFAULT_USER_ID, lookup_isbn)
     if existing is not None:
         print(format_user_book(existing))
     else:
@@ -197,7 +202,7 @@ def _handle_isbn_lookup(
         notes=record_input.notes,
         read_date=record_input.read_date,
     )
-    saved_record = repository.get_user_book_by_isbn(DEFAULT_USER_ID, book.isbn)
+    saved_record = repository.get_user_book_by_isbn(DEFAULT_USER_ID, lookup_isbn)
     if saved_record is not None:
         print("Reading record saved.")
         print(format_user_book(saved_record))

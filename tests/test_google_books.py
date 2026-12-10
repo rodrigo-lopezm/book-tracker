@@ -158,6 +158,7 @@ def test_get_by_isbn_success_normalizes_metadata_and_upgrades_cover_url() -> Non
         cover_url="https://books.google.com/books/content?id=123&zoom=1",
         language="en",
         publisher="Chilton Books",
+        source="google_books",
     )
     assert len(captured_urls) == 1
     assert captured_urls[0].path == "/books/v1/volumes"
@@ -183,6 +184,7 @@ def test_get_by_isbn_prefers_volume_matching_requested_isbn() -> None:
                         "volumeInfo": {
                             "title": "Dune",
                             "authors": ["Frank Herbert"],
+                            "pageCount": 412,
                             "industryIdentifiers": [
                                 {"type": "ISBN_10", "identifier": VALID_ISBN10}
                             ],
@@ -199,6 +201,8 @@ def test_get_by_isbn_prefers_volume_matching_requested_isbn() -> None:
     assert book.isbn == CANONICAL_DUNE_ISBN13
     assert book.title == "Dune"
     assert book.authors == ["Frank Herbert"]
+    assert book.page_count == 412
+    assert book.source == "google_books"
 
 
 def test_get_by_isbn_falls_back_to_small_thumbnail_and_unknown_title() -> None:
@@ -230,6 +234,7 @@ def test_get_by_isbn_falls_back_to_small_thumbnail_and_unknown_title() -> None:
         genres=[],
         publish_date=None,
         cover_url="https://books.google.com/small.jpg",
+        source="google_books",
     )
 
 
@@ -264,6 +269,7 @@ def test_get_by_isbn_ignores_malformed_nested_fields() -> None:
         genres=["Fantasy"],
         publish_date=None,
         cover_url=None,
+        source="google_books",
     )
 
 
@@ -355,6 +361,7 @@ def test_get_by_isbn_normalizes_publish_date_and_multi_genre_categories() -> Non
         genres=["Fantasy", "Horror & Dark"],
         publish_date="2006-05",
         cover_url=None,
+        source="google_books",
     )
 
 

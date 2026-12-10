@@ -149,8 +149,12 @@ def test_books_crud_happy_path_and_isbn10_equivalence(api_context) -> None:
         "cover_url": "https://example.test/dune.jpg",
         "literary_form": None,
         "format": None,
+        "page_count": None,
+        "duration_minutes": None,
         "language": "en",
         "publisher": "Chilton Books",
+        "source": "manual",
+        "created_by_user_id": None,
     }
     assert provider.calls == [DUNE_ISBN13]
 
@@ -990,22 +994,24 @@ def test_api_literary_form_and_format_create_enrich_filter_and_validate(
 ) -> None:
     client, _repository, _provider = api_context
 
-    # Provider hit enriched with caller-supplied literary_form & format
+    # Provider hit enriched with caller-supplied literary_form, format, and page_count
     enriched = client.post(
         "/api/books",
         json={
             "isbn": DUNE_ISBN13,
             "literary_form": "  Novel  ",
             "format": "ebook",
+            "page_count": 412,
             "status": "completed",
             "rating": 5,
         },
     )
     assert enriched.status_code == 201
-    assert enriched.json()["book"]["literary_form"] == "Novel"
-    assert enriched.json()["book"]["format"] == "E-book"
+    assert enriched.json()["book"]["literary_form"] == "novel"
+    assert enriched.json()["book"]["format"] == "ebook"
+    assert enriched.json()["book"]["page_count"] == 412
 
-    # Manual fallback with Audiobook & Short Stories
+    # Manual fallback with audiobook, duration_minutes & short_stories
     manual = client.post(
         "/api/books",
         json={
@@ -1014,12 +1020,14 @@ def test_api_literary_form_and_format_create_enrich_filter_and_validate(
             "authors": ["Jorge Luis Borges"],
             "literary_form": "Short Stories",
             "format": "Audiobook",
+            "duration_minutes": 345,
             "status": "reading",
         },
     )
     assert manual.status_code == 201
-    assert manual.json()["book"]["literary_form"] == "Short Stories"
-    assert manual.json()["book"]["format"] == "Audiobook"
+    assert manual.json()["book"]["literary_form"] == "short_stories"
+    assert manual.json()["book"]["format"] == "audiobook"
+    assert manual.json()["book"]["duration_minutes"] == 345
 
     # Filter by format and literary_form via query parameters
     by_format = client.get("/api/books", params={"format": "e-book"})
@@ -1032,7 +1040,7 @@ def test_api_literary_form_and_format_create_enrich_filter_and_validate(
     assert by_form.json()["total"] == 1
     assert by_form.json()["items"][0]["book"]["isbn"] == HOBBIT_ISBN
 
-    # Invalid format rejected with 422 on both POST and GET
+    # Invalid format, literary_form, page_count, and duration_minutes rejected with 422
     bad_post = client.post(
         "/api/books",
         json={"isbn": NINETEEN_EIGHTY_FOUR_EN, "format": "Scroll"},
@@ -1041,6 +1049,29 @@ def test_api_literary_form_and_format_create_enrich_filter_and_validate(
 
     bad_get = client.get("/api/books", params={"format": "Scroll"})
     assert bad_get.status_code == 422
+
+    assert (
+        client.post(
+            "/api/books",
+            json={"isbn": NINETEEN_EIGHTY_FOUR_EN, "literary_form": "fanfic"},
+        ).status_code
+        == 422
+    )
+    assert client.get("/api/books", params={"literary_form": "fanfic"}).status_code == 422
+    assert (
+        client.post(
+            "/api/books",
+            json={"isbn": NINETEEN_EIGHTY_FOUR_EN, "page_count": 0},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/books",
+            json={"isbn": NINETEEN_EIGHTY_FOUR_EN, "duration_minutes": -10},
+        ).status_code
+        == 422
+    )
 
 
 def test_api_put_validation_list_bounds_blank_title_and_valid_cover_url(api_context) -> None:

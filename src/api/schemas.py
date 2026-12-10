@@ -5,10 +5,22 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, field_validator
 
-from src.core.models import Book, BookFormat, ReadingStatus, UserBook, Work, WorkRanking
+from src.core.models import (
+    Book,
+    BookFormat,
+    CatalogSource,
+    LiteraryForm,
+    ReadingStatus,
+    UserBook,
+    Work,
+    WorkRanking,
+)
 from src.core.utils import to_isbn13, validate_isbn
 from src.core.validators import (
     validate_book_format,
+    validate_duration_minutes,
+    validate_literary_form,
+    validate_page_count,
     validate_rating,
     validate_read_date,
     validate_reading_status,
@@ -92,17 +104,21 @@ class PaginatedResponse(BaseModel, Generic[T]):
 
 
 class BookResponse(BaseModel):
-    isbn: str
+    isbn: str | None = None
     title: str
     authors: list[str]
     genres: list[str] | None = None
     publish_date: str | None = None
     work_id: str | None = None
     cover_url: str | None = None
-    literary_form: str | None = None
+    literary_form: LiteraryForm | None = None
     format: BookFormat | None = None
+    page_count: int | None = None
+    duration_minutes: int | None = None
     language: str | None = None
     publisher: str | None = None
+    source: CatalogSource = "manual"
+    created_by_user_id: str | None = None
 
     @classmethod
     def from_domain(cls, book: Book) -> BookResponse:
@@ -116,8 +132,12 @@ class BookResponse(BaseModel):
             cover_url=book.cover_url,
             literary_form=book.literary_form,
             format=book.format,
+            page_count=book.page_count,
+            duration_minutes=book.duration_minutes,
             language=book.language,
             publisher=book.publisher,
+            source=book.source,
+            created_by_user_id=book.created_by_user_id,
         )
 
 
@@ -153,6 +173,7 @@ class WorkResponse(BaseModel):
     first_publish_date: str | None = None
     external_key: str | None = None
     match_key: str = ""
+    literary_form: LiteraryForm | None = None
 
     @classmethod
     def from_domain(cls, work: Work) -> WorkResponse:
@@ -164,6 +185,7 @@ class WorkResponse(BaseModel):
             first_publish_date=work.first_publish_date,
             external_key=work.external_key,
             match_key=work.match_key,
+            literary_form=work.literary_form,
         )
 
 
@@ -266,8 +288,10 @@ class TrackBookRequest(UpdateUserBookRequest):
     authors: list[str] | None = None
     genres: list[str] | None = None
     publish_date: str | None = Field(default=None, max_length=MAX_PUBLISH_DATE_LENGTH)
-    literary_form: str | None = Field(default=None, max_length=MAX_LITERARY_FORM_LENGTH)
+    literary_form: LiteraryForm | None = None
     format: BookFormat | None = None
+    page_count: int | None = None
+    duration_minutes: int | None = None
     language: str | None = Field(default=None, max_length=MAX_LANGUAGE_LENGTH)
     publisher: str | None = Field(default=None, max_length=MAX_PUBLISHER_LENGTH)
     cover_url: str | None = None
@@ -289,10 +313,25 @@ class TrackBookRequest(UpdateUserBookRequest):
     def _check_genres(cls, value: object) -> list[str] | None:
         return _validate_bounded_str_list(value, field_name="genres")
 
+    @field_validator("literary_form", mode="before")
+    @classmethod
+    def _check_literary_form(cls, value: object) -> LiteraryForm | None:
+        return validate_literary_form(value)  # type: ignore[arg-type]
+
     @field_validator("format", mode="before")
     @classmethod
     def _check_format(cls, value: object) -> BookFormat | None:
         return validate_book_format(value)  # type: ignore[arg-type]
+
+    @field_validator("page_count", mode="before")
+    @classmethod
+    def _check_page_count(cls, value: object) -> int | None:
+        return validate_page_count(value)  # type: ignore[arg-type]
+
+    @field_validator("duration_minutes", mode="before")
+    @classmethod
+    def _check_duration_minutes(cls, value: object) -> int | None:
+        return validate_duration_minutes(value)  # type: ignore[arg-type]
 
     @field_validator("cover_url", mode="before")
     @classmethod
