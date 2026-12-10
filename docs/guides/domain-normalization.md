@@ -28,7 +28,7 @@ Milestone 4.1 adds pure data-normalization helpers and personal reading validati
   - Map matched inputs into a small canonical genre list, deduplicated and order-preserved, with a safe fallback (e.g., `"Other"` or empty list when only noise was supplied—decide and test consistently).
 - **Reading record rules:**
   - Only allow the four canonical reading statuses: `"to_read"`, `"reading"`, `"completed"`, `"abandoned"`.
-  - Validate optional ratings within an explicit integer range (recommended: `1` to `5`, allowing `None` when unrated).
+  - Validate optional ratings within an explicit integer range (`0` to `10` half-star steps, where `10` = 5 stars; allowing `None` when unrated).
   - Reject negative reread counts (`rereads >= 0`, matching the existing `CHECK (rereads >= 0)` constraint in `src/infrastructure/database.py`).
 - **ISBN-10 → ISBN-13 (if included in 4.1):**
   - Convert a valid 10-digit ISBN to its 13-digit `978...` equivalent with a recalculated modulo-10 check digit; pass through valid 13-digit ISBNs unchanged; raise `ValueError` on invalid input.
@@ -67,7 +67,7 @@ Milestone 4.1 adds pure data-normalization helpers and personal reading validati
 4. **Define reading-record constants & validators (`src/core/models.py` or `src/core/validators.py`):**
    - Define `ReadingStatus = Literal["to_read", "reading", "completed", "abandoned"]` and `VALID_READING_STATUSES`.
    - Add `validate_reading_status(status: str) -> ReadingStatus` (strip/lowercase if desired, or require exact match; raise `ValueError` otherwise).
-   - Add `validate_rating(rating: int | None) -> int | None` (reject `bool`, reject values outside `1..5`, allow `None`).
+   - Add `validate_rating(rating: int | None) -> int | None` (reject `bool`, reject values outside `0..10`, allow `None`).
    - Add `validate_rereads(rereads: int) -> int` (reject `bool` and negative integers).
 5. ***(Optional)* Add ISBN-10 → ISBN-13 conversion (`src/core/utils.py`):**
    - Write `to_isbn13(raw_isbn: str) -> str`: clean and validate with `validate_isbn`, return as-is if already 13 digits, or take `"978" + isbn10[:9]` and compute the 13th check digit using alternating `1`/`3` weights mod 10 (`(10 - (weighted_sum % 10)) % 10`).
@@ -78,7 +78,7 @@ Milestone 4.1 adds pure data-normalization helpers and personal reading validati
 
 ### Risks
 - **Substring collision in genre mapping:** Checking `"fiction" in tag` before `"non-fiction"` or `"science fiction"` will misclassify almost everything as `"Fiction"`. Always check specific phrases first (or use word-boundary regexes / segment matching).
-- **Python `bool` is an `int` subclass:** `isinstance(True, int)` is `True` (and `1 <= True <= 5` is `True`!). Explicitly reject `isinstance(value, bool)` in `validate_rating` and `validate_rereads`.
+- **Python `bool` is an `int` subclass:** `isinstance(True, int)` is `True` (and `0 <= True <= 10` is `True`!). Explicitly reject `isinstance(value, bool)` in `validate_rating` and `validate_rereads`.
 - **Over-aggressive comma flipping:** Flipping `"O'Reilly, Tim"` works, while `"First, Middle, Last"` or empty `" , "` shouldn't produce broken strings like `", First"` or `" "`.
 - **Accidental scope creep:** Don't touch `database.py`, `open_library.py`, or `main.py` in 4.1—keep this increment strictly pure and easy to review.
 
@@ -93,13 +93,13 @@ Pure `pytest` unit tests only—no network calls, no `.env` dependency, and no S
 - `"Fiction / Science Fiction / Cyberpunk"` → `["Science Fiction"]`.
 - `"Non-Fiction / Business & Economics"` → `["Finance & Business"]` (or `"Non-Fiction"`, depending on your mapping order).
 - Accented inputs like `"Ficción / Ciencia ficción"` normalize cleanly if you include Spanish/accented aliases, or strip accents consistently.
-- Valid statuses (`to_read`, `reading`, `completed`, `abandoned`) and valid ratings (`None`, `1`, `5`) pass validation.
+- Valid statuses (`to_read`, `reading`, `completed`, `abandoned`) and valid ratings (`None`, `0`, `1`, `10`) pass validation.
 
 ### Edge Cases
 - `authors=None`, `authors=[]`, or `authors=[None, "   ", ""]` → `[]`.
 - Single-comma edge cases: `"Cher"` (0 commas), `"Smith,"` (empty first name), `", John"` (empty last name), `"Doe, John, Jr."` (2 commas).
 - Noisy Open Library tags (`"Protected DAISY"`, `"In library"`, `"Accessible book"`) are discarded rather than turning into `"Other"`.
-- Invalid reading status (`"finished"`, `""`), out-of-range ratings (`0`, `6`, `-1`), `True`/`False` passed as rating or rereads, and `rereads=-1` all raise `ValueError`.
+- Invalid reading status (`"finished"`, `""`), out-of-range ratings (`11`, `-1`), `True`/`False` passed as rating or rereads, and `rereads=-1` all raise `ValueError`.
 - *(If implementing `to_isbn13`)* Known ISBN-10/13 pairs (`044-117 271-7` → `9780441172719`, `080442957X` → `9780804429573`), plus invalid ISBNs raising `ValueError`.
 
 # Delivery Steps
