@@ -30,7 +30,7 @@ Milestone 4.4 completes the Milestone 4 MVP by hardening the **personal reading 
 - **Strict domain validation at the repository boundary:**
   - `user_id`: required, non-blank string (stripped).
   - `status`: required `ReadingStatus` (`to_read`, `reading`, `completed`, `abandoned`), defaulting to `"to_read"` when omitted.
-  - `rating`: integer `1`–`5`, or `None`.
+  - `rating`: integer `0`–`10` (half-star steps; `10` = 5 stars), or `None`.
   - `rereads`: non-negative integer (`>= 0`), defaulting to `0`.
   - `read_date`: `None` or blank string → `None`; valid date string → normalized ISO-8601 prefix (`YYYY-MM-DD`, `YYYY-MM`, `YYYY`); non-blank invalid/ambiguous date → raises `ValueError`.
   - `notes`: optional string, trimmed (`""` → `None`).
@@ -119,7 +119,7 @@ Prioritize fast, thorough unit and in-memory SQLite (`:memory:`) repository test
 - **Minimal CLI smoke flows:** Menu `1` looks up/tracks and updates a book; menu `2` lists tracked books (or empty message); menu `3` runs FTS5 title search; `q`/blank/`Ctrl+C`/`EOFError` exits cleanly.
 
 ### Edge Cases
-- Rejecting invalid `status` (e.g., `"finished"`), out-of-range `rating` (`0`, `6`, `True`), negative `rereads` (`-1`, `False`), blank `user_id`, and unparseable `read_date` at the repository boundary.
+- Rejecting invalid `status` (e.g., `"finished"`), out-of-range `rating` (`11`, `-1`, `True`), negative `rereads` (`-1`, `False`), blank `user_id`, and unparseable `read_date` at the repository boundary.
 - Calling `get_user_book_by_isbn` with an invalid ISBN returns `None` without querying SQLite.
 - Tracking a book with only the default status (`"to_read"`) and blank optional fields stores `rating=None`, `rereads=0`, `notes=None`, `read_date=None`.
 - Entering an unknown menu option prints a brief hint and re-prompts without crashing.
