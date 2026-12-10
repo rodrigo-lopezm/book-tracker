@@ -1,4 +1,3 @@
-import { safeCoverUrl } from "../config";
 import type { ReadingStatus, UserBookResponse } from "../types/api";
 import {
   FORMAT_LABELS,
@@ -8,6 +7,7 @@ import {
   formatAuthors,
   formatLengthBadge,
 } from "../utils/formatters";
+import { BookCover } from "./BookCover";
 import { StarRating } from "./StarRating";
 
 export interface BookGridProps {
@@ -42,7 +42,6 @@ export function BookGrid({
       className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-gutter-lg items-stretch"
     >
       {books.map((item) => {
-        const cover = safeCoverUrl(item.book.cover_url);
         const lengthBadge = formatLengthBadge(item.book);
         const canEditInline = item.book.isbn !== null;
         const isPending = item.book.isbn !== null && pendingIsbns.has(item.book.isbn);
@@ -66,26 +65,14 @@ export function BookGrid({
               aria-label={`View details for ${item.book.title}`}
               className="relative aspect-video w-full bg-gradient-to-br from-light-surface-variant via-light-surface-container to-light-surface-container-high dark:from-dark-surface-container-high dark:via-dark-surface-container dark:to-dark-surface-container-lowest overflow-hidden flex items-center justify-center p-gutter-md focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary"
             >
-              {cover ? (
-                <img
-                  src={cover}
-                  alt={`Cover of ${item.book.title}`}
-                  loading="lazy"
-                  className="h-full max-h-full aspect-[2/3] object-cover rounded-sm border border-light-outline-variant/80 dark:border-dark-outline-variant shadow-sm transition-transform duration-surface-enter ease-surface-enter group-hover:scale-[1.03]"
-                />
-              ) : (
-                <div className="h-full aspect-[2/3] rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant flex flex-col items-center justify-center gap-gutter-xs px-gutter-sm text-center">
-                  <span
-                    aria-hidden="true"
-                    className="material-symbols-outlined text-[28px] text-light-primary dark:text-dark-primary"
-                  >
-                    menu_book
-                  </span>
-                  <span className="font-headline text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant line-clamp-2">
-                    {item.book.title}
-                  </span>
-                </div>
-              )}
+              <BookCover
+                title={item.book.title}
+                authors={item.book.authors}
+                coverUrl={item.book.cover_url}
+                variant="card"
+                className="h-full max-h-full aspect-[2/3] rounded-sm shadow-sm transition-transform duration-surface-enter ease-surface-enter group-hover:scale-[1.03]"
+                imgClassName="object-cover border border-light-outline-variant/80 dark:border-dark-outline-variant"
+              />
 
               {/* Top-left Status Badge */}
               <span

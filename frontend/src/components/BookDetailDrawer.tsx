@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 
-import { safeCoverUrl } from "../config";
 import type {
   PatchUserBookRequest,
   ReadingStatus,
@@ -15,6 +14,7 @@ import {
   formatAuthors,
   formatDuration,
 } from "../utils/formatters";
+import { BookCover } from "./BookCover";
 import { StarRating } from "./StarRating";
 
 export interface BookDetailDrawerProps {
@@ -70,7 +70,6 @@ export function BookDetailDrawer({
     return null;
   }
 
-  const cover = safeCoverUrl(book.book.cover_url);
   const isbn = book.book.isbn;
   const canMutate = isbn !== null;
 
@@ -163,22 +162,15 @@ export function BookDetailDrawer({
         <div className="p-gutter-lg flex flex-col gap-gutter-lg flex-1">
           {/* Hero Metadata */}
           <div className="flex gap-gutter-md items-start">
-            <div className="w-24 aspect-[2/3] rounded-sm overflow-hidden bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0 flex items-center justify-center">
-              {cover ? (
-                <img
-                  src={cover}
-                  alt={`Cover of ${book.book.title}`}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <span
-                  aria-hidden="true"
-                  className="material-symbols-outlined text-[28px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                >
-                  menu_book
-                </span>
-              )}
-            </div>
+            <BookCover
+              title={book.book.title}
+              authors={book.book.authors}
+              coverUrl={book.book.cover_url}
+              variant="drawer"
+              loading="eager"
+              className="w-24 aspect-[2/3] rounded-sm shrink-0"
+              imgClassName="object-cover border border-light-outline-variant dark:border-dark-outline-variant"
+            />
 
             <div className="min-w-0 flex-1 flex flex-col gap-gutter-xs">
               <h2
