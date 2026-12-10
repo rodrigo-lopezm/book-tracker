@@ -186,7 +186,7 @@ export function BookTable({
                 </td>
 
                 {/* Inline Rating */}
-                <td className="px-gutter-md py-gutter-sm whitespace-nowrap">
+                <td className="px-gutter-md py-gutter-sm whitespace-nowrap w-[140px] min-w-[140px]">
                   <StarRating
                     value={item.rating}
                     disabled={!canEditInline || isPending}

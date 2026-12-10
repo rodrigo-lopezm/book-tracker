@@ -57,7 +57,7 @@ export function BookGrid({
         return (
           <article
             key={item.id}
-            className="group flex flex-col rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden hover:border-light-primary dark:hover:border-dark-primary transition-colors duration-state-change ease-state-change"
+            className="group min-w-0 flex flex-col rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden hover:border-light-primary dark:hover:border-dark-primary transition-colors duration-state-change ease-state-change"
           >
             {/* YouTube-style 16:9 thumbnail stage framing centered portrait 2:3 cover */}
             <button
@@ -103,8 +103,8 @@ export function BookGrid({
             </button>
 
             {/* Card Body */}
-            <div className="p-gutter-md flex flex-col justify-between flex-1 gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs">
+            <div className="min-w-0 p-gutter-md flex flex-col justify-between flex-1 gap-gutter-md">
+              <div className="min-w-0 flex flex-col gap-gutter-xs">
                 <button
                   type="button"
                   onClick={() => onSelectBook(item)}
@@ -142,7 +142,7 @@ export function BookGrid({
               </div>
 
               {/* Inline Controls Footer */}
-              <div className="flex flex-wrap items-center justify-between gap-gutter-sm pt-gutter-sm border-t border-light-surface-container-high dark:border-dark-outline-variant">
+              <div className="flex flex-nowrap items-center justify-between gap-2 pt-gutter-sm border-t border-light-surface-container-high dark:border-dark-outline-variant min-w-0">
                 <select
                   aria-label={`Reading status for ${item.book.title}`}
                   value={item.status}
@@ -155,7 +155,7 @@ export function BookGrid({
                   onChange={(event) =>
                     onQuickStatusChange(item, event.target.value as ReadingStatus)
                   }
-                  className="rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant pl-gutter-sm pr-7 py-1 font-label text-label-sm text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-0 disabled:opacity-50"
+                  className="min-w-0 flex-1 max-w-[148px] truncate rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant pl-2.5 pr-6 py-1 font-label text-label-sm text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-0 disabled:opacity-50"
                 >
                   {STATUS_OPTIONS.map((statusOption) => (
                     <option key={statusOption} value={statusOption}>
