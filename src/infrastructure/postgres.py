@@ -138,6 +138,138 @@ _POSTGRES_SCHEMA_STATEMENTS: tuple[str, ...] = (
         "ALTER TABLE books_catalog ADD COLUMN IF NOT EXISTS created_by_user_id TEXT "
         "REFERENCES users(id) ON DELETE SET NULL"
     ),
+    f"""
+    DO $$
+    DECLARE
+        legacy_constraint TEXT;
+        has_nonblank_isbn_check BOOLEAN;
+        has_lowercase_format_check BOOLEAN;
+    BEGIN
+        UPDATE books_catalog
+        SET isbn = NULL
+        WHERE isbn IS NOT NULL AND LENGTH(BTRIM(isbn)) = 0;
+
+        SELECT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conrelid = 'books_catalog'::regclass
+              AND contype = 'c'
+              AND pg_get_constraintdef(oid) ILIKE '%isbn%'
+              AND pg_get_constraintdef(oid) ILIKE '%btrim%'
+        )
+        INTO has_nonblank_isbn_check;
+
+        IF NOT has_nonblank_isbn_check THEN
+            ALTER TABLE books_catalog
+            ADD CONSTRAINT books_catalog_isbn_nonblank_check
+            CHECK (isbn IS NULL OR LENGTH(BTRIM(isbn)) > 0);
+        END IF;
+
+        FOR legacy_constraint IN
+            SELECT conname
+            FROM pg_constraint
+            WHERE conrelid = 'books_catalog'::regclass
+              AND contype = 'c'
+              AND pg_get_constraintdef(oid) ILIKE '%format%'
+              AND pg_get_constraintdef(oid) NOT LIKE '%''paperback''%'
+        LOOP
+            EXECUTE format('ALTER TABLE books_catalog DROP CONSTRAINT %I', legacy_constraint);
+        END LOOP;
+
+        UPDATE books_catalog
+        SET format = CASE
+            WHEN LENGTH(BTRIM(format)) = 0 THEN NULL
+            WHEN LOWER(BTRIM(format)) = 'paperback' THEN 'paperback'
+            WHEN LOWER(BTRIM(format)) = 'hardcover' THEN 'hardcover'
+            WHEN LOWER(BTRIM(format)) IN ('ebook', 'e-book', 'e book') THEN 'ebook'
+            WHEN LOWER(BTRIM(format)) IN ('audiobook', 'audio book') THEN 'audiobook'
+            WHEN LOWER(BTRIM(format)) = 'other' THEN 'other'
+            ELSE 'other'
+        END
+        WHERE format IS NOT NULL
+          AND format NOT IN ({_BOOK_FORMAT_SQL_VALUES});
+
+        SELECT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conrelid = 'books_catalog'::regclass
+              AND contype = 'c'
+              AND pg_get_constraintdef(oid) ILIKE '%format%'
+              AND pg_get_constraintdef(oid) LIKE '%''paperback''%'
+        )
+        INTO has_lowercase_format_check;
+
+        IF NOT has_lowercase_format_check THEN
+            ALTER TABLE books_catalog
+            ADD CONSTRAINT books_catalog_format_check
+            CHECK (format IS NULL OR format IN ({_BOOK_FORMAT_SQL_VALUES}));
+        END IF;
+
+        IF EXISTS (
+            SELECT 1
+            FROM pg_attribute
+            WHERE attrelid = 'books_catalog'::regclass
+              AND attname = 'literary_form'
+              AND NOT attisdropped
+        ) THEN
+            EXECUTE $mig$
+                UPDATE works w
+                SET literary_form = src.canonical_form
+                FROM (
+                    SELECT DISTINCT ON (bc.work_id)
+                           bc.work_id,
+                           CASE LOWER(
+                               REGEXP_REPLACE(
+                                   BTRIM(bc.literary_form, ' ,;:'),
+                                   '[-_\\s]+',
+                                   ' ',
+                                   'g'
+                               )
+                           )
+                               WHEN 'novel' THEN 'novel'
+                               WHEN 'short stories' THEN 'short_stories'
+                               WHEN 'short story' THEN 'short_stories'
+                               WHEN 'novella' THEN 'short_stories'
+                               WHEN 'novellas' THEN 'short_stories'
+                               WHEN 'poetry' THEN 'poetry'
+                               WHEN 'poem' THEN 'poetry'
+                               WHEN 'poems' THEN 'poetry'
+                               WHEN 'verse' THEN 'poetry'
+                               WHEN 'essay' THEN 'essay'
+                               WHEN 'essays' THEN 'essay'
+                               WHEN 'drama' THEN 'drama'
+                               WHEN 'play' THEN 'drama'
+                               WHEN 'plays' THEN 'drama'
+                               WHEN 'theatre' THEN 'drama'
+                               WHEN 'theater' THEN 'drama'
+                               WHEN 'graphic novel' THEN 'graphic_novel'
+                               WHEN 'graphic novels' THEN 'graphic_novel'
+                               WHEN 'comic' THEN 'graphic_novel'
+                               WHEN 'comics' THEN 'graphic_novel'
+                               WHEN 'manga' THEN 'graphic_novel'
+                               WHEN 'biography' THEN 'biography'
+                               WHEN 'autobiography' THEN 'biography'
+                               WHEN 'memoir' THEN 'biography'
+                               WHEN 'memoirs' THEN 'biography'
+                               WHEN 'non fiction' THEN 'non_fiction'
+                               WHEN 'nonfiction' THEN 'non_fiction'
+                               WHEN 'other' THEN 'other'
+                               ELSE NULL
+                           END AS canonical_form
+                    FROM books_catalog bc
+                    WHERE bc.work_id IS NOT NULL
+                      AND bc.literary_form IS NOT NULL
+                      AND LENGTH(BTRIM(bc.literary_form)) > 0
+                    ORDER BY bc.work_id, bc.id ASC
+                ) AS src
+                WHERE w.id = src.work_id
+                  AND w.literary_form IS NULL
+                  AND src.canonical_form IS NOT NULL
+            $mig$;
+            ALTER TABLE books_catalog DROP COLUMN literary_form;
+        END IF;
+    END $$;
+    """,
     "CREATE INDEX IF NOT EXISTS idx_books_catalog_work_id ON books_catalog(work_id)",
     (
         "CREATE INDEX IF NOT EXISTS idx_books_catalog_created_by_user_id "
@@ -164,8 +296,78 @@ _POSTGRES_SCHEMA_STATEMENTS: tuple[str, ...] = (
     DO $$
     DECLARE
         legacy_constraint TEXT;
+        has_user_fk BOOLEAN;
+        has_book_restrict_fk BOOLEAN;
         has_ten_point_check BOOLEAN;
     BEGIN
+        UPDATE user_books
+        SET user_id = BTRIM(user_id)
+        WHERE user_id <> BTRIM(user_id);
+
+        INSERT INTO users (id, tier)
+        SELECT DISTINCT uid, 'self_hosted'
+        FROM (
+            SELECT user_id AS uid FROM user_books
+            UNION
+            SELECT created_by_user_id AS uid
+            FROM books_catalog
+            WHERE created_by_user_id IS NOT NULL
+        ) AS existing_users
+        WHERE LENGTH(BTRIM(uid)) > 0
+        ON CONFLICT(id) DO NOTHING;
+
+        SELECT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conrelid = 'user_books'::regclass
+              AND contype = 'f'
+              AND confrelid = 'users'::regclass
+              AND confdeltype = 'c'
+        )
+        INTO has_user_fk;
+
+        IF NOT has_user_fk THEN
+            FOR legacy_constraint IN
+                SELECT conname
+                FROM pg_constraint
+                WHERE conrelid = 'user_books'::regclass
+                  AND contype = 'f'
+                  AND confrelid = 'users'::regclass
+            LOOP
+                EXECUTE format('ALTER TABLE user_books DROP CONSTRAINT %I', legacy_constraint);
+            END LOOP;
+
+            ALTER TABLE user_books
+            ADD CONSTRAINT user_books_user_id_fkey
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+        END IF;
+
+        SELECT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conrelid = 'user_books'::regclass
+              AND contype = 'f'
+              AND confrelid = 'books_catalog'::regclass
+              AND confdeltype = 'r'
+        )
+        INTO has_book_restrict_fk;
+
+        IF NOT has_book_restrict_fk THEN
+            FOR legacy_constraint IN
+                SELECT conname
+                FROM pg_constraint
+                WHERE conrelid = 'user_books'::regclass
+                  AND contype = 'f'
+                  AND confrelid = 'books_catalog'::regclass
+            LOOP
+                EXECUTE format('ALTER TABLE user_books DROP CONSTRAINT %I', legacy_constraint);
+            END LOOP;
+
+            ALTER TABLE user_books
+            ADD CONSTRAINT user_books_book_id_fkey
+            FOREIGN KEY (book_id) REFERENCES books_catalog(id) ON DELETE RESTRICT;
+        END IF;
+
         SELECT conname
         INTO legacy_constraint
         FROM pg_constraint

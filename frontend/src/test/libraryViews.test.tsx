@@ -423,4 +423,155 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
       screen.getByRole("img", { name: /placeholder cover for indie poetry zine/i }),
     ).toHaveTextContent("I");
   });
+
+  it("keeps detail drawer interactive and closable when opening another book after a delete", async () => {
+    const user = userEvent.setup();
+    const secondBook: UserBookResponse = {
+      ...DUNE_BOOK,
+      id: 3,
+      book: {
+        ...DUNE_BOOK.book,
+        isbn: "9780451524935",
+        title: "1984",
+        authors: ["George Orwell"],
+      },
+    };
+    let booksState: UserBookResponse[] = [DUNE_BOOK, secondBook];
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      if (init?.method === "DELETE") {
+        booksState = booksState.filter((b) => b.book.isbn !== "9780441172719");
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({
+        items: booksState,
+        total: booksState.length,
+        limit: 12,
+        offset: 0,
+      });
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    render(<App client={client} />);
+    await screen.findByText("Dune");
+
+    // Delete Dune from the drawer
+    await user.click(screen.getByRole("button", { name: /view details for dune/i }));
+    const duneDialog = await screen.findByRole("dialog");
+    await user.click(within(duneDialog).getByRole("button", { name: /^remove$/i }));
+    await user.click(within(duneDialog).getByRole("button", { name: /confirm remove/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // Open the second book: controls and close button must NOT be stuck disabled
+    await user.click(screen.getByRole("button", { name: /view details for 1984/i }));
+    const secondDialog = await screen.findByRole("dialog");
+    expect(within(secondDialog).getByRole("button", { name: /save changes/i })).toBeEnabled();
+    expect(within(secondDialog).getByRole("button", { name: /^remove$/i })).toBeEnabled();
+
+    // 0★ button shows keyboard focus preview
+    const zeroBtn = within(secondDialog).getByRole("button", {
+      name: /drawer rating: set 0 stars/i,
+    });
+    fireEvent.focus(zeroBtn);
+    expect(zeroBtn.parentElement).toHaveTextContent("0");
+    fireEvent.blur(zeroBtn);
+
+    const closeBtn = within(secondDialog).getByRole("button", {
+      name: /close details drawer/i,
+    });
+    expect(closeBtn).toBeEnabled();
+    await user.click(closeBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  it("steps back to previous page when moving the last book off page 2 of a filtered shelf and avoids redundant /health calls", async () => {
+    const user = userEvent.setup();
+    let healthCalls = 0;
+    const listRequests: Array<{ status: string | null; offset: number }> = [];
+
+    const page1Book: UserBookResponse = {
+      ...DUNE_BOOK,
+      id: 10,
+      book: { ...DUNE_BOOK.book, isbn: "9780451524935", title: "Page One Book" },
+      status: "reading",
+    };
+    const page2Book: UserBookResponse = {
+      ...DUNE_BOOK,
+      id: 20,
+      book: { ...DUNE_BOOK.book, isbn: "9780441172719", title: "Page Two Solo Book" },
+      status: "reading",
+    };
+    let page2Moved = false;
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        healthCalls += 1;
+        return jsonResponse({ status: "ok" });
+      }
+      if (init?.method === "PATCH") {
+        page2Moved = true;
+        return jsonResponse({ ...page2Book, status: "completed" });
+      }
+      const parsed = new URL(url);
+      const status = parsed.searchParams.get("status");
+      const offset = Number(parsed.searchParams.get("offset") ?? "0");
+      listRequests.push({ status, offset });
+
+      if (status === "reading") {
+        if (!page2Moved) {
+          return jsonResponse({
+            items: offset === 0 ? [page1Book] : [page2Book],
+            total: 13,
+            limit: 12,
+            offset,
+          });
+        }
+        return jsonResponse({
+          items: offset === 0 ? [page1Book] : [],
+          total: 12,
+          limit: 12,
+          offset,
+        });
+      }
+      return jsonResponse({ items: [page1Book], total: 1, limit: 12, offset: 0 });
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    render(<App client={client} />);
+    await screen.findByText("Page One Book");
+
+    // Navigate to Reading shelf, then page 2 (offset=12)
+    const readingButtons = screen.getAllByRole("button", { name: /^reading$/i });
+    await user.click(readingButtons[0]);
+    await screen.findByText("Page One Book");
+
+    await user.click(screen.getByRole("button", { name: /^next$/i }));
+    await screen.findByText("Page Two Solo Book");
+
+    // Move the only book on page 2 to "completed" -> should step back to offset=0
+    const statusSelect = screen.getByLabelText(/reading status for page two solo book/i);
+    await user.selectOptions(statusSelect, "completed");
+
+    expect(await screen.findByText("Page One Book")).toBeInTheDocument();
+    expect(listRequests[listRequests.length - 1]).toEqual({ status: "reading", offset: 0 });
+    // /health should only have been called once on initial mount
+    expect(healthCalls).toBe(1);
+  });
 });

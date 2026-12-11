@@ -154,10 +154,16 @@ def test_postgres_repository_initializes_schema_and_uses_parameterized_queries()
         assert "ALTER TABLE books_catalog ADD COLUMN IF NOT EXISTS duration_minutes INTEGER" in ddl
         assert "ALTER TABLE books_catalog ADD COLUMN IF NOT EXISTS source TEXT" in ddl
         assert "ALTER TABLE books_catalog ADD COLUMN IF NOT EXISTS created_by_user_id TEXT" in ddl
+        assert "books_catalog_isbn_nonblank_check" in ddl
+        assert "books_catalog_format_check" in ddl
+        assert "ALTER TABLE books_catalog DROP COLUMN literary_form" in ddl
         assert "USING GIN (to_tsvector('simple', title))" in ddl
         assert "CREATE TABLE IF NOT EXISTS user_books" in ddl
         assert "REFERENCES users(id) ON DELETE CASCADE" in ddl
         assert "REFERENCES books_catalog(id) ON DELETE RESTRICT" in ddl
+        assert "user_books_user_id_fkey" in ddl
+        assert "user_books_book_id_fkey" in ddl
+        assert "user_books_rating_check" in ddl
         assert "JSONB" in ddl
         assert repo is not None
     assert conn.closed is True
