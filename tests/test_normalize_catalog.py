@@ -396,3 +396,73 @@ def test_build_refresh_provider_and_format_summary_conflict_line(
         tmp_path / "books.db",
     )
     assert "Skipped ISBN conflicts:  1" in rendered
+
+
+def test_normalize_catalog_refreshes_missing_page_count_without_touching_audiobooks(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "page_count_backfill.db"
+    with SQLiteBookRepository(db_path) as repo:
+        repo.save_book(
+            Book(
+                isbn="9780441172719",
+                title="Dune",
+                authors=["Frank Herbert"],
+                work_id="openlibrary:/works/OL893415W",
+                format="paperback",
+                language="en",
+                publisher="Ace",
+                page_count=None,
+            )
+        )
+        repo.save_book(
+            Book(
+                isbn="9780451524935",
+                title="1984 (Audio)",
+                authors=["George Orwell"],
+                work_id="openlibrary:/works/OL1168083W",
+                format="audiobook",
+                duration_minutes=690,
+                language="en",
+                publisher="Audible",
+                page_count=None,
+            )
+        )
+
+    provider = MappingProvider(
+        {
+            "9780441172719": Book(
+                isbn="9780441172719",
+                title="Dune",
+                authors=["Frank Herbert"],
+                work_id="openlibrary:/works/OL893415W",
+                format="paperback",
+                language="en",
+                publisher="Ace",
+                page_count=412,
+            ),
+            "9780451524935": Book(
+                isbn="9780451524935",
+                title="1984 (Audio)",
+                authors=["George Orwell"],
+                work_id="openlibrary:/works/OL1168083W",
+                format="audiobook",
+                language="en",
+                publisher="Audible",
+                page_count=328,
+            ),
+        }
+    )
+
+    summary = run_normalization(db_path, provider=provider)
+    assert summary.editions_refreshed == 1
+    assert summary.editions_updated == 1
+
+    with SQLiteBookRepository(db_path) as repo:
+        dune = repo.get_book_by_isbn("9780441172719")
+        audio = repo.get_book_by_isbn("9780451524935")
+        assert dune is not None
+        assert dune.page_count == 412
+        assert audio is not None
+        assert audio.page_count is None
+        assert audio.duration_minutes == 690

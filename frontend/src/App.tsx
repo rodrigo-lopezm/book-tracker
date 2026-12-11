@@ -110,6 +110,13 @@ export function App({ client = defaultApiClient }: AppProps) {
   const [pendingIsbns, setPendingIsbns] = useState<Set<string>>(() => new Set());
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastIdRef = useRef(0);
+  const healthyRef = useRef<boolean | null>(null);
+  const libraryAbortRef = useRef<AbortController | null>(null);
+
+  const updateHealthy = useCallback((next: boolean | null) => {
+    healthyRef.current = next;
+    setHealthy(next);
+  }, []);
 
   const showToast = useCallback((tone: "info" | "error", text: string) => {
     toastIdRef.current += 1;
@@ -125,31 +132,40 @@ export function App({ client = defaultApiClient }: AppProps) {
   }, [viewMode]);
 
   const loadLibrary = useCallback(
-    async (signal?: AbortSignal) => {
+    async (options?: { forceHealthCheck?: boolean }) => {
+      libraryAbortRef.current?.abort();
+      const controller = new AbortController();
+      libraryAbortRef.current = controller;
+      const { signal } = controller;
+
       setLoading(true);
       setError(null);
       const statusFilter = sectionToStatus(activeSection);
+      const shouldCheckHealth = options?.forceHealthCheck || healthyRef.current !== true;
 
       try {
-        const [health, booksPage] = await Promise.all([
-          client.getHealth(signal),
-          client.listBooks(
-            {
-              status: statusFilter,
-              sort_by: sort.by,
-              sort_dir: sort.dir,
-              limit: PAGE_SIZE,
-              offset,
-            },
-            signal,
-          ),
-        ]);
+        const booksPromise = client.listBooks(
+          {
+            status: statusFilter,
+            sort_by: sort.by,
+            sort_dir: sort.dir,
+            limit: PAGE_SIZE,
+            offset,
+          },
+          signal,
+        );
+        const [healthOk, booksPage] = shouldCheckHealth
+          ? await Promise.all([
+              client.getHealth(signal).then((res) => res.status === "ok"),
+              booksPromise,
+            ])
+          : [true, await booksPromise];
 
-        if (signal?.aborted) {
+        if (signal.aborted) {
           return;
         }
 
-        setHealthy(health.status === "ok");
+        updateHealthy(healthOk);
         setBooks(booksPage.items);
         setTotalBooks(booksPage.total);
         if (statusFilter === undefined) {
@@ -157,41 +173,46 @@ export function App({ client = defaultApiClient }: AppProps) {
         }
         setLoading(false);
       } catch (err) {
-        if (signal?.aborted) {
+        if (signal.aborted) {
           return;
         }
-        setHealthy(false);
+        updateHealthy(false);
         setBooks([]);
         setTotalBooks(null);
         setError(formatErrorMessage(err, "Could not reach the Book Tracker API."));
         setLoading(false);
       }
     },
-    [client, activeSection, sort.by, sort.dir, offset],
+    [client, activeSection, sort.by, sort.dir, offset, updateHealthy],
   );
 
   useEffect(() => {
     if (activeSection === "works") {
+      libraryAbortRef.current?.abort();
+      if (healthyRef.current === true) {
+        return;
+      }
       const controller = new AbortController();
       client
         .getHealth(controller.signal)
         .then((res) => {
           if (!controller.signal.aborted) {
-            setHealthy(res.status === "ok");
+            updateHealthy(res.status === "ok");
           }
         })
         .catch(() => {
           if (!controller.signal.aborted) {
-            setHealthy(false);
+            updateHealthy(false);
           }
         });
       return () => controller.abort();
     }
 
-    const controller = new AbortController();
-    void loadLibrary(controller.signal);
-    return () => controller.abort();
-  }, [activeSection, client, loadLibrary]);
+    void loadLibrary();
+    return () => {
+      libraryAbortRef.current?.abort();
+    };
+  }, [activeSection, client, loadLibrary, updateHealthy]);
 
   const handleSelectSection = useCallback((section: NavSection) => {
     setActiveSection(section);
@@ -210,6 +231,14 @@ export function App({ client = defaultApiClient }: AppProps) {
       return { by: field, dir: defaultDir };
     });
   }, []);
+
+  const reloadAfterShelfRemoval = useCallback(async () => {
+    if (books.length <= 1 && offset > 0) {
+      setOffset((prev) => Math.max(0, prev - PAGE_SIZE));
+    } else {
+      await loadLibrary();
+    }
+  }, [books.length, loadLibrary, offset]);
 
   const applyOptimisticPatch = useCallback(
     async (
@@ -245,8 +274,8 @@ export function App({ client = defaultApiClient }: AppProps) {
         const updated = await client.patchBook(isbn, patch);
         const shelfStatus = sectionToStatus(activeSection);
         if (shelfStatus !== undefined && updated.status !== shelfStatus) {
-          // Reload current filtered shelf so pagination counts remain accurate.
-          await loadLibrary();
+          // Reload or step back a page so filtered shelf pagination counts stay accurate.
+          await reloadAfterShelfRemoval();
         } else {
           setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
         }
@@ -264,7 +293,7 @@ export function App({ client = defaultApiClient }: AppProps) {
         });
       }
     },
-    [activeSection, client, loadLibrary, showToast],
+    [activeSection, client, reloadAfterShelfRemoval, showToast],
   );
 
   const handleQuickStatusChange = useCallback(
@@ -291,13 +320,13 @@ export function App({ client = defaultApiClient }: AppProps) {
       setSelectedBook(updated);
       const shelfStatus = sectionToStatus(activeSection);
       if (shelfStatus !== undefined && updated.status !== shelfStatus) {
-        await loadLibrary();
+        await reloadAfterShelfRemoval();
       } else {
         setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
       }
       showToast("info", `Saved changes to "${updated.book.title}".`);
     },
-    [activeSection, client, loadLibrary, showToast],
+    [activeSection, client, reloadAfterShelfRemoval, showToast],
   );
 
   const handleDrawerDelete = useCallback(
@@ -306,14 +335,10 @@ export function App({ client = defaultApiClient }: AppProps) {
       await client.deleteBook(isbn);
       setSelectedBook(null);
       setLibraryTotal((prev) => (prev !== null ? Math.max(0, prev - 1) : prev));
-      if (books.length <= 1 && offset > 0) {
-        setOffset((prev) => Math.max(0, prev - PAGE_SIZE));
-      } else {
-        await loadLibrary();
-      }
+      await reloadAfterShelfRemoval();
       showToast("info", `Removed "${deletedTitle}" from your library.`);
     },
-    [books.length, client, loadLibrary, offset, selectedBook, showToast],
+    [client, reloadAfterShelfRemoval, selectedBook, showToast],
   );
 
   const hasPrev = offset > 0;
@@ -432,7 +457,7 @@ export function App({ client = defaultApiClient }: AppProps) {
                 {/* Refresh */}
                 <button
                   type="button"
-                  onClick={() => void loadLibrary()}
+                  onClick={() => void loadLibrary({ forceHealthCheck: true })}
                   disabled={loading}
                   aria-label="Refresh library"
                   className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary hover:text-light-primary dark:hover:text-dark-primary disabled:opacity-50 transition-colors duration-state-change"

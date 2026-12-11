@@ -54,6 +54,8 @@ export function StarRating({
           disabled={!interactive}
           onClick={(event) => handleSelect(event, 0)}
           onMouseEnter={() => interactive && setHoverValue(0)}
+          onFocus={() => interactive && setHoverValue(0)}
+          onBlur={() => setHoverValue(null)}
           aria-label={
             value === 0
               ? `${labelPrefix}: clear 0 star rating`

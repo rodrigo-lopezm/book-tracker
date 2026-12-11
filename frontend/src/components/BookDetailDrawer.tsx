@@ -49,6 +49,8 @@ export function BookDetailDrawer({
     setRereads(String(book.rereads));
     setReadDate(book.read_date ?? "");
     setNotes(book.notes ?? "");
+    setSaving(false);
+    setDeleting(false);
     setConfirmingDelete(false);
     setFormError(null);
   }, [book]);
@@ -116,6 +118,7 @@ export function BookDetailDrawer({
       await onDelete(isbn);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Could not remove book.");
+    } finally {
       setDeleting(false);
     }
   };

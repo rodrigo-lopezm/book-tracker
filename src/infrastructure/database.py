@@ -1776,6 +1776,7 @@ class SQLiteBookRepository:
                 needs_refresh = (
                     normalized.work_id is None
                     or normalized.format is None
+                    or (normalized.page_count is None and normalized.duration_minutes is None)
                     or normalized.language is None
                     or normalized.publisher is None
                 )
@@ -1812,6 +1813,7 @@ class SQLiteBookRepository:
                 publish_date = normalized.publish_date
                 literary_form = normalized.literary_form
                 book_format = normalized.format
+                page_count = normalized.page_count
                 language = normalized.language
                 publisher = normalized.publisher
                 cover_url = normalized.cover_url
@@ -1839,6 +1841,15 @@ class SQLiteBookRepository:
                     if book_format is None and clean_fetched.format is not None:
                         book_format = clean_fetched.format
                         refreshed = True
+                    if (
+                        page_count is None
+                        and normalized.duration_minutes is None
+                        and isinstance(clean_fetched.page_count, int)
+                        and not isinstance(clean_fetched.page_count, bool)
+                        and clean_fetched.page_count > 0
+                    ):
+                        page_count = clean_fetched.page_count
+                        refreshed = True
                     if language is None and clean_fetched.language is not None:
                         language = clean_fetched.language
                         refreshed = True
@@ -1863,6 +1874,7 @@ class SQLiteBookRepository:
                     or genres_json != row["genres"]
                     or publish_date != row["publish_date"]
                     or book_format != row["format"]
+                    or page_count != row["page_count"]
                     or language != row["language"]
                     or publisher != row["publisher"]
                     or cover_url != row["cover_url"]
@@ -1877,6 +1889,7 @@ class SQLiteBookRepository:
                             genres = ?,
                             publish_date = ?,
                             format = ?,
+                            page_count = ?,
                             language = ?,
                             publisher = ?,
                             cover_url = ?
@@ -1889,6 +1902,7 @@ class SQLiteBookRepository:
                             genres_json,
                             publish_date,
                             book_format,
+                            page_count,
                             language,
                             publisher,
                             cover_url,
