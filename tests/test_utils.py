@@ -9,6 +9,7 @@ from src.core.utils import clean_isbn, to_isbn13, validate_isbn
         ("978-0-04-440337-1", "9780044403371"),
         (" 044-117 271-7 ", "0441172717"),
         ("080442957x", "080442957X"),
+        ("\t978-0-04\u00a0440337-1\n", "9780044403371"),
     ],
 )
 def test_clean_isbn(raw, expected):
@@ -17,7 +18,13 @@ def test_clean_isbn(raw, expected):
 
 @pytest.mark.parametrize(
     "isbn",
-    ["978-0-04-440337-1", "044-117 271-7", "080442957X", "080442957x"],
+    [
+        "978-0-04-440337-1",
+        "044-117 271-7",
+        "080442957X",
+        "080442957x",
+        "\t978-0-04\u00a0440337-1\n",
+    ],
 )
 def test_validate_isbn_accepts_valid_isbn(isbn):
     assert validate_isbn(isbn)

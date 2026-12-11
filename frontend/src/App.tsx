@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, BookTrackerApiClient, apiClient as defaultApiClient } from "./api/client";
+import { AddBookModal } from "./components/AddBookModal";
 import { AppShell, type NavSection } from "./components/AppShell";
 import { BookDetailDrawer } from "./components/BookDetailDrawer";
 import { BookGrid } from "./components/BookGrid";
 import { BookTable } from "./components/BookTable";
+import { FilterBar } from "./components/FilterBar";
 import { Toast, type ToastMessage } from "./components/Toast";
 import { WorksView } from "./components/WorksView";
 import { useTheme } from "./hooks/useTheme";
@@ -15,6 +17,11 @@ import type {
   UserBookResponse,
   UserBookSortField,
 } from "./types/api";
+import {
+  EMPTY_LIBRARY_FILTERS,
+  type LibraryFilters,
+  countActiveFilters,
+} from "./utils/filters";
 import { SORT_FIELD_LABELS, formatRatingOutOfFive } from "./utils/formatters";
 
 export interface AppProps {
@@ -25,6 +32,7 @@ type ViewMode = "grid" | "table";
 
 const VIEW_MODE_STORAGE_KEY = "book-tracker-view-mode";
 const PAGE_SIZE = 12;
+const SEARCH_DEBOUNCE_MS = 300;
 
 const SORT_FIELDS: readonly UserBookSortField[] = [
   "title",
@@ -99,6 +107,12 @@ export function App({ client = defaultApiClient }: AppProps) {
   });
   const [offset, setOffset] = useState(0);
 
+  const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [filters, setFilters] = useState<LibraryFilters>(EMPTY_LIBRARY_FILTERS);
+  const [debouncedAuthor, setDebouncedAuthor] = useState("");
+  const [addBookOpen, setAddBookOpen] = useState(false);
+
   const [healthy, setHealthy] = useState<boolean | null>(null);
   const [books, setBooks] = useState<UserBookResponse[]>([]);
   const [totalBooks, setTotalBooks] = useState<number | null>(null);
@@ -107,7 +121,7 @@ export function App({ client = defaultApiClient }: AppProps) {
   const [error, setError] = useState<string | null>(null);
 
   const [selectedBook, setSelectedBook] = useState<UserBookResponse | null>(null);
-  const [pendingIsbns, setPendingIsbns] = useState<Set<string>>(() => new Set());
+  const [pendingRecordIds, setPendingRecordIds] = useState<Set<number>>(() => new Set());
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastIdRef = useRef(0);
   const healthyRef = useRef<boolean | null>(null);
@@ -131,6 +145,43 @@ export function App({ client = defaultApiClient }: AppProps) {
     }
   }, [viewMode]);
 
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed === debouncedSearch) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(trimmed);
+      setOffset(0);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, debouncedSearch]);
+
+  useEffect(() => {
+    const trimmed = filters.author.trim();
+    if (trimmed === debouncedAuthor) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedAuthor(trimmed);
+      setOffset(0);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [filters.author, debouncedAuthor]);
+
+  const effectiveStatus: ReadingStatus | undefined =
+    sectionToStatus(activeSection) ?? (filters.status || undefined);
+
+  const isUnfilteredLibrary =
+    activeSection === "library" &&
+    !debouncedSearch &&
+    !debouncedAuthor &&
+    !filters.genre &&
+    filters.minRating === null &&
+    !filters.format &&
+    !filters.literaryForm &&
+    !filters.status;
+
   const loadLibrary = useCallback(
     async (options?: { forceHealthCheck?: boolean }) => {
       libraryAbortRef.current?.abort();
@@ -140,13 +191,18 @@ export function App({ client = defaultApiClient }: AppProps) {
 
       setLoading(true);
       setError(null);
-      const statusFilter = sectionToStatus(activeSection);
       const shouldCheckHealth = options?.forceHealthCheck || healthyRef.current !== true;
 
       try {
         const booksPromise = client.listBooks(
           {
-            status: statusFilter,
+            q: debouncedSearch || undefined,
+            author: debouncedAuthor || undefined,
+            genre: filters.genre || undefined,
+            status: effectiveStatus,
+            min_rating: filters.minRating ?? undefined,
+            format: filters.format || undefined,
+            literary_form: filters.literaryForm || undefined,
             sort_by: sort.by,
             sort_dir: sort.dir,
             limit: PAGE_SIZE,
@@ -168,7 +224,7 @@ export function App({ client = defaultApiClient }: AppProps) {
         updateHealthy(healthOk);
         setBooks(booksPage.items);
         setTotalBooks(booksPage.total);
-        if (statusFilter === undefined) {
+        if (isUnfilteredLibrary) {
           setLibraryTotal(booksPage.total);
         }
         setLoading(false);
@@ -183,7 +239,21 @@ export function App({ client = defaultApiClient }: AppProps) {
         setLoading(false);
       }
     },
-    [client, activeSection, sort.by, sort.dir, offset, updateHealthy],
+    [
+      client,
+      debouncedSearch,
+      debouncedAuthor,
+      filters.genre,
+      filters.minRating,
+      filters.format,
+      filters.literaryForm,
+      effectiveStatus,
+      sort.by,
+      sort.dir,
+      offset,
+      isUnfilteredLibrary,
+      updateHealthy,
+    ],
   );
 
   useEffect(() => {
@@ -220,6 +290,30 @@ export function App({ client = defaultApiClient }: AppProps) {
     setSelectedBook(null);
   }, []);
 
+  const handleSearchChange = useCallback(
+    (value: string) => {
+      setSearchQuery(value);
+      if (value.trim().length > 0 && activeSection === "works") {
+        setActiveSection("library");
+        setOffset(0);
+      }
+    },
+    [activeSection],
+  );
+
+  const handleFiltersChange = useCallback((next: LibraryFilters) => {
+    setFilters(next);
+    setOffset(0);
+  }, []);
+
+  const handleClearAllFilters = useCallback(() => {
+    setSearchQuery("");
+    setDebouncedSearch("");
+    setFilters(EMPTY_LIBRARY_FILTERS);
+    setDebouncedAuthor("");
+    setOffset(0);
+  }, []);
+
   const handleSortFieldToggle = useCallback((field: UserBookSortField) => {
     setOffset(0);
     setSort((current) => {
@@ -240,18 +334,29 @@ export function App({ client = defaultApiClient }: AppProps) {
     }
   }, [books.length, loadLibrary, offset]);
 
+  const violatesActiveViewFilters = useCallback(
+    (updated: UserBookResponse): boolean => {
+      if (effectiveStatus !== undefined && updated.status !== effectiveStatus) {
+        return true;
+      }
+      if (
+        filters.minRating !== null &&
+        (updated.rating === null || updated.rating < filters.minRating)
+      ) {
+        return true;
+      }
+      return false;
+    },
+    [effectiveStatus, filters.minRating],
+  );
+
   const applyOptimisticPatch = useCallback(
     async (
       item: UserBookResponse,
       patch: PatchUserBookRequest,
       successLabel: string,
     ) => {
-      const isbn = item.book.isbn;
-      if (!isbn) {
-        showToast("error", "Editing books without an ISBN will be enabled in Increment 6.3.");
-        return;
-      }
-
+      const recordId = item.id;
       const previousItem = item;
       const optimisticItem: UserBookResponse = {
         ...item,
@@ -262,19 +367,17 @@ export function App({ client = defaultApiClient }: AppProps) {
         read_date: patch.read_date !== undefined ? patch.read_date : item.read_date,
       };
 
-      setBooks((prev) => prev.map((entry) => (entry.id === item.id ? optimisticItem : entry)));
-      setSelectedBook((prev) => (prev && prev.id === item.id ? optimisticItem : prev));
-      setPendingIsbns((prev) => {
+      setBooks((prev) => prev.map((entry) => (entry.id === recordId ? optimisticItem : entry)));
+      setSelectedBook((prev) => (prev && prev.id === recordId ? optimisticItem : prev));
+      setPendingRecordIds((prev) => {
         const next = new Set(prev);
-        next.add(isbn);
+        next.add(recordId);
         return next;
       });
 
       try {
-        const updated = await client.patchBook(isbn, patch);
-        const shelfStatus = sectionToStatus(activeSection);
-        if (shelfStatus !== undefined && updated.status !== shelfStatus) {
-          // Reload or step back a page so filtered shelf pagination counts stay accurate.
+        const updated = await client.patchBookRecord(recordId, patch);
+        if (violatesActiveViewFilters(updated)) {
           await reloadAfterShelfRemoval();
         } else {
           setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
@@ -282,18 +385,18 @@ export function App({ client = defaultApiClient }: AppProps) {
         setSelectedBook((prev) => (prev && prev.id === updated.id ? updated : prev));
         showToast("info", successLabel);
       } catch (err) {
-        setBooks((prev) => prev.map((entry) => (entry.id === item.id ? previousItem : entry)));
-        setSelectedBook((prev) => (prev && prev.id === item.id ? previousItem : prev));
+        setBooks((prev) => prev.map((entry) => (entry.id === recordId ? previousItem : entry)));
+        setSelectedBook((prev) => (prev && prev.id === recordId ? previousItem : prev));
         showToast("error", `Update failed — reverted: ${formatErrorMessage(err, "Network error")}`);
       } finally {
-        setPendingIsbns((prev) => {
+        setPendingRecordIds((prev) => {
           const next = new Set(prev);
-          next.delete(isbn);
+          next.delete(recordId);
           return next;
         });
       }
     },
-    [activeSection, client, reloadAfterShelfRemoval, showToast],
+    [client, reloadAfterShelfRemoval, showToast, violatesActiveViewFilters],
   );
 
   const handleQuickStatusChange = useCallback(
@@ -315,24 +418,23 @@ export function App({ client = defaultApiClient }: AppProps) {
   );
 
   const handleDrawerSave = useCallback(
-    async (isbn: string, patch: PatchUserBookRequest) => {
-      const updated = await client.patchBook(isbn, patch);
+    async (recordId: number, patch: PatchUserBookRequest) => {
+      const updated = await client.patchBookRecord(recordId, patch);
       setSelectedBook(updated);
-      const shelfStatus = sectionToStatus(activeSection);
-      if (shelfStatus !== undefined && updated.status !== shelfStatus) {
+      if (violatesActiveViewFilters(updated)) {
         await reloadAfterShelfRemoval();
       } else {
         setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
       }
       showToast("info", `Saved changes to "${updated.book.title}".`);
     },
-    [activeSection, client, reloadAfterShelfRemoval, showToast],
+    [client, reloadAfterShelfRemoval, showToast, violatesActiveViewFilters],
   );
 
   const handleDrawerDelete = useCallback(
-    async (isbn: string) => {
-      const deletedTitle = selectedBook?.book.title ?? isbn;
-      await client.deleteBook(isbn);
+    async (recordId: number) => {
+      const deletedTitle = selectedBook?.book.title ?? `Record #${recordId}`;
+      await client.deleteBookRecord(recordId);
       setSelectedBook(null);
       setLibraryTotal((prev) => (prev !== null ? Math.max(0, prev - 1) : prev));
       await reloadAfterShelfRemoval();
@@ -341,15 +443,46 @@ export function App({ client = defaultApiClient }: AppProps) {
     [client, reloadAfterShelfRemoval, selectedBook, showToast],
   );
 
+  const handleBookAdded = useCallback(
+    (record: UserBookResponse, wasAlreadyTracked: boolean) => {
+      if (!wasAlreadyTracked) {
+        setLibraryTotal((prev) => (prev !== null ? prev + 1 : prev));
+      }
+      showToast(
+        "info",
+        wasAlreadyTracked
+          ? `Updated "${record.book.title}" in your library.`
+          : `Added "${record.book.title}" to your library.`,
+      );
+      if (activeSection === "works") {
+        setActiveSection("library");
+        setOffset(0);
+      } else if (offset !== 0) {
+        setOffset(0);
+      } else {
+        void loadLibrary();
+      }
+    },
+    [activeSection, loadLibrary, offset, showToast],
+  );
+
   const hasPrev = offset > 0;
   const hasNext = totalBooks !== null && offset + books.length < totalBooks;
   const currentHeading =
     activeSection === "works" ? null : SECTION_HEADINGS[activeSection];
+  const activeFilterCount = countActiveFilters(
+    filters,
+    activeSection === "library",
+    searchQuery.trim().length > 0,
+  );
 
   return (
     <AppShell
       activeSection={activeSection}
       onSelectSection={handleSelectSection}
+      searchQuery={searchQuery}
+      onSearchChange={handleSearchChange}
+      onOpenAddBook={() => setAddBookOpen(true)}
       isDark={isDark}
       onToggleTheme={toggleTheme}
       apiHealthy={healthy}
@@ -468,6 +601,15 @@ export function App({ client = defaultApiClient }: AppProps) {
                 </button>
               </div>
             </div>
+
+            {/* Combined Filter Bar */}
+            <FilterBar
+              filters={filters}
+              showStatusFilter={activeSection === "library"}
+              hasSearchQuery={searchQuery.trim().length > 0}
+              onChange={handleFiltersChange}
+              onClearAll={handleClearAllFilters}
+            />
           </section>
 
           {/* Loading State */}
@@ -505,21 +647,46 @@ export function App({ client = defaultApiClient }: AppProps) {
 
           {/* Empty State */}
           {!loading && !error && books.length === 0 && (
-            <section className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl text-center flex flex-col items-center gap-gutter-sm">
+            <section className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl text-center flex flex-col items-center gap-gutter-md">
               <span
                 aria-hidden="true"
                 className="material-symbols-outlined text-[36px] text-light-primary dark:text-dark-primary"
               >
-                menu_book
+                {activeFilterCount > 0 ? "search_off" : "menu_book"}
               </span>
               <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
-                No books on this shelf yet
+                {activeFilterCount > 0 ? "No matching books found" : "No books on this shelf yet"}
               </h2>
               <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md">
-                {activeSection === "library"
-                  ? "Track books via the CLI or API—ISBN lookup and manual entry UI flows are coming next in Increment 6.3."
-                  : "Switch to Library to browse all tracked books or update a book's reading status."}
+                {activeFilterCount > 0
+                  ? "Try adjusting your search query or clearing one or more active filters."
+                  : activeSection === "library"
+                    ? "Start your personal library by looking up an ISBN or adding an edition manually."
+                    : "Switch to Library to browse all tracked books, update a book's status, or add a new book."}
               </p>
+              {activeFilterCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={handleClearAllFilters}
+                  className="inline-flex items-center gap-1.5 px-gutter-lg py-gutter-sm rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-lg transition-colors duration-state-change"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                    filter_alt_off
+                  </span>
+                  <span>Clear filters</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAddBookOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container font-label text-label-lg transition-colors duration-state-change"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                    add
+                  </span>
+                  <span>Add your first book</span>
+                </button>
+              )}
             </section>
           )}
 
@@ -529,7 +696,7 @@ export function App({ client = defaultApiClient }: AppProps) {
               {viewMode === "grid" ? (
                 <BookGrid
                   books={books}
-                  pendingIsbns={pendingIsbns}
+                  pendingRecordIds={pendingRecordIds}
                   onSelectBook={setSelectedBook}
                   onQuickStatusChange={handleQuickStatusChange}
                   onQuickRatingChange={handleQuickRatingChange}
@@ -539,7 +706,7 @@ export function App({ client = defaultApiClient }: AppProps) {
                   books={books}
                   sortBy={sort.by}
                   sortDir={sort.dir}
-                  pendingIsbns={pendingIsbns}
+                  pendingRecordIds={pendingRecordIds}
                   onSortChange={handleSortFieldToggle}
                   onSelectBook={setSelectedBook}
                   onQuickStatusChange={handleQuickStatusChange}
@@ -589,6 +756,15 @@ export function App({ client = defaultApiClient }: AppProps) {
         onClose={() => setSelectedBook(null)}
         onSave={handleDrawerSave}
         onDelete={handleDrawerDelete}
+      />
+
+      {/* Add Book Modal (ISBN lookup + Manual / No-ISBN entry) */}
+      <AddBookModal
+        open={addBookOpen}
+        client={client}
+        defaultStatus={sectionToStatus(activeSection) ?? "to_read"}
+        onClose={() => setAddBookOpen(false)}
+        onBookAdded={handleBookAdded}
       />
 
       {/* Feedback & Rollback Toast */}

@@ -1,6 +1,5 @@
 def clean_isbn(raw_isbn: str) -> str:
-    raw_isbn = raw_isbn.strip()
-    return raw_isbn.replace("-", "").replace(" ", "").upper()
+    return "".join(raw_isbn.split()).replace("-", "").upper()
 
 
 def _validate_isbn10(isbn: str) -> bool:

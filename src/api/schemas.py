@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Generic, Literal, TypeVar
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from src.core.models import (
     Book,
@@ -15,11 +15,11 @@ from src.core.models import (
     Work,
     WorkRanking,
 )
-from src.core.utils import to_isbn13, validate_isbn
 from src.core.validators import (
     validate_book_format,
     validate_duration_minutes,
     validate_literary_form,
+    validate_optional_isbn,
     validate_page_count,
     validate_rating,
     validate_read_date,
@@ -165,6 +165,13 @@ class UserBookResponse(BaseModel):
         )
 
 
+class BookLookupResponse(BaseModel):
+    book: BookResponse
+    in_local_catalog: bool
+    already_tracked: bool
+    existing_record: UserBookResponse | None = None
+
+
 class WorkResponse(BaseModel):
     id: int
     canonical_title: str
@@ -282,8 +289,8 @@ class PatchUserBookRequest(BaseModel):
 
 
 class TrackBookRequest(UpdateUserBookRequest):
-    isbn: str
-    # Optional manual fallback metadata used only when local catalog & external providers miss.
+    isbn: str | None = None
+    # Manual metadata: required (`title`) when `isbn` is omitted, or fallback when lookup misses.
     title: str | None = Field(default=None, max_length=MAX_TITLE_LENGTH)
     authors: list[str] | None = None
     genres: list[str] | None = None
@@ -298,10 +305,8 @@ class TrackBookRequest(UpdateUserBookRequest):
 
     @field_validator("isbn", mode="before")
     @classmethod
-    def _check_isbn(cls, value: object) -> str:
-        if not isinstance(value, str) or not validate_isbn(value):
-            raise ValueError("ISBN must be a valid ISBN-10 or ISBN-13.")
-        return to_isbn13(value)
+    def _check_isbn(cls, value: object) -> str | None:
+        return validate_optional_isbn(value)  # type: ignore[arg-type]
 
     @field_validator("authors", mode="before")
     @classmethod
@@ -337,6 +342,12 @@ class TrackBookRequest(UpdateUserBookRequest):
     @classmethod
     def _check_cover_url(cls, value: object) -> str | None:
         return _validate_cover_url(value)
+
+    @model_validator(mode="after")
+    def _check_isbn_or_title(self) -> TrackBookRequest:
+        if self.isbn is None and (self.title is None or not self.title.strip()):
+            raise ValueError("A non-empty title is required when isbn is not provided.")
+        return self
 
 
 class LinkEditionWorkRequest(BaseModel):

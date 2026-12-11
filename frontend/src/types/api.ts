@@ -68,6 +68,13 @@ export interface UserBookResponse {
   read_date: string | null;
 }
 
+export interface BookLookupResponse {
+  book: BookResponse;
+  in_local_catalog: boolean;
+  already_tracked: boolean;
+  existing_record: UserBookResponse | null;
+}
+
 export interface WorkResponse {
   id: number;
   canonical_title: string;
@@ -131,7 +138,7 @@ export interface PatchUserBookRequest {
 }
 
 export interface TrackBookRequest extends Partial<UpdateUserBookRequest> {
-  isbn: string;
+  isbn?: string | null;
   title?: string | null;
   authors?: string[] | null;
   genres?: string[] | null;

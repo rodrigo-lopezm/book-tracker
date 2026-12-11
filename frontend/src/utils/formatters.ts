@@ -21,6 +21,14 @@ export const STATUS_LABELS: Record<ReadingStatus, string> = {
   abandoned: "Abandoned",
 };
 
+export const FORMAT_OPTIONS: readonly BookFormat[] = [
+  "paperback",
+  "hardcover",
+  "ebook",
+  "audiobook",
+  "other",
+] as const;
+
 export const FORMAT_LABELS: Record<BookFormat, string> = {
   paperback: "Paperback",
   hardcover: "Hardcover",
@@ -28,6 +36,18 @@ export const FORMAT_LABELS: Record<BookFormat, string> = {
   audiobook: "Audiobook",
   other: "Other",
 };
+
+export const LITERARY_FORM_OPTIONS: readonly LiteraryForm[] = [
+  "novel",
+  "short_stories",
+  "poetry",
+  "essay",
+  "drama",
+  "graphic_novel",
+  "biography",
+  "non_fiction",
+  "other",
+] as const;
 
 export const LITERARY_FORM_LABELS: Record<LiteraryForm, string> = {
   novel: "Novel",
@@ -40,6 +60,23 @@ export const LITERARY_FORM_LABELS: Record<LiteraryForm, string> = {
   non_fiction: "Non-Fiction",
   other: "Other",
 };
+
+/** Canonical genre buckets matching src/core/normalizers.py. */
+export const CANONICAL_GENRES: readonly string[] = [
+  "Classics",
+  "Fantasy",
+  "Fiction",
+  "Finance & Business",
+  "History & Biography",
+  "Horror & Dark",
+  "Mystery & Thriller",
+  "Non-Fiction",
+  "Romance",
+  "Science Fiction",
+  "Technology",
+  "Young Adult",
+  "Other",
+] as const;
 
 export const SOURCE_LABELS: Record<CatalogSource, string> = {
   open_library: "Open Library",

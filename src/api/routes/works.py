@@ -23,11 +23,12 @@ UserIdDep = Annotated[str, Depends(get_current_user_id)]
 @router.get("", response_model=PaginatedResponse[WorkResponse])
 def list_works(
     repository: RepositoryDep,
+    user_id: UserIdDep,
     q: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> PaginatedResponse[WorkResponse]:
-    items, total = repository.query_works(q=q, limit=limit, offset=offset)
+    items, total = repository.query_works(q=q, user_id=user_id, limit=limit, offset=offset)
     return PaginatedResponse[WorkResponse](
         items=[WorkResponse.from_domain(work) for work in items],
         total=total,
@@ -56,6 +57,7 @@ def list_work_rankings(
 def list_work_editions(
     work_id: int,
     repository: RepositoryDep,
+    user_id: UserIdDep,
 ) -> list[BookResponse]:
     if work_id <= 0:
         raise HTTPException(
@@ -68,7 +70,13 @@ def list_work_editions(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Work {work_id} not found.",
         )
-    return [BookResponse.from_domain(book) for book in repository.get_work_editions(work_id)]
+    editions = repository.get_work_editions(work_id, user_id=user_id)
+    if not editions and repository.get_work_editions(work_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Work {work_id} not found.",
+        )
+    return [BookResponse.from_domain(book) for book in editions]
 
 
 @router.post("/merge", response_model=WorkResponse)

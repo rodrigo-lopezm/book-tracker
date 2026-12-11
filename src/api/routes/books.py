@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 
 from src.api.dependencies import get_current_user_id, get_external_provider, get_repository
 from src.api.schemas import (
+    BookLookupResponse,
+    BookResponse,
     LinkEditionWorkRequest,
     PaginatedResponse,
     PatchUserBookRequest,
@@ -37,6 +39,7 @@ router = APIRouter(prefix="/api/books", tags=["books"])
 RepositoryDep = Annotated[BookRepository, Depends(get_repository)]
 ProviderDep = Annotated[BookProvider, Depends(get_external_provider)]
 UserIdDep = Annotated[str, Depends(get_current_user_id)]
+RecordIdPath = Annotated[int, Path(ge=1)]
 
 
 def _require_valid_isbn(isbn: str) -> str:
@@ -46,6 +49,24 @@ def _require_valid_isbn(isbn: str) -> str:
             detail=f"Invalid ISBN: {isbn!r}. Expected a valid ISBN-10 or ISBN-13.",
         )
     return to_isbn13(isbn)
+
+
+def _fetch_verified_external_book(
+    external_provider: BookProvider, canonical_isbn: str
+) -> Book | None:
+    fetched = external_provider.get_by_isbn(canonical_isbn)
+    if fetched is None:
+        return None
+    if (
+        fetched.isbn is None
+        or not validate_isbn(fetched.isbn)
+        or to_isbn13(fetched.isbn) != canonical_isbn
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="External book provider returned a mismatched ISBN.",
+        )
+    return normalize_book(fetched)
 
 
 @router.get("", response_model=PaginatedResponse[UserBookResponse])
@@ -120,6 +141,126 @@ def list_books(
     )
 
 
+@router.get("/lookup/{isbn}", response_model=BookLookupResponse)
+def lookup_book(
+    isbn: str,
+    repository: RepositoryDep,
+    external_provider: ProviderDep,
+    user_id: UserIdDep,
+) -> BookLookupResponse:
+    canonical_isbn = _require_valid_isbn(isbn)
+    existing_record = repository.get_user_book_by_isbn(user_id, canonical_isbn)
+    local_book = repository.get_book_by_isbn(canonical_isbn)
+    if local_book is not None:
+        return BookLookupResponse(
+            book=BookResponse.from_domain(local_book),
+            in_local_catalog=True,
+            already_tracked=existing_record is not None,
+            existing_record=(
+                UserBookResponse.from_domain(existing_record)
+                if existing_record is not None
+                else None
+            ),
+        )
+
+    fetched = _fetch_verified_external_book(external_provider, canonical_isbn)
+    if fetched is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=(
+                f"Book not found for ISBN {canonical_isbn} in local catalog or external providers."
+            ),
+        )
+
+    return BookLookupResponse(
+        book=BookResponse.from_domain(fetched),
+        in_local_catalog=False,
+        already_tracked=existing_record is not None,
+        existing_record=(
+            UserBookResponse.from_domain(existing_record) if existing_record is not None else None
+        ),
+    )
+
+
+@router.get("/records/{record_id}", response_model=UserBookResponse)
+def get_book_record(
+    record_id: RecordIdPath,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> UserBookResponse:
+    record = repository.get_user_book_by_id(user_id, record_id)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    return UserBookResponse.from_domain(record)
+
+
+@router.put("/records/{record_id}", response_model=UserBookResponse)
+def update_book_record(
+    record_id: RecordIdPath,
+    payload: UpdateUserBookRequest,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> UserBookResponse:
+    updated = repository.update_user_book_by_id(
+        user_id=user_id,
+        record_id=record_id,
+        status=payload.status,
+        rating=payload.rating,
+        rereads=payload.rereads,
+        notes=payload.notes,
+        read_date=payload.read_date,
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    return UserBookResponse.from_domain(updated)
+
+
+@router.patch("/records/{record_id}", response_model=UserBookResponse)
+def patch_book_record(
+    record_id: RecordIdPath,
+    payload: PatchUserBookRequest,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> UserBookResponse:
+    fields = payload.model_fields_set
+    updated = repository.patch_user_book_by_id(
+        user_id=user_id,
+        record_id=record_id,
+        status=payload.status if "status" in fields and payload.status is not None else UNSET,
+        rating=payload.rating if "rating" in fields else UNSET,
+        rereads=payload.rereads if "rereads" in fields and payload.rereads is not None else UNSET,
+        notes=payload.notes if "notes" in fields else UNSET,
+        read_date=payload.read_date if "read_date" in fields else UNSET,
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    return UserBookResponse.from_domain(updated)
+
+
+@router.delete("/records/{record_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_book_record(
+    record_id: RecordIdPath,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> Response:
+    deleted = repository.delete_user_book_by_id(user_id, record_id)
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/{isbn}", response_model=UserBookResponse)
 def get_book(
     isbn: str,
@@ -145,22 +286,51 @@ def track_book(
     user_id: UserIdDep,
 ) -> UserBookResponse:
     canonical_isbn = payload.isbn
+    if canonical_isbn is None:
+        assert payload.title is not None  # Enforced by TrackBookRequest model validator.
+        manual_book = normalize_book(
+            Book(
+                isbn=None,
+                title=payload.title,
+                authors=list(payload.authors or []),
+                genres=payload.genres,
+                publish_date=payload.publish_date,
+                literary_form=payload.literary_form,
+                format=payload.format,
+                page_count=payload.page_count,
+                duration_minutes=payload.duration_minutes,
+                language=payload.language,
+                publisher=payload.publisher,
+                cover_url=payload.cover_url,
+                source="manual",
+                created_by_user_id=user_id,
+            )
+        )
+        book_id = repository.save_book(manual_book)
+        record_id = repository.save_user_book(
+            user_id=user_id,
+            book_id=book_id,
+            status=payload.status,
+            rating=payload.rating,
+            rereads=payload.rereads,
+            notes=payload.notes,
+            read_date=payload.read_date,
+        )
+        saved = repository.get_user_book_by_id(user_id, record_id)
+        if saved is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Saved reading record could not be reloaded.",
+            )
+        response.status_code = status.HTTP_201_CREATED
+        return UserBookResponse.from_domain(saved)
+
     existing_catalog_book = repository.get_book_by_isbn(canonical_isbn)
     if existing_catalog_book is not None:
         book_id = repository.save_book(existing_catalog_book)
     else:
-        fetched = external_provider.get_by_isbn(canonical_isbn)
-        if fetched is not None:
-            if (
-                fetched.isbn is None
-                or not validate_isbn(fetched.isbn)
-                or to_isbn13(fetched.isbn) != canonical_isbn
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="External book provider returned a mismatched ISBN.",
-                )
-            normalized_fetched = normalize_book(fetched)
+        normalized_fetched = _fetch_verified_external_book(external_provider, canonical_isbn)
+        if normalized_fetched is not None:
             if normalized_fetched.literary_form is None and payload.literary_form is not None:
                 normalized_fetched.literary_form = payload.literary_form
             if normalized_fetched.format is None and payload.format is not None:
@@ -169,6 +339,8 @@ def track_book(
                 normalized_fetched.page_count = payload.page_count
             if normalized_fetched.duration_minutes is None and payload.duration_minutes is not None:
                 normalized_fetched.duration_minutes = payload.duration_minutes
+            if normalized_fetched.cover_url is None and payload.cover_url is not None:
+                normalized_fetched.cover_url = payload.cover_url
             book_id = repository.save_book(normalize_book(normalized_fetched))
         elif payload.title and payload.title.strip():
             manual_book = normalize_book(
