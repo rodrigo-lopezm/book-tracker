@@ -160,3 +160,120 @@ export interface MergeWorksRequest {
   source_work_id: number;
   target_work_id: number;
 }
+
+export interface AnalyticsQueryParams {
+  year?: number;
+  top_n?: number;
+}
+
+export interface AnalyticsKpisResponse {
+  total_tracked_editions: number;
+  distinct_works: number;
+  completed_editions: number;
+  completed_works: number;
+  currently_reading: number;
+  to_read: number;
+  abandoned: number;
+  total_rereads: number;
+  total_reads_including_rereads: number;
+  rated_count: number;
+  /** Mean rating on the 0–10 half-star scale, or null if no books are rated. */
+  average_rating: number | null;
+  total_pages_read: number;
+  total_audio_minutes: number;
+}
+
+export interface StatusCountResponse {
+  status: ReadingStatus;
+  count: number;
+}
+
+export interface RatingBucketResponse {
+  rating: number;
+  count: number;
+}
+
+export interface RankedEntityStatResponse {
+  name: string;
+  work_count: number;
+  completed_work_count: number;
+  average_rating: number | null;
+}
+
+export interface AnalyticsOverviewResponse {
+  available_years: number[];
+  selected_year: number | null;
+  kpis: AnalyticsKpisResponse;
+  status_breakdown: StatusCountResponse[];
+  rating_distribution: RatingBucketResponse[];
+  unrated_count: number;
+  top_genres: RankedEntityStatResponse[];
+  top_authors: RankedEntityStatResponse[];
+}
+
+export interface MonthlyPacePointResponse {
+  month: string;
+  completed_editions: number;
+  pages_read: number;
+  audio_minutes: number;
+}
+
+export interface YearlyPacePointResponse {
+  year: number;
+  completed_editions: number;
+  completed_works: number;
+  pages_read: number;
+  audio_minutes: number;
+  average_rating: number | null;
+}
+
+export interface FormatStatResponse {
+  format: string;
+  edition_count: number;
+  completed_count: number;
+  average_rating: number | null;
+  pages_read: number;
+  audio_minutes: number;
+}
+
+export interface LiteraryFormStatResponse {
+  literary_form: string;
+  work_count: number;
+  completed_work_count: number;
+  average_rating: number | null;
+}
+
+export interface LanguageStatResponse {
+  language: string;
+  edition_count: number;
+  completed_count: number;
+}
+
+export interface RereadHighlightResponse {
+  work_id: number | null;
+  title: string;
+  authors: string[];
+  total_rereads: number;
+  best_rating: number | null;
+}
+
+export interface GenreRatingInsightResponse {
+  genre: string;
+  work_count: number;
+  rated_work_count: number;
+  average_rating: number;
+}
+
+export interface AnalyticsAdvancedResponse {
+  available_years: number[];
+  selected_year: number | null;
+  monthly_pace: MonthlyPacePointResponse[];
+  undated_completed_count: number;
+  year_only_completed_count: number;
+  yearly_pace: YearlyPacePointResponse[];
+  format_breakdown: FormatStatResponse[];
+  literary_form_breakdown: LiteraryFormStatResponse[];
+  language_breakdown: LanguageStatResponse[];
+  reread_highlights: RereadHighlightResponse[];
+  genre_rating_insights: GenreRatingInsightResponse[];
+}

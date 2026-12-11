@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import { APP_NAME } from "../config";
 
-export type NavSection = "library" | "reading" | "to_read" | "completed" | "works";
+export type NavSection = "library" | "reading" | "to_read" | "completed" | "works" | "analytics";
 
 interface NavItem {
   id: NavSection;
@@ -16,6 +16,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "to_read", label: "Up Next", icon: "schedule" },
   { id: "completed", label: "Completed", icon: "check_circle" },
   { id: "works", label: "Works", icon: "workspace_premium" },
+  { id: "analytics", label: "Analytics", icon: "monitoring" },
 ];
 
 export interface AppShellProps {
