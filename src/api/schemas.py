@@ -5,6 +5,21 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from src.core.analytics import (
+    AnalyticsAdvanced,
+    AnalyticsKpis,
+    AnalyticsOverview,
+    FormatStat,
+    GenreRatingInsight,
+    LanguageStat,
+    LiteraryFormStat,
+    MonthlyPacePoint,
+    RankedEntityStat,
+    RatingBucket,
+    RereadHighlight,
+    StatusCount,
+    YearlyPacePoint,
+)
 from src.core.models import (
     Book,
     BookFormat,
@@ -367,3 +382,267 @@ class MergeWorksRequest(BaseModel):
     @classmethod
     def _check_work_ids(cls, value: object) -> int:
         return _validate_positive_work_id(value)
+
+
+class AnalyticsKpisResponse(BaseModel):
+    total_tracked_editions: int
+    distinct_works: int
+    completed_editions: int
+    completed_works: int
+    currently_reading: int
+    to_read: int
+    abandoned: int
+    total_rereads: int
+    total_reads_including_rereads: int
+    rated_count: int
+    average_rating: float | None = None
+    total_pages_read: int
+    total_audio_minutes: int
+
+    @classmethod
+    def from_domain(cls, kpis: AnalyticsKpis) -> AnalyticsKpisResponse:
+        return cls(
+            total_tracked_editions=kpis.total_tracked_editions,
+            distinct_works=kpis.distinct_works,
+            completed_editions=kpis.completed_editions,
+            completed_works=kpis.completed_works,
+            currently_reading=kpis.currently_reading,
+            to_read=kpis.to_read,
+            abandoned=kpis.abandoned,
+            total_rereads=kpis.total_rereads,
+            total_reads_including_rereads=kpis.total_reads_including_rereads,
+            rated_count=kpis.rated_count,
+            average_rating=kpis.average_rating,
+            total_pages_read=kpis.total_pages_read,
+            total_audio_minutes=kpis.total_audio_minutes,
+        )
+
+
+class StatusCountResponse(BaseModel):
+    status: ReadingStatus
+    count: int
+
+    @classmethod
+    def from_domain(cls, item: StatusCount) -> StatusCountResponse:
+        return cls(status=item.status, count=item.count)
+
+
+class RatingBucketResponse(BaseModel):
+    rating: int
+    count: int
+
+    @classmethod
+    def from_domain(cls, item: RatingBucket) -> RatingBucketResponse:
+        return cls(rating=item.rating, count=item.count)
+
+
+class RankedEntityStatResponse(BaseModel):
+    name: str
+    work_count: int
+    completed_work_count: int
+    average_rating: float | None = None
+
+    @classmethod
+    def from_domain(cls, item: RankedEntityStat) -> RankedEntityStatResponse:
+        return cls(
+            name=item.name,
+            work_count=item.work_count,
+            completed_work_count=item.completed_work_count,
+            average_rating=item.average_rating,
+        )
+
+
+class AnalyticsOverviewResponse(BaseModel):
+    available_years: list[int] = Field(default_factory=list)
+    selected_year: int | None = None
+    kpis: AnalyticsKpisResponse
+    status_breakdown: list[StatusCountResponse] = Field(default_factory=list)
+    rating_distribution: list[RatingBucketResponse] = Field(default_factory=list)
+    unrated_count: int
+    top_genres: list[RankedEntityStatResponse] = Field(default_factory=list)
+    top_authors: list[RankedEntityStatResponse] = Field(default_factory=list)
+
+    @classmethod
+    def from_domain(cls, overview: AnalyticsOverview) -> AnalyticsOverviewResponse:
+        return cls(
+            available_years=overview.available_years,
+            selected_year=overview.selected_year,
+            kpis=AnalyticsKpisResponse.from_domain(overview.kpis),
+            status_breakdown=[
+                StatusCountResponse.from_domain(item) for item in overview.status_breakdown
+            ],
+            rating_distribution=[
+                RatingBucketResponse.from_domain(item) for item in overview.rating_distribution
+            ],
+            unrated_count=overview.unrated_count,
+            top_genres=[RankedEntityStatResponse.from_domain(item) for item in overview.top_genres],
+            top_authors=[
+                RankedEntityStatResponse.from_domain(item) for item in overview.top_authors
+            ],
+        )
+
+
+class MonthlyPacePointResponse(BaseModel):
+    month: str
+    completed_editions: int
+    pages_read: int
+    audio_minutes: int
+
+    @classmethod
+    def from_domain(cls, item: MonthlyPacePoint) -> MonthlyPacePointResponse:
+        return cls(
+            month=item.month,
+            completed_editions=item.completed_editions,
+            pages_read=item.pages_read,
+            audio_minutes=item.audio_minutes,
+        )
+
+
+class YearlyPacePointResponse(BaseModel):
+    year: int
+    completed_editions: int
+    completed_works: int
+    pages_read: int
+    audio_minutes: int
+    average_rating: float | None = None
+
+    @classmethod
+    def from_domain(cls, item: YearlyPacePoint) -> YearlyPacePointResponse:
+        return cls(
+            year=item.year,
+            completed_editions=item.completed_editions,
+            completed_works=item.completed_works,
+            pages_read=item.pages_read,
+            audio_minutes=item.audio_minutes,
+            average_rating=item.average_rating,
+        )
+
+
+class FormatStatResponse(BaseModel):
+    format: str
+    edition_count: int
+    completed_count: int
+    average_rating: float | None = None
+    pages_read: int
+    audio_minutes: int
+
+    @classmethod
+    def from_domain(cls, item: FormatStat) -> FormatStatResponse:
+        return cls(
+            format=item.format,
+            edition_count=item.edition_count,
+            completed_count=item.completed_count,
+            average_rating=item.average_rating,
+            pages_read=item.pages_read,
+            audio_minutes=item.audio_minutes,
+        )
+
+
+class LiteraryFormStatResponse(BaseModel):
+    literary_form: str
+    work_count: int
+    completed_work_count: int
+    average_rating: float | None = None
+
+    @classmethod
+    def from_domain(cls, item: LiteraryFormStat) -> LiteraryFormStatResponse:
+        return cls(
+            literary_form=item.literary_form,
+            work_count=item.work_count,
+            completed_work_count=item.completed_work_count,
+            average_rating=item.average_rating,
+        )
+
+
+class LanguageStatResponse(BaseModel):
+    language: str
+    edition_count: int
+    completed_count: int
+
+    @classmethod
+    def from_domain(cls, item: LanguageStat) -> LanguageStatResponse:
+        return cls(
+            language=item.language,
+            edition_count=item.edition_count,
+            completed_count=item.completed_count,
+        )
+
+
+class RereadHighlightResponse(BaseModel):
+    work_id: int | None = None
+    title: str
+    authors: list[str] = Field(default_factory=list)
+    total_rereads: int
+    best_rating: int | None = None
+
+    @classmethod
+    def from_domain(cls, item: RereadHighlight) -> RereadHighlightResponse:
+        return cls(
+            work_id=item.work_id,
+            title=item.title,
+            authors=item.authors,
+            total_rereads=item.total_rereads,
+            best_rating=item.best_rating,
+        )
+
+
+class GenreRatingInsightResponse(BaseModel):
+    genre: str
+    work_count: int
+    rated_work_count: int
+    average_rating: float
+
+    @classmethod
+    def from_domain(cls, item: GenreRatingInsight) -> GenreRatingInsightResponse:
+        return cls(
+            genre=item.genre,
+            work_count=item.work_count,
+            rated_work_count=item.rated_work_count,
+            average_rating=item.average_rating,
+        )
+
+
+class AnalyticsAdvancedResponse(BaseModel):
+    available_years: list[int] = Field(default_factory=list)
+    selected_year: int | None = None
+    monthly_pace: list[MonthlyPacePointResponse] = Field(default_factory=list)
+    undated_completed_count: int
+    year_only_completed_count: int
+    yearly_pace: list[YearlyPacePointResponse] = Field(default_factory=list)
+    format_breakdown: list[FormatStatResponse] = Field(default_factory=list)
+    literary_form_breakdown: list[LiteraryFormStatResponse] = Field(default_factory=list)
+    language_breakdown: list[LanguageStatResponse] = Field(default_factory=list)
+    reread_highlights: list[RereadHighlightResponse] = Field(default_factory=list)
+    genre_rating_insights: list[GenreRatingInsightResponse] = Field(default_factory=list)
+
+    @classmethod
+    def from_domain(cls, advanced: AnalyticsAdvanced) -> AnalyticsAdvancedResponse:
+        return cls(
+            available_years=advanced.available_years,
+            selected_year=advanced.selected_year,
+            monthly_pace=[
+                MonthlyPacePointResponse.from_domain(item) for item in advanced.monthly_pace
+            ],
+            undated_completed_count=advanced.undated_completed_count,
+            year_only_completed_count=advanced.year_only_completed_count,
+            yearly_pace=[
+                YearlyPacePointResponse.from_domain(item) for item in advanced.yearly_pace
+            ],
+            format_breakdown=[
+                FormatStatResponse.from_domain(item) for item in advanced.format_breakdown
+            ],
+            literary_form_breakdown=[
+                LiteraryFormStatResponse.from_domain(item)
+                for item in advanced.literary_form_breakdown
+            ],
+            language_breakdown=[
+                LanguageStatResponse.from_domain(item) for item in advanced.language_breakdown
+            ],
+            reread_highlights=[
+                RereadHighlightResponse.from_domain(item) for item in advanced.reread_highlights
+            ],
+            genre_rating_insights=[
+                GenreRatingInsightResponse.from_domain(item)
+                for item in advanced.genre_rating_insights
+            ],
+        )

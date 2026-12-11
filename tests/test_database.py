@@ -1854,3 +1854,68 @@ def test_sqlite_works_visibility_isolates_private_manual_editions() -> None:
         by_title = {r.work.canonical_title: r for r in alice_rankings}
         assert by_title["Dune"].edition_count == 2
         assert by_title["Alice Secret Diary"].edition_count == 1
+
+
+def test_sqlite_list_user_analytics_entries_scoping_and_metadata() -> None:
+    with SQLiteBookRepository(":memory:") as repo:
+        dune_pb_id = repo.save_book(
+            Book(
+                isbn=SECOND_ISBN,
+                title="Dune",
+                authors=["Frank Herbert"],
+                genres=["Science Fiction"],
+                work_id="/works/OL893415W",
+                literary_form="novel",
+                format="paperback",
+                page_count=412,
+                language="en",
+                source="open_library",
+            )
+        )
+        alice_zine_id = repo.save_book(
+            Book(
+                isbn=None,
+                title="Alice Audio Essay",
+                authors=["Alice"],
+                genres=["Technology"],
+                literary_form="essay",
+                format="audiobook",
+                duration_minutes=95,
+                language="en",
+                source="manual",
+                created_by_user_id="alice",
+            )
+        )
+        repo.save_user_book(
+            "alice",
+            dune_pb_id,
+            status="completed",
+            rating=10,
+            rereads=2,
+            read_date="2025-04-10",
+        )
+        repo.save_user_book(
+            "alice",
+            alice_zine_id,
+            status="completed",
+            rating=8,
+            rereads=0,
+            read_date="2025",
+        )
+        repo.save_user_book("bob", dune_pb_id, status="to_read")
+
+        alice_entries = repo.list_user_analytics_entries("alice")
+        assert len(alice_entries) == 2
+        assert alice_entries[0].work_title == "Dune"
+        assert alice_entries[0].work_id is not None
+        assert alice_entries[0].page_count == 412
+        assert alice_entries[0].rereads == 2
+        assert alice_entries[1].work_title == "Alice Audio Essay"
+        assert alice_entries[1].duration_minutes == 95
+        assert alice_entries[1].book_format == "audiobook"
+        assert alice_entries[1].work_literary_form == "essay"
+
+        bob_entries = repo.list_user_analytics_entries("bob")
+        assert len(bob_entries) == 1
+        assert bob_entries[0].work_title == "Dune"
+        assert bob_entries[0].status == "to_read"

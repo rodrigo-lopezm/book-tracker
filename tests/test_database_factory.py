@@ -960,3 +960,42 @@ def test_postgres_works_visibility_scoping_contract() -> None:
     paged_rank_sql, paged_rank_params = conn.executed[5]
     assert "bc_all.created_by_user_id IS NULL OR bc_all.created_by_user_id = %s" in paged_rank_sql
     assert paged_rank_params == ("bob", "bob", 5, 0)
+
+
+def test_postgres_list_user_analytics_entries_contract() -> None:
+    analytics_row = {
+        "user_book_id": 7,
+        "status": "completed",
+        "rating": 9,
+        "rereads": 1,
+        "read_date": "2025-05-12",
+        "work_id": 10,
+        "work_title": "Dune",
+        "work_authors": ["Frank Herbert"],
+        "book_authors": ["Frank Herbert"],
+        "work_genres": ["Science Fiction"],
+        "book_genres": ["Science Fiction"],
+        "work_literary_form": "novel",
+        "book_format": "paperback",
+        "page_count": 412,
+        "duration_minutes": None,
+        "language": "en",
+    }
+    conn = FakePostgresConnection(responses=[FakePostgresCursor(fetchall_result=[analytics_row])])
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    entries = repo.list_user_analytics_entries("alice")
+    assert len(entries) == 1
+    assert entries[0].record_id == 7
+    assert entries[0].work_id == 10
+    assert entries[0].work_title == "Dune"
+    assert entries[0].work_authors == ["Frank Herbert"]
+    assert entries[0].work_genres == ["Science Fiction"]
+    assert entries[0].work_literary_form == "novel"
+    assert entries[0].book_format == "paperback"
+    assert entries[0].page_count == 412
+    assert entries[0].rating == 9
+    assert entries[0].rereads == 1
+    sql, params = conn.executed[0]
+    assert "WHERE user_books.user_id = %s" in sql
+    assert params == ("alice",)

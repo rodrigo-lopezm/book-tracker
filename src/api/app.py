@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi.errors import RateLimitExceeded
 
-from src.api.routes import books_router, works_router
+from src.api.routes import analytics_router, books_router, works_router
 from src.api.schemas import HealthResponse
 from src.api.security import (
     CORS_ALLOWED_HEADERS,
@@ -55,6 +55,7 @@ def create_app(security_config: ApiSecurityConfig | None = None) -> FastAPI:
 
     application.include_router(books_router)
     application.include_router(works_router)
+    application.include_router(analytics_router)
     return application
 
 
