@@ -12,7 +12,7 @@ import { StarRating } from "./StarRating";
 
 export interface BookGridProps {
   books: UserBookResponse[];
-  pendingIsbns: ReadonlySet<string>;
+  pendingRecordIds: ReadonlySet<number>;
   onSelectBook: (book: UserBookResponse) => void;
   onQuickStatusChange: (book: UserBookResponse, status: ReadingStatus) => void;
   onQuickRatingChange: (book: UserBookResponse, rating: number | null) => void;
@@ -31,7 +31,7 @@ const STATUS_BADGE_CLASSES: Record<ReadingStatus, string> = {
 
 export function BookGrid({
   books,
-  pendingIsbns,
+  pendingRecordIds,
   onSelectBook,
   onQuickStatusChange,
   onQuickRatingChange,
@@ -43,8 +43,7 @@ export function BookGrid({
     >
       {books.map((item) => {
         const lengthBadge = formatLengthBadge(item.book);
-        const canEditInline = item.book.isbn !== null;
-        const isPending = item.book.isbn !== null && pendingIsbns.has(item.book.isbn);
+        const isPending = pendingRecordIds.has(item.id);
         const overlayParts: string[] = [];
         if (item.book.format) {
           overlayParts.push(FORMAT_LABELS[item.book.format]);
@@ -133,12 +132,8 @@ export function BookGrid({
                 <select
                   aria-label={`Reading status for ${item.book.title}`}
                   value={item.status}
-                  disabled={!canEditInline || isPending}
-                  title={
-                    canEditInline
-                      ? "Update reading status"
-                      : "Inline updates require an ISBN (ID-based editing coming in 6.3)"
-                  }
+                  disabled={isPending}
+                  title="Update reading status"
                   onChange={(event) =>
                     onQuickStatusChange(item, event.target.value as ReadingStatus)
                   }
@@ -153,7 +148,7 @@ export function BookGrid({
 
                 <StarRating
                   value={item.rating}
-                  disabled={!canEditInline || isPending}
+                  disabled={isPending}
                   labelPrefix={`Rating for ${item.book.title}`}
                   onChange={(nextRating) => onQuickRatingChange(item, nextRating)}
                 />

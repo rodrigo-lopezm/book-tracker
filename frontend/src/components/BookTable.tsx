@@ -17,7 +17,7 @@ export interface BookTableProps {
   books: UserBookResponse[];
   sortBy: UserBookSortField;
   sortDir: SortDirection;
-  pendingIsbns: ReadonlySet<string>;
+  pendingRecordIds: ReadonlySet<number>;
   onSortChange: (field: UserBookSortField) => void;
   onSelectBook: (book: UserBookResponse) => void;
   onQuickStatusChange: (book: UserBookResponse, status: ReadingStatus) => void;
@@ -45,7 +45,7 @@ export function BookTable({
   books,
   sortBy,
   sortDir,
-  pendingIsbns,
+  pendingRecordIds,
   onSortChange,
   onSelectBook,
   onQuickStatusChange,
@@ -107,8 +107,7 @@ export function BookTable({
         <tbody className="divide-y divide-light-surface-container-high dark:divide-dark-outline-variant">
           {books.map((item) => {
             const editionMeta = formatEditionMeta(item.book);
-            const canEditInline = item.book.isbn !== null;
-            const isPending = item.book.isbn !== null && pendingIsbns.has(item.book.isbn);
+            const isPending = pendingRecordIds.has(item.id);
 
             return (
               <tr
@@ -156,12 +155,8 @@ export function BookTable({
                   <select
                     aria-label={`Reading status for ${item.book.title}`}
                     value={item.status}
-                    disabled={!canEditInline || isPending}
-                    title={
-                      canEditInline
-                        ? "Update reading status"
-                        : "Inline updates require an ISBN (ID-based editing coming in 6.3)"
-                    }
+                    disabled={isPending}
+                    title="Update reading status"
                     onChange={(event) =>
                       onQuickStatusChange(item, event.target.value as ReadingStatus)
                     }
@@ -179,7 +174,7 @@ export function BookTable({
                 <td className="px-gutter-md py-gutter-sm whitespace-nowrap w-[140px] min-w-[140px]">
                   <StarRating
                     value={item.rating}
-                    disabled={!canEditInline || isPending}
+                    disabled={isPending}
                     labelPrefix={`Rating for ${item.book.title}`}
                     onChange={(nextRating) => onQuickRatingChange(item, nextRating)}
                   />

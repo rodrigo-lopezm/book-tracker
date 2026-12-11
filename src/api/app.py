@@ -13,6 +13,7 @@ from src.api.security import (
     ApiSecurityConfig,
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
+    build_lookup_rate_limiter,
     build_rate_limiter,
     rate_limit_exceeded_handler,
 )
@@ -21,6 +22,7 @@ from src.api.security import (
 def create_app(security_config: ApiSecurityConfig | None = None) -> FastAPI:
     config = security_config if security_config is not None else ApiSecurityConfig.from_env()
     limiter = build_rate_limiter(config)
+    lookup_limiter = build_lookup_rate_limiter(config)
 
     application = FastAPI(
         title="Book Tracker API",
@@ -30,6 +32,7 @@ def create_app(security_config: ApiSecurityConfig | None = None) -> FastAPI:
     application.state.trust_proxy_headers = config.trust_proxy_headers
     application.state.trusted_proxy_hops = config.trusted_proxy_hops
     application.state.limiter = limiter
+    application.state.lookup_limiter = lookup_limiter
     application.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)  # type: ignore[arg-type]
 
     # Middleware order (added inner -> outer):

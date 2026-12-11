@@ -792,3 +792,171 @@ def test_postgres_repository_validation_and_branch_edge_cases() -> None:
     with pytest.raises(ValueError, match="Invalid literary form"):
         repo.query_user_books("local", literary_form=",,,")
     assert len(conn.executed) == executed_before
+
+
+def test_postgres_user_book_by_id_crud_and_isbn_q_search_contract() -> None:
+    user_book_row = {
+        "user_book_id": 12,
+        "user_id": "local",
+        "status": "reading",
+        "rating": 8,
+        "rereads": 0,
+        "notes": "Great zine",
+        "read_date": None,
+        "isbn": None,
+        "title": "Indie Zine",
+        "authors": ["Local Author"],
+        "genres": ["Other"],
+        "publish_date": "2025",
+        "literary_form": "essay",
+        "format": "other",
+        "page_count": 40,
+        "duration_minutes": None,
+        "language": "en",
+        "publisher": None,
+        "cover_url": None,
+        "source": "manual",
+        "created_by_user_id": "local",
+        "work_external_key": None,
+    }
+    conn = FakePostgresConnection(
+        responses=[
+            FakePostgresCursor(fetchone_result=user_book_row),  # get_user_book_by_id
+            FakePostgresCursor(rowcount=1),  # update_user_book_by_id UPDATE
+            FakePostgresCursor(fetchone_result=user_book_row),  # update_user_book_by_id reload
+            FakePostgresCursor(rowcount=1),  # patch_user_book_by_id UPDATE
+            FakePostgresCursor(fetchone_result=user_book_row),  # patch_user_book_by_id reload
+            FakePostgresCursor(fetchone_result=user_book_row),  # patch_user_book_by_id empty
+            FakePostgresCursor(rowcount=1),  # delete_user_book_by_id
+            FakePostgresCursor(fetchone_result={"total": 1}),  # q exact ISBN count
+            FakePostgresCursor(fetchall_result=[user_book_row]),  # q exact ISBN select
+            FakePostgresCursor(fetchone_result={"total": 1}),  # q prefix ISBN count
+            FakePostgresCursor(fetchall_result=[user_book_row]),  # q prefix ISBN select
+        ]
+    )
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    assert repo.get_user_book_by_id("local", 0) is None
+    assert repo.update_user_book_by_id("local", -1, status="reading") is None
+    assert repo.patch_user_book_by_id("local", 0, rating=5) is None
+    assert repo.delete_user_book_by_id("local", 0) is False
+
+    fetched = repo.get_user_book_by_id("local", 12)
+    assert fetched is not None
+    assert fetched.id == 12
+    assert fetched.book.isbn is None
+    assert "user_books.user_id = %s AND user_books.id = %s" in conn.executed[0][0]
+    assert conn.executed[0][1] == ("local", 12)
+
+    assert repo.update_user_book_by_id("local", 12, status="reading", rating=8) is not None
+    assert "WHERE user_id = %s" in conn.executed[1][0]
+    assert "AND id = %s" in conn.executed[1][0]
+
+    assert repo.patch_user_book_by_id("local", 12, rating=9) is not None
+    assert "SET rating = %s" in conn.executed[3][0]
+    assert conn.executed[3][1] == (9, "local", 12)
+
+    assert repo.patch_user_book_by_id("local", 12) is not None
+    assert repo.delete_user_book_by_id("local", 12) is True
+    assert "DELETE FROM user_books" in conn.executed[6][0]
+    assert conn.executed[6][1] == ("local", 12)
+
+    # Valid ISBN-10 in q adds exact canonical ISBN-13 match
+    repo.query_user_books("local", q="0-441-17271-7")
+    exact_sql, exact_params = conn.executed[7]
+    assert "books_catalog.isbn = %s" in exact_sql
+    assert exact_params is not None
+    assert DUNE_ISBN13 in exact_params
+
+    # Digit prefix in q adds LIKE fragment match
+    repo.query_user_books("local", q="978-0441")
+    prefix_sql, prefix_params = conn.executed[9]
+    assert "books_catalog.isbn LIKE %s ESCAPE '\\'" in prefix_sql
+    assert prefix_params is not None
+    assert "%9780441%" in prefix_params
+
+
+def test_postgres_works_visibility_scoping_contract() -> None:
+    work_row = {
+        "id": 10,
+        "external_key": "openlibrary:/works/OL893415W",
+        "match_key": "dune|frank herbert",
+        "canonical_title": "Dune",
+        "authors": ["Frank Herbert"],
+        "genres": ["Science Fiction"],
+        "first_publish_date": "1965-08-01",
+        "literary_form": "novel",
+    }
+    book_row = {
+        "isbn": DUNE_ISBN13,
+        "title": "Dune",
+        "authors": ["Frank Herbert"],
+        "genres": ["Science Fiction"],
+        "publish_date": "1965-08-01",
+        "literary_form": "novel",
+        "format": "paperback",
+        "page_count": 412,
+        "duration_minutes": None,
+        "language": "en",
+        "publisher": "Ace",
+        "cover_url": None,
+        "source": "open_library",
+        "created_by_user_id": None,
+        "work_external_key": "openlibrary:/works/OL893415W",
+    }
+    ranking_row = {
+        "work_id": 10,
+        "external_key": "openlibrary:/works/OL893415W",
+        "match_key": "dune|frank herbert",
+        "canonical_title": "Dune",
+        "authors": ["Frank Herbert"],
+        "genres": ["Science Fiction"],
+        "first_publish_date": "1965-08-01",
+        "literary_form": "novel",
+        "edition_count": 1,
+        "tracked_editions": 1,
+        "best_rating": 8,
+        "average_rating": 8.0,
+        "total_rereads": 0,
+        "tracked_isbns": DUNE_ISBN13,
+    }
+    conn = FakePostgresConnection(
+        responses=[
+            FakePostgresCursor(fetchone_result={"total": 1}),  # query_works count
+            FakePostgresCursor(fetchall_result=[work_row]),  # query_works select
+            FakePostgresCursor(fetchall_result=[book_row]),  # get_work_editions
+            FakePostgresCursor(fetchall_result=[ranking_row]),  # list_user_work_rankings
+            FakePostgresCursor(fetchone_result={"total": 1}),  # query_user_work_rankings count
+            FakePostgresCursor(fetchall_result=[ranking_row]),  # query_user_work_rankings select
+        ]
+    )
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    works, total = repo.query_works(user_id="bob")
+    assert total == 1
+    assert len(works) == 1
+    works_count_sql, works_count_params = conn.executed[0]
+    assert "bc_vis.created_by_user_id IS NULL OR bc_vis.created_by_user_id = %s" in works_count_sql
+    assert works_count_params == ("bob",)
+
+    editions = repo.get_work_editions(10, user_id="bob")
+    assert len(editions) == 1
+    editions_sql, editions_params = conn.executed[2]
+    assert (
+        "books_catalog.created_by_user_id IS NULL OR books_catalog.created_by_user_id = %s"
+        in editions_sql
+    )
+    assert editions_params == (10, "bob")
+
+    rankings = repo.list_user_work_rankings("bob")
+    assert len(rankings) == 1
+    list_rank_sql, list_rank_params = conn.executed[3]
+    assert "bc_all.created_by_user_id IS NULL OR bc_all.created_by_user_id = %s" in list_rank_sql
+    assert list_rank_params == ("bob", "bob")
+
+    paged_rankings, rank_total = repo.query_user_work_rankings("bob", limit=5, offset=0)
+    assert rank_total == 1
+    assert len(paged_rankings) == 1
+    paged_rank_sql, paged_rank_params = conn.executed[5]
+    assert "bc_all.created_by_user_id IS NULL OR bc_all.created_by_user_id = %s" in paged_rank_sql
+    assert paged_rank_params == ("bob", "bob", 5, 0)

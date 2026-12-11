@@ -1,5 +1,6 @@
 import { resolveApiBaseUrl } from "../config";
 import type {
+  BookLookupResponse,
   BookResponse,
   HealthResponse,
   LinkEditionWorkRequest,
@@ -88,11 +89,11 @@ export class BookTrackerApiClient {
     this.fetchImpl = options.fetchImpl ?? ((...args) => globalThis.fetch(...args));
   }
 
-  private async request<T>(
+  private async requestWithStatus<T>(
     path: string,
     init: RequestInit = {},
     expectNoContent = false,
-  ): Promise<T> {
+  ): Promise<{ data: T; status: number }> {
     const url = `${this.baseUrl}${path}`;
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
@@ -111,10 +112,19 @@ export class BookTrackerApiClient {
     }
 
     if (expectNoContent || response.status === 204) {
-      return undefined as T;
+      return { data: undefined as T, status: response.status };
     }
 
-    return (await response.json()) as T;
+    return { data: (await response.json()) as T, status: response.status };
+  }
+
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+    expectNoContent = false,
+  ): Promise<T> {
+    const { data } = await this.requestWithStatus<T>(path, init, expectNoContent);
+    return data;
   }
 
   getHealth(signal?: AbortSignal): Promise<HealthResponse> {
@@ -146,6 +156,13 @@ export class BookTrackerApiClient {
     });
   }
 
+  lookupBook(isbn: string, signal?: AbortSignal): Promise<BookLookupResponse> {
+    return this.request<BookLookupResponse>(`/api/books/lookup/${encodeURIComponent(isbn)}`, {
+      method: "GET",
+      signal,
+    });
+  }
+
   getBook(isbn: string, signal?: AbortSignal): Promise<UserBookResponse> {
     return this.request<UserBookResponse>(`/api/books/${encodeURIComponent(isbn)}`, {
       method: "GET",
@@ -153,12 +170,28 @@ export class BookTrackerApiClient {
     });
   }
 
-  trackBook(payload: TrackBookRequest, signal?: AbortSignal): Promise<UserBookResponse> {
-    return this.request<UserBookResponse>("/api/books", {
+  getBookRecord(recordId: number, signal?: AbortSignal): Promise<UserBookResponse> {
+    return this.request<UserBookResponse>(`/api/books/records/${recordId}`, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  async trackBookWithMeta(
+    payload: TrackBookRequest,
+    signal?: AbortSignal,
+  ): Promise<{ record: UserBookResponse; created: boolean }> {
+    const { data, status } = await this.requestWithStatus<UserBookResponse>("/api/books", {
       method: "POST",
       body: JSON.stringify(payload),
       signal,
     });
+    return { record: data, created: status === 201 };
+  }
+
+  async trackBook(payload: TrackBookRequest, signal?: AbortSignal): Promise<UserBookResponse> {
+    const { record } = await this.trackBookWithMeta(payload, signal);
+    return record;
   }
 
   updateBook(
@@ -167,6 +200,18 @@ export class BookTrackerApiClient {
     signal?: AbortSignal,
   ): Promise<UserBookResponse> {
     return this.request<UserBookResponse>(`/api/books/${encodeURIComponent(isbn)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  updateBookRecord(
+    recordId: number,
+    payload: UpdateUserBookRequest,
+    signal?: AbortSignal,
+  ): Promise<UserBookResponse> {
+    return this.request<UserBookResponse>(`/api/books/records/${recordId}`, {
       method: "PUT",
       body: JSON.stringify(payload),
       signal,
@@ -185,9 +230,29 @@ export class BookTrackerApiClient {
     });
   }
 
+  patchBookRecord(
+    recordId: number,
+    payload: PatchUserBookRequest,
+    signal?: AbortSignal,
+  ): Promise<UserBookResponse> {
+    return this.request<UserBookResponse>(`/api/books/records/${recordId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
   deleteBook(isbn: string, signal?: AbortSignal): Promise<void> {
     return this.request<void>(
       `/api/books/${encodeURIComponent(isbn)}`,
+      { method: "DELETE", signal },
+      true,
+    );
+  }
+
+  deleteBookRecord(recordId: number, signal?: AbortSignal): Promise<void> {
+    return this.request<void>(
+      `/api/books/records/${recordId}`,
       { method: "DELETE", signal },
       true,
     );

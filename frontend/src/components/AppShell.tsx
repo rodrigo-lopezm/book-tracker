@@ -21,6 +21,9 @@ const NAV_ITEMS: NavItem[] = [
 export interface AppShellProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
+  searchQuery: string;
+  onSearchChange: (value: string) => void;
+  onOpenAddBook: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
   apiHealthy: boolean | null;
@@ -31,6 +34,9 @@ export interface AppShellProps {
 export function AppShell({
   activeSection,
   onSelectSection,
+  searchQuery,
+  onSearchChange,
+  onOpenAddBook,
   isDark,
   onToggleTheme,
   apiHealthy,
@@ -40,7 +46,7 @@ export function AppShell({
   return (
     <div className="min-h-screen flex flex-col bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface">
       {/* Top App Bar */}
-      <header className="sticky top-0 z-30 h-16 bg-light-surface dark:bg-dark-surface border-b border-light-outline-variant dark:border-dark-outline-variant px-gutter-md md:px-gutter-lg flex items-center justify-between gap-gutter-md">
+      <header className="sticky top-0 z-30 h-16 bg-light-surface dark:bg-dark-surface border-b border-light-outline-variant dark:border-dark-outline-variant px-gutter-md md:px-gutter-lg flex items-center justify-between gap-gutter-sm md:gap-gutter-md">
         <div className="flex items-center gap-gutter-sm shrink-0">
           <div
             aria-hidden="true"
@@ -48,36 +54,60 @@ export function AppShell({
           >
             <span className="material-symbols-outlined icon-filled text-[20px]">bookmark</span>
           </div>
-          <span className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
+          <span className="hidden sm:inline font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
             {APP_NAME}
           </span>
         </div>
 
-        {/* Searchbar slot (wired reactively in Increment 6.3) */}
-        <div className="hidden sm:block flex-1 max-w-xl">
+        {/* Reactive Library Searchbar */}
+        <div className="flex-1 max-w-xl min-w-0">
           <div
             role="search"
             aria-label="Library search"
-            className="flex items-center w-full rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden opacity-80"
+            className="flex items-center w-full rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant focus-within:border-light-primary dark:focus-within:border-dark-primary overflow-hidden transition-colors duration-state-change"
           >
-            <input
-              type="search"
-              disabled
-              aria-label="Search books or authors"
-              placeholder="Search books, authors, or ISBNs (coming in 6.3)..."
-              className="w-full bg-transparent border-none px-gutter-lg py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:ring-0 cursor-not-allowed"
-            />
             <span
               aria-hidden="true"
-              className="inline-flex items-center justify-center px-gutter-md py-gutter-sm bg-light-surface-container-low dark:bg-dark-surface-container border-l border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant"
+              className="inline-flex items-center justify-center pl-gutter-md text-light-on-surface-variant dark:text-dark-on-surface-variant"
             >
               <span className="material-symbols-outlined text-[20px]">search</span>
             </span>
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(event) => onSearchChange(event.target.value)}
+              aria-label="Search books, authors, or ISBNs"
+              placeholder="Search title, author, or ISBN..."
+              className="w-full min-w-0 bg-transparent border-none px-gutter-sm py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:ring-0"
+            />
+            {searchQuery.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onSearchChange("")}
+                aria-label="Clear search"
+                className="inline-flex items-center justify-center px-gutter-sm py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-state-change"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                  close
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
         {/* Global Actions */}
-        <div className="flex items-center gap-gutter-sm md:gap-gutter-md shrink-0">
+        <div className="flex items-center gap-gutter-sm shrink-0">
+          <button
+            type="button"
+            onClick={onOpenAddBook}
+            className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container transition-colors duration-state-change ease-state-change shrink-0"
+          >
+            <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+              add
+            </span>
+            <span className="font-label text-label-md">Add Book</span>
+          </button>
+
           <button
             type="button"
             onClick={onToggleTheme}
@@ -91,7 +121,7 @@ export function AppShell({
             >
               {isDark ? "light_mode" : "bedtime"}
             </span>
-            <span className="font-label text-label-md">
+            <span className="hidden sm:inline font-label text-label-md">
               {isDark ? "Daylight" : "Nightstand"}
             </span>
           </button>

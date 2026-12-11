@@ -39,6 +39,8 @@ from src.infrastructure.database import (
     _decode_genres,
     _earliest_publish_date,
     _escape_like_pattern,
+    _extract_isbn_search_terms,
+    _is_positive_id,
     _merge_genres,
     _row_get,
     _user_book_from_row,
@@ -467,6 +469,7 @@ SELECT works.id AS work_id,
            SELECT COUNT(*)
            FROM books_catalog AS bc_all
            WHERE bc_all.work_id = works.id
+             AND (bc_all.created_by_user_id IS NULL OR bc_all.created_by_user_id = %s)
        ) AS edition_count,
        COUNT(user_books.id) AS tracked_editions,
        MAX(user_books.rating) AS best_rating,
@@ -844,12 +847,27 @@ class PostgresBookRepository:
         self,
         *,
         q: str | None = None,
+        user_id: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
         offset: int = 0,
     ) -> tuple[list[Work], int]:
         valid_limit, valid_offset = _validate_pagination(limit, offset)
         conditions: list[str] = []
         params: list[object] = []
+
+        if user_id is not None:
+            clean_user_id = _validate_user_id(user_id)
+            conditions.append(
+                "(NOT EXISTS ("
+                "SELECT 1 FROM books_catalog AS bc_any "
+                "WHERE bc_any.work_id = works.id"
+                ") OR EXISTS ("
+                "SELECT 1 FROM books_catalog AS bc_vis "
+                "WHERE bc_vis.work_id = works.id "
+                "AND (bc_vis.created_by_user_id IS NULL OR bc_vis.created_by_user_id = %s)"
+                "))"
+            )
+            params.append(clean_user_id)
 
         if q is not None and q.strip():
             pattern = _escape_like_pattern(q.strip())
@@ -877,14 +895,31 @@ class PostgresBookRepository:
         ).fetchall()
         return [_work_from_row(row) for row in rows], total
 
-    def get_work_editions(self, work_id: int) -> list[Book]:
-        rows = self._connection.execute(
-            f"{_BOOK_SELECT} "
-            "WHERE books_catalog.work_id = %s "
-            "ORDER BY books_catalog.language ASC NULLS LAST, "
-            "books_catalog.isbn ASC NULLS LAST, books_catalog.id ASC",
-            (work_id,),
-        ).fetchall()
+    def get_work_editions(
+        self,
+        work_id: int,
+        *,
+        user_id: str | None = None,
+    ) -> list[Book]:
+        if user_id is not None:
+            clean_user_id = _validate_user_id(user_id)
+            rows = self._connection.execute(
+                f"{_BOOK_SELECT} "
+                "WHERE books_catalog.work_id = %s "
+                "AND (books_catalog.created_by_user_id IS NULL "
+                "OR books_catalog.created_by_user_id = %s) "
+                "ORDER BY books_catalog.language ASC NULLS LAST, "
+                "books_catalog.isbn ASC NULLS LAST, books_catalog.id ASC",
+                (work_id, clean_user_id),
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                f"{_BOOK_SELECT} "
+                "WHERE books_catalog.work_id = %s "
+                "ORDER BY books_catalog.language ASC NULLS LAST, "
+                "books_catalog.isbn ASC NULLS LAST, books_catalog.id ASC",
+                (work_id,),
+            ).fetchall()
         return [_book_from_row(row) for row in rows]
 
     def link_edition_to_work(self, isbn: str, target_work_id: int) -> None:
@@ -1086,6 +1121,17 @@ class PostgresBookRepository:
             raise RuntimeError("User book save completed without a record row.")
         return int(row["id"])
 
+    def get_user_book_by_id(self, user_id: str, record_id: int) -> UserBook | None:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id):
+            return None
+
+        row = self._connection.execute(
+            f"{_USER_BOOK_SELECT} WHERE user_books.user_id = %s AND user_books.id = %s",
+            (clean_user_id, record_id),
+        ).fetchone()
+        return _user_book_from_row(row) if row is not None else None
+
     def get_user_book_by_isbn(self, user_id: str, isbn: str) -> UserBook | None:
         clean_user_id = _validate_user_id(user_id)
         if not validate_isbn(isbn):
@@ -1158,6 +1204,55 @@ class PostgresBookRepository:
 
         return self.get_user_book_by_isbn(clean_user_id, canonical_isbn)
 
+    def update_user_book_by_id(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        status: str = "to_read",
+        rating: int | None = None,
+        rereads: int = 0,
+        notes: str | None = None,
+        read_date: str | None = None,
+    ) -> UserBook | None:
+        (
+            clean_user_id,
+            validated_status,
+            validated_rating,
+            validated_rereads,
+            clean_notes,
+            validated_read_date,
+        ) = _validate_user_book_fields(user_id, status, rating, rereads, notes, read_date)
+        if not _is_positive_id(record_id):
+            return None
+
+        with self._connection.transaction():
+            cursor = self._connection.execute(
+                """
+                UPDATE user_books
+                SET status = %s,
+                    rating = %s,
+                    rereads = %s,
+                    notes = %s,
+                    read_date = %s
+                WHERE user_id = %s
+                  AND id = %s
+                """,
+                (
+                    validated_status,
+                    validated_rating,
+                    validated_rereads,
+                    clean_notes,
+                    validated_read_date,
+                    clean_user_id,
+                    record_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                return None
+
+        return self.get_user_book_by_id(clean_user_id, record_id)
+
     def patch_user_book(
         self,
         user_id: str,
@@ -1201,6 +1296,48 @@ class PostgresBookRepository:
 
         return self.get_user_book_by_isbn(clean_user_id, canonical_isbn)
 
+    def patch_user_book_by_id(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        status: str | _UnsetType = UNSET,
+        rating: int | None | _UnsetType = UNSET,
+        rereads: int | _UnsetType = UNSET,
+        notes: str | None | _UnsetType = UNSET,
+        read_date: str | None | _UnsetType = UNSET,
+    ) -> UserBook | None:
+        clean_user_id, updates = _validate_user_book_patch_fields(
+            user_id,
+            status=status,
+            rating=rating,
+            rereads=rereads,
+            notes=notes,
+            read_date=read_date,
+        )
+        if not _is_positive_id(record_id):
+            return None
+
+        if not updates:
+            return self.get_user_book_by_id(clean_user_id, record_id)
+
+        assignments = ", ".join(f"{column} = %s" for column in updates)
+        params = [*updates.values(), clean_user_id, record_id]
+        with self._connection.transaction():
+            cursor = self._connection.execute(
+                f"""
+                UPDATE user_books
+                SET {assignments}
+                WHERE user_id = %s
+                  AND id = %s
+                """,
+                tuple(params),
+            )
+            if cursor.rowcount == 0:
+                return None
+
+        return self.get_user_book_by_id(clean_user_id, record_id)
+
     def delete_user_book(self, user_id: str, isbn: str) -> bool:
         clean_user_id = _validate_user_id(user_id)
         if not validate_isbn(isbn):
@@ -1215,6 +1352,22 @@ class PostgresBookRepository:
                   AND book_id = (SELECT id FROM books_catalog WHERE isbn = %s)
                 """,
                 (clean_user_id, canonical_isbn),
+            )
+        return bool(cursor.rowcount and cursor.rowcount > 0)
+
+    def delete_user_book_by_id(self, user_id: str, record_id: int) -> bool:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id):
+            return False
+
+        with self._connection.transaction():
+            cursor = self._connection.execute(
+                """
+                DELETE FROM user_books
+                WHERE user_id = %s
+                  AND id = %s
+                """,
+                (clean_user_id, record_id),
             )
         return bool(cursor.rowcount and cursor.rowcount > 0)
 
@@ -1249,15 +1402,27 @@ class PostgresBookRepository:
         impossible_match = False
 
         if q is not None and q.strip():
-            q_pattern = _escape_like_pattern(q.strip())
-            conditions.append(
-                "(books_catalog.title ILIKE %s ESCAPE '\\' "
-                "OR EXISTS ("
-                "SELECT 1 FROM jsonb_array_elements_text(books_catalog.authors) AS author_elem "
-                "WHERE author_elem ILIKE %s ESCAPE '\\'"
-                "))"
-            )
+            q_clean = q.strip()
+            q_pattern = _escape_like_pattern(q_clean)
+            q_clauses = [
+                "books_catalog.title ILIKE %s ESCAPE '\\'",
+                (
+                    "EXISTS ("
+                    "SELECT 1 FROM jsonb_array_elements_text(books_catalog.authors) "
+                    "AS author_elem "
+                    "WHERE author_elem ILIKE %s ESCAPE '\\'"
+                    ")"
+                ),
+            ]
             params.extend([q_pattern, q_pattern])
+            exact_isbn13, isbn_fragment = _extract_isbn_search_terms(q_clean)
+            if exact_isbn13 is not None:
+                q_clauses.append("books_catalog.isbn = %s")
+                params.append(exact_isbn13)
+            elif isbn_fragment is not None:
+                q_clauses.append("books_catalog.isbn LIKE %s ESCAPE '\\'")
+                params.append(_escape_like_pattern(isbn_fragment))
+            conditions.append(f"({' OR '.join(q_clauses)})")
 
         if title is not None and title.strip():
             conditions.append("books_catalog.title ILIKE %s ESCAPE '\\'")
@@ -1350,7 +1515,7 @@ class PostgresBookRepository:
         clean_user_id = _validate_user_id(user_id)
         rows = self._connection.execute(
             _POSTGRES_WORK_RANKINGS_SELECT,
-            (clean_user_id,),
+            (clean_user_id, clean_user_id),
         ).fetchall()
         return [self._work_ranking_from_row(row) for row in rows]
 
@@ -1377,6 +1542,6 @@ class PostgresBookRepository:
 
         rows = self._connection.execute(
             f"{_POSTGRES_WORK_RANKINGS_SELECT} LIMIT %s OFFSET %s",
-            (clean_user_id, valid_limit, valid_offset),
+            (clean_user_id, clean_user_id, valid_limit, valid_offset),
         ).fetchall()
         return [self._work_ranking_from_row(row) for row in rows], total

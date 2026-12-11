@@ -201,6 +201,7 @@ def get_client_ip(request: Request) -> str:
 
 
 RATE_LIMIT_EXEMPT_PATHS: frozenset[str] = frozenset({"/health"})
+STRICT_GET_PATH_PREFIXES: tuple[str, ...] = ("/api/books/lookup/",)
 
 
 def build_rate_limiter(config: ApiSecurityConfig) -> Limiter:
@@ -239,15 +240,44 @@ def build_rate_limiter(config: ApiSecurityConfig) -> Limiter:
     return limiter
 
 
-def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) -> Response:
+def build_lookup_rate_limiter(config: ApiSecurityConfig) -> Limiter:
+    limiter = Limiter(
+        key_func=get_client_ip,
+        headers_enabled=True,
+        enabled=config.rate_limit_enabled,
+        key_style="url",
+    )
+    limiter.enabled = config.rate_limit_enabled
+    limiter._default_limits = [
+        LimitGroup(
+            config.rate_limit_write,
+            get_client_ip,
+            scope="api_lookup",
+            per_method=False,
+            methods=["GET", "HEAD"],
+            error_message=None,
+            exempt_when=None,
+            cost=1,
+            override_defaults=False,
+        ),
+    ]
+    return limiter
+
+
+def rate_limit_exceeded_handler(
+    request: Request,
+    exc: RateLimitExceeded,
+    *,
+    limiter: Limiter | None = None,
+) -> Response:
     response = JSONResponse(
         {"detail": f"Rate limit exceeded: {exc.detail}"},
         status_code=429,
     )
-    limiter: Limiter | None = getattr(request.app.state, "limiter", None)
+    active_limiter: Limiter | None = limiter or getattr(request.app.state, "limiter", None)
     view_rate_limit = getattr(request.state, "view_rate_limit", None)
-    if limiter is not None and view_rate_limit is not None:
-        response = limiter._inject_headers(response, view_rate_limit)
+    if active_limiter is not None and view_rate_limit is not None:
+        response = active_limiter._inject_headers(response, view_rate_limit)
     return response
 
 
@@ -264,9 +294,11 @@ class RateLimitMiddleware:
         app: ASGIApp,
         *,
         exempt_paths: frozenset[str] = RATE_LIMIT_EXEMPT_PATHS,
+        strict_get_prefixes: tuple[str, ...] = STRICT_GET_PATH_PREFIXES,
     ) -> None:
         self.app = app
         self._exempt_paths = exempt_paths
+        self._strict_get_prefixes = strict_get_prefixes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -274,8 +306,8 @@ class RateLimitMiddleware:
             return
 
         app = scope.get("app")
-        limiter: Limiter | None = getattr(getattr(app, "state", None), "limiter", None)
-        if limiter is None or not limiter.enabled:
+        default_limiter: Limiter | None = getattr(getattr(app, "state", None), "limiter", None)
+        if default_limiter is None or not default_limiter.enabled:
             await self.app(scope, receive, send)
             return
 
@@ -285,11 +317,21 @@ class RateLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        active_limiter = default_limiter
+        if method in {"GET", "HEAD"} and any(
+            path.startswith(prefix) for prefix in self._strict_get_prefixes
+        ):
+            lookup_limiter: Limiter | None = getattr(
+                getattr(app, "state", None), "lookup_limiter", None
+            )
+            if lookup_limiter is not None and lookup_limiter.enabled:
+                active_limiter = lookup_limiter
+
         request = Request(scope, receive=receive, send=send)
         try:
-            limiter._check_request_limit(request, None, True)
+            active_limiter._check_request_limit(request, None, True)
         except RateLimitExceeded as exc:
-            error_response = rate_limit_exceeded_handler(request, exc)
+            error_response = rate_limit_exceeded_handler(request, exc, limiter=active_limiter)
             await error_response(scope, receive, send)
             return
 
@@ -298,7 +340,7 @@ class RateLimitMiddleware:
         async def send_with_rate_limit_headers(message: Message) -> None:
             if message["type"] == "http.response.start" and view_rate_limit is not None:
                 headers = MutableHeaders(scope=message)
-                limiter._inject_asgi_headers(headers, view_rate_limit)
+                active_limiter._inject_asgi_headers(headers, view_rate_limit)
             await send(message)
 
         await self.app(scope, receive, send_with_rate_limit_headers)

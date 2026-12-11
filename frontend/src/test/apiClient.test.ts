@@ -233,4 +233,72 @@ describe("BookTrackerApiClient", () => {
       detail: "Too Many Requests",
     } satisfies Partial<ApiError>);
   });
+
+  it("supports lookupBook and record-ID CRUD endpoints", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          book: SAMPLE_USER_BOOK.book,
+          in_local_catalog: false,
+          already_tracked: false,
+          existing_record: null,
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse(SAMPLE_USER_BOOK))
+      .mockResolvedValueOnce(jsonResponse({ ...SAMPLE_USER_BOOK, status: "reading" }))
+      .mockResolvedValueOnce(jsonResponse({ ...SAMPLE_USER_BOOK, rating: 9 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    const lookup = await client.lookupBook("9780441172719");
+    expect(lookup.book.title).toBe("Dune");
+    expect(lookup.in_local_catalog).toBe(false);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "http://localhost:8000/api/books/lookup/9780441172719",
+    );
+
+    const record = await client.getBookRecord(1);
+    expect(record.id).toBe(1);
+    expect(fetchMock.mock.calls[1][0]).toBe("http://localhost:8000/api/books/records/1");
+
+    const updated = await client.updateBookRecord(1, { status: "reading" });
+    expect(updated.status).toBe("reading");
+    expect(fetchMock.mock.calls[2][0]).toBe("http://localhost:8000/api/books/records/1");
+    expect(fetchMock.mock.calls[2][1]?.method).toBe("PUT");
+
+    const patched = await client.patchBookRecord(1, { rating: 9 });
+    expect(patched.rating).toBe(9);
+    expect(fetchMock.mock.calls[3][0]).toBe("http://localhost:8000/api/books/records/1");
+    expect(fetchMock.mock.calls[3][1]?.method).toBe("PATCH");
+
+    await expect(client.deleteBookRecord(1)).resolves.toBeUndefined();
+    expect(fetchMock.mock.calls[4][0]).toBe("http://localhost:8000/api/books/records/1");
+    expect(fetchMock.mock.calls[4][1]?.method).toBe("DELETE");
+  });
+
+  it("distinguishes 201 Created and 200 OK via trackBookWithMeta", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(SAMPLE_USER_BOOK, 201, "Created"))
+      .mockResolvedValueOnce(jsonResponse({ ...SAMPLE_USER_BOOK, rating: 8 }, 200, "OK"));
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    const first = await client.trackBookWithMeta({ isbn: "9780441172719", status: "completed" });
+    expect(first.created).toBe(true);
+    expect(first.record.id).toBe(1);
+
+    const second = await client.trackBookWithMeta({ isbn: "9780441172719", rating: 8 });
+    expect(second.created).toBe(false);
+    expect(second.record.rating).toBe(8);
+  });
 });
+

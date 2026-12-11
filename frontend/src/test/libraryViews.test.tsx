@@ -236,10 +236,11 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
     ).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("opens detail drawer to save notes/rereads/0★ rating via PATCH, delete with confirmation, and disable edits for ISBN-less books", async () => {
+  it("opens detail drawer to edit and delete both ISBN-less and ISBN-backed books via record-ID endpoints", async () => {
     const user = userEvent.setup();
     let booksState: UserBookResponse[] = [DUNE_BOOK, MANUAL_ZINE];
-    let lastPatchBody: Record<string, unknown> | null = null;
+    const patchCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const deleteUrls: string[] = [];
 
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       const url = String(input);
@@ -247,17 +248,23 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
         return jsonResponse({ status: "ok" });
       }
       if (init?.method === "PATCH") {
+        const match = url.match(/\/api\/books\/records\/(\d+)$/);
+        const recordId = match ? Number(match[1]) : -1;
         const body = JSON.parse(String(init.body)) as Partial<UserBookResponse>;
-        lastPatchBody = body as Record<string, unknown>;
-        const updated: UserBookResponse = {
-          ...DUNE_BOOK,
-          ...body,
-        };
+        patchCalls.push({ url, body: body as Record<string, unknown> });
+        const existing = booksState.find((b) => b.id === recordId);
+        if (!existing) {
+          return jsonResponse({ detail: "Not found" }, 404);
+        }
+        const updated: UserBookResponse = { ...existing, ...body };
         booksState = booksState.map((b) => (b.id === updated.id ? updated : b));
         return jsonResponse(updated);
       }
       if (init?.method === "DELETE") {
-        booksState = booksState.filter((b) => b.book.isbn !== "9780441172719");
+        const match = url.match(/\/api\/books\/records\/(\d+)$/);
+        const recordId = match ? Number(match[1]) : -1;
+        deleteUrls.push(url);
+        booksState = booksState.filter((b) => b.id !== recordId);
         return new Response(null, { status: 204 });
       }
       return jsonResponse({
@@ -276,34 +283,47 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
     render(<App client={client} />);
     await screen.findByText("Dune");
 
-    // Open ISBN-less book drawer -> graceful read-only note
+    // Open ISBN-less book drawer -> fully editable and removable via /api/books/records/2
     await user.click(screen.getByRole("button", { name: /view details for indie poetry zine/i }));
     const zineDialog = await screen.findByRole("dialog");
-    expect(within(zineDialog).getByRole("note")).toHaveTextContent(/no isbn yet/i);
-    expect(within(zineDialog).getByLabelText(/personal notes/i)).toBeDisabled();
+    expect(within(zineDialog).queryByRole("note")).not.toBeInTheDocument();
+    const zineNotes = within(zineDialog).getByLabelText(/personal notes/i);
+    expect(zineNotes).toBeEnabled();
+    await user.type(zineNotes, "Bought at local book fair.");
+    await user.click(within(zineDialog).getByRole("button", { name: /save changes/i }));
+    expect(
+      await screen.findByText('Saved changes to "Indie Poetry Zine".'),
+    ).toBeInTheDocument();
+    expect(patchCalls[0].url).toBe("http://localhost:8000/api/books/records/2");
+    expect(patchCalls[0].body).toMatchObject({ notes: "Bought at local book fair." });
+
     await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
-    // Open Dune drawer -> select 0★, update notes -> Save
+    // Open Dune drawer -> select 0★, update notes -> Save via /api/books/records/1
     await user.click(screen.getByRole("button", { name: /view details for dune/i }));
     const duneDialog = await screen.findByRole("dialog");
-    await user.click(within(duneDialog).getByRole("button", { name: /drawer rating: set 0 stars/i }));
+    await user.click(
+      within(duneDialog).getByRole("button", { name: /drawer rating: set 0 stars/i }),
+    );
     const notesBox = within(duneDialog).getByLabelText(/personal notes/i);
     await user.clear(notesBox);
     await user.type(notesBox, "Reread before watching Part Two.");
     await user.click(within(duneDialog).getByRole("button", { name: /save changes/i }));
     expect(await screen.findByText('Saved changes to "Dune".')).toBeInTheDocument();
-    expect(lastPatchBody).toMatchObject({
+    expect(patchCalls[1].url).toBe("http://localhost:8000/api/books/records/1");
+    expect(patchCalls[1].body).toMatchObject({
       rating: 0,
       notes: "Reread before watching Part Two.",
     });
 
-    // Two-step confirmed delete
+    // Two-step confirmed delete via /api/books/records/1
     await user.click(within(duneDialog).getByRole("button", { name: /^remove$/i }));
     await user.click(within(duneDialog).getByRole("button", { name: /confirm remove/i }));
     expect(await screen.findByText('Removed "Dune" from your library.')).toBeInTheDocument();
+    expect(deleteUrls).toEqual(["http://localhost:8000/api/books/records/1"]);
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });

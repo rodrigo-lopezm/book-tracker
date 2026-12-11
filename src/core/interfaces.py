@@ -63,11 +63,17 @@ class BookRepository(Protocol):
         self,
         *,
         q: str | None = None,
+        user_id: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
         offset: int = 0,
     ) -> tuple[list[Work], int]: ...
 
-    def get_work_editions(self, work_id: int) -> list[Book]: ...
+    def get_work_editions(
+        self,
+        work_id: int,
+        *,
+        user_id: str | None = None,
+    ) -> list[Book]: ...
 
     def link_edition_to_work(self, isbn: str, target_work_id: int) -> None: ...
 
@@ -95,6 +101,8 @@ class BookRepository(Protocol):
         read_date: str | None = None,
     ) -> int: ...
 
+    def get_user_book_by_id(self, user_id: str, record_id: int) -> UserBook | None: ...
+
     def get_user_book_by_isbn(self, user_id: str, isbn: str) -> UserBook | None: ...
 
     def list_user_books(self, user_id: str) -> list[UserBook]: ...
@@ -103,6 +111,18 @@ class BookRepository(Protocol):
         self,
         user_id: str,
         isbn: str,
+        *,
+        status: str = "to_read",
+        rating: int | None = None,
+        rereads: int = 0,
+        notes: str | None = None,
+        read_date: str | None = None,
+    ) -> UserBook | None: ...
+
+    def update_user_book_by_id(
+        self,
+        user_id: str,
+        record_id: int,
         *,
         status: str = "to_read",
         rating: int | None = None,
@@ -123,7 +143,21 @@ class BookRepository(Protocol):
         read_date: str | None | _UnsetType = UNSET,
     ) -> UserBook | None: ...
 
+    def patch_user_book_by_id(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        status: str | _UnsetType = UNSET,
+        rating: int | None | _UnsetType = UNSET,
+        rereads: int | _UnsetType = UNSET,
+        notes: str | None | _UnsetType = UNSET,
+        read_date: str | None | _UnsetType = UNSET,
+    ) -> UserBook | None: ...
+
     def delete_user_book(self, user_id: str, isbn: str) -> bool: ...
+
+    def delete_user_book_by_id(self, user_id: str, record_id: int) -> bool: ...
 
     def query_user_books(
         self,

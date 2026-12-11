@@ -1670,3 +1670,187 @@ def test_sqlite_migrates_legacy_five_point_ratings_to_ten_point_scale_idempotent
             "9780044403371": 9,
             "9780261103573": 0,
         }
+
+
+def test_sqlite_user_book_by_id_crud_and_user_isolation() -> None:
+    with SQLiteBookRepository(":memory:") as repo:
+        book_id = repo.save_book(
+            Book(
+                isbn=None,
+                title="Local Indie Zine",
+                authors=["Jane Doe"],
+                source="manual",
+                created_by_user_id="alice",
+            )
+        )
+        record_id = repo.save_user_book(
+            "alice",
+            book_id,
+            status="to_read",
+            rating=None,
+            rereads=0,
+            notes="Initial note",
+        )
+
+        # Invalid record IDs return None/False safely
+        assert repo.get_user_book_by_id("alice", 0) is None
+        assert repo.get_user_book_by_id("alice", -5) is None
+        assert repo.get_user_book_by_id("alice", True) is None  # type: ignore[arg-type]
+        assert repo.delete_user_book_by_id("alice", 0) is False
+
+        # Owner can read, PUT, PATCH, and DELETE by ID
+        loaded = repo.get_user_book_by_id("alice", record_id)
+        assert loaded is not None
+        assert loaded.id == record_id
+        assert loaded.book.isbn is None
+        assert loaded.book.created_by_user_id == "alice"
+
+        # Another user cannot read, update, patch, or delete Alice's record
+        assert repo.get_user_book_by_id("bob", record_id) is None
+        assert repo.update_user_book_by_id("bob", record_id, status="completed") is None
+        assert repo.patch_user_book_by_id("bob", record_id, rating=10) is None
+        assert repo.delete_user_book_by_id("bob", record_id) is False
+
+        updated = repo.update_user_book_by_id(
+            "alice",
+            record_id,
+            status="completed",
+            rating=8,
+            rereads=1,
+            notes="Finished!",
+            read_date="2025-10-01",
+        )
+        assert updated is not None
+        assert updated.status == "completed"
+        assert updated.rating == 8
+        assert updated.rereads == 1
+        assert updated.notes == "Finished!"
+        assert updated.read_date == "2025-10-01"
+
+        patched = repo.patch_user_book_by_id("alice", record_id, rating=9, notes=None)
+        assert patched is not None
+        assert patched.status == "completed"
+        assert patched.rating == 9
+        assert patched.rereads == 1
+        assert patched.notes is None
+
+        # Empty patch returns current record unchanged
+        noop = repo.patch_user_book_by_id("alice", record_id)
+        assert noop == patched
+
+        assert repo.delete_user_book_by_id("alice", record_id) is True
+        assert repo.delete_user_book_by_id("alice", record_id) is False
+        assert repo.get_user_book_by_id("alice", record_id) is None
+
+
+def test_sqlite_query_user_books_matches_isbn_in_q() -> None:
+    with SQLiteBookRepository(":memory:") as repo:
+        dune_id = repo.save_book(
+            Book(isbn="9780441172719", title="Dune", authors=["Frank Herbert"])
+        )
+        zine_id = repo.save_book(
+            Book(isbn=None, title="Zine 978", authors=["Local Author"], source="manual")
+        )
+        repo.save_user_book("local", dune_id, status="completed")
+        repo.save_user_book("local", zine_id, status="to_read")
+
+        # Full ISBN-13, ISBN-10, and hyphenated ISBN-10 all match Dune
+        for query in ("9780441172719", "0441172717", "0-441-17271-7", "978-0-441-17271-9"):
+            items, total = repo.query_user_books("local", q=query)
+            assert total == 1
+            assert [item.book.isbn for item in items] == ["9780441172719"]
+
+        # 4+ ASCII digit prefixes match ISBN fragment without matching unrelated books
+        for prefix in ("9780", "9780441"):
+            prefix_items, prefix_total = repo.query_user_books("local", q=prefix)
+            assert prefix_total == 1
+            assert [item.book.isbn for item in prefix_items] == ["9780441172719"]
+
+        # Short (<4) digit strings do NOT trigger ISBN substring fallback, only title/author match
+        for title_digits in ("9", "97", "978"):
+            title_items, title_total = repo.query_user_books("local", q=title_digits)
+            assert title_total == 1
+            assert [item.book.title for item in title_items] == ["Zine 978"]
+
+        for short_or_non_ascii in ("044", "441", "٩٧٨٠"):
+            miss_items, miss_total = repo.query_user_books("local", q=short_or_non_ascii)
+            assert miss_total == 0
+            assert miss_items == []
+
+
+def test_sqlite_works_visibility_isolates_private_manual_editions() -> None:
+    with SQLiteBookRepository(":memory:") as repo:
+        # Public catalog book (created_by_user_id=None) tracked by Bob
+        public_dune_id = repo.save_book(
+            Book(
+                isbn=SECOND_ISBN,
+                title="Dune",
+                authors=["Frank Herbert"],
+                work_id="/works/OL893415W",
+                source="open_library",
+            )
+        )
+        repo.save_user_book("bob", public_dune_id, status="completed", rating=8)
+
+        # Alice creates a private manual edition sharing the Dune work (same title+author match_key)
+        alice_dune_zine_id = repo.save_book(
+            Book(
+                isbn=None,
+                title="Dune",
+                authors=["Frank Herbert"],
+                format="other",
+                source="manual",
+                created_by_user_id="alice",
+            )
+        )
+        repo.save_user_book("alice", alice_dune_zine_id, status="reading")
+
+        # Alice also creates a completely private-only work
+        alice_private_book_id = repo.save_book(
+            Book(
+                isbn=None,
+                title="Alice Secret Diary",
+                authors=["Alice"],
+                format="other",
+                source="manual",
+                created_by_user_id="alice",
+            )
+        )
+        repo.save_user_book("alice", alice_private_book_id, status="to_read")
+
+        dune_work = repo.get_work_for_isbn(SECOND_ISBN)
+        assert dune_work is not None
+        alice_works, alice_total = repo.query_works(user_id="alice")
+        assert alice_total == 2
+        private_work = next(w for w in alice_works if w.canonical_title == "Alice Secret Diary")
+
+        # Bob sees only the public Dune work, never Alice's private-only work
+        bob_works, bob_total = repo.query_works(user_id="bob")
+        assert bob_total == 1
+        assert [w.id for w in bob_works] == [dune_work.id]
+
+        # On shared Dune work: Alice sees public + private; Bob sees only public
+        alice_dune_editions = repo.get_work_editions(dune_work.id, user_id="alice")
+        assert len(alice_dune_editions) == 2
+        bob_dune_editions = repo.get_work_editions(dune_work.id, user_id="bob")
+        assert len(bob_dune_editions) == 1
+        assert bob_dune_editions[0].isbn == SECOND_ISBN
+
+        # On Alice's private-only work, Alice sees her edition, Bob sees nothing
+        assert len(repo.get_work_editions(private_work.id, user_id="alice")) == 1
+        assert repo.get_work_editions(private_work.id, user_id="bob") == []
+
+        # Bob's rankings edition_count excludes Alice's private edition of Dune
+        bob_rankings = repo.list_user_work_rankings("bob")
+        assert len(bob_rankings) == 1
+        assert bob_rankings[0].edition_count == 1
+        bob_paged_rankings, bob_rank_total = repo.query_user_work_rankings("bob")
+        assert bob_rank_total == 1
+        assert bob_paged_rankings[0].edition_count == 1
+
+        # Alice's rankings edition_count includes both public Dune and her own private edition
+        alice_rankings, alice_rank_total = repo.query_user_work_rankings("alice")
+        assert alice_rank_total == 2
+        by_title = {r.work.canonical_title: r for r in alice_rankings}
+        assert by_title["Dune"].edition_count == 2
+        assert by_title["Alice Secret Diary"].edition_count == 1

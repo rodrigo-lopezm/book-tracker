@@ -20,8 +20,8 @@ import { StarRating } from "./StarRating";
 export interface BookDetailDrawerProps {
   book: UserBookResponse | null;
   onClose: () => void;
-  onSave: (isbn: string, patch: PatchUserBookRequest) => Promise<void>;
-  onDelete: (isbn: string) => Promise<void>;
+  onSave: (recordId: number, patch: PatchUserBookRequest) => Promise<void>;
+  onDelete: (recordId: number) => Promise<void>;
 }
 
 export function BookDetailDrawer({
@@ -72,14 +72,10 @@ export function BookDetailDrawer({
     return null;
   }
 
-  const isbn = book.book.isbn;
-  const canMutate = isbn !== null;
+  const recordId = book.id;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!isbn) {
-      return;
-    }
 
     const trimmedRereads = rereads.trim();
     if (!/^\d+$/.test(trimmedRereads)) {
@@ -94,7 +90,7 @@ export function BookDetailDrawer({
     setSaving(true);
     setFormError(null);
     try {
-      await onSave(isbn, {
+      await onSave(recordId, {
         status,
         rating,
         rereads: parsedRereads,
@@ -109,13 +105,10 @@ export function BookDetailDrawer({
   };
 
   const handleConfirmDelete = async () => {
-    if (!isbn) {
-      return;
-    }
     setDeleting(true);
     setFormError(null);
     try {
-      await onDelete(isbn);
+      await onDelete(recordId);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Could not remove book.");
     } finally {
@@ -260,17 +253,6 @@ export function BookDetailDrawer({
             </div>
           </dl>
 
-          {/* ISBN-less graceful notice */}
-          {!canMutate && (
-            <div
-              role="note"
-              className="rounded-md bg-light-surface-variant/60 dark:bg-dark-surface-variant/60 border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md font-body text-body-md text-light-on-surface dark:text-dark-on-surface"
-            >
-              This manual edition has no ISBN yet. Editing and removal for ISBN-less entries will
-              be enabled once ID-based API endpoints are added in Increment 6.3.
-            </div>
-          )}
-
           {/* Reading Record Form */}
           <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-gutter-md">
             <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
@@ -297,7 +279,7 @@ export function BookDetailDrawer({
                 <select
                   id="drawer-status"
                   value={status}
-                  disabled={!canMutate || saving}
+                  disabled={saving}
                   onChange={(event) => setStatus(event.target.value as ReadingStatus)}
                   className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-0 disabled:opacity-50"
                 >
@@ -317,12 +299,12 @@ export function BookDetailDrawer({
                   <StarRating
                     value={rating}
                     size="md"
-                    showZeroOption={canMutate}
-                    disabled={!canMutate || saving}
+                    showZeroOption
+                    disabled={saving}
                     labelPrefix="Drawer rating"
                     onChange={setRating}
                   />
-                  {rating !== null && canMutate && (
+                  {rating !== null && (
                     <button
                       type="button"
                       onClick={() => setRating(null)}
@@ -350,7 +332,7 @@ export function BookDetailDrawer({
                   min={0}
                   step={1}
                   value={rereads}
-                  disabled={!canMutate || saving}
+                  disabled={saving}
                   onChange={(event) => setRereads(event.target.value)}
                   className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums focus:border-light-primary dark:focus:border-dark-primary focus:ring-0 disabled:opacity-50"
                 />
@@ -368,7 +350,7 @@ export function BookDetailDrawer({
                   type="text"
                   placeholder="2026-03-15"
                   value={readDate}
-                  disabled={!canMutate || saving}
+                  disabled={saving}
                   onChange={(event) => setReadDate(event.target.value)}
                   className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums focus:border-light-primary dark:focus:border-dark-primary focus:ring-0 disabled:opacity-50"
                 />
@@ -387,59 +369,57 @@ export function BookDetailDrawer({
                 rows={4}
                 placeholder="Favorite quotes, thoughts, or reading impressions..."
                 value={notes}
-                disabled={!canMutate || saving}
+                disabled={saving}
                 onChange={(event) => setNotes(event.target.value)}
                 className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-0 disabled:opacity-50"
               />
             </div>
 
-            {canMutate && (
-              <div className="flex items-center justify-between gap-gutter-md pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+            <div className="flex items-center justify-between gap-gutter-md pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+              <button
+                type="submit"
+                disabled={saving || deleting}
+                className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container disabled:opacity-60 font-label text-label-lg transition-colors duration-state-change"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                  save
+                </span>
+                <span>{saving ? "Saving..." : "Save changes"}</span>
+              </button>
+
+              {!confirmingDelete ? (
                 <button
-                  type="submit"
+                  type="button"
                   disabled={saving || deleting}
-                  className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container disabled:opacity-60 font-label text-label-lg transition-colors duration-state-change"
+                  onClick={() => setConfirmingDelete(true)}
+                  className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full text-light-error dark:text-dark-error hover:bg-light-error-container/60 dark:hover:bg-dark-error-container/60 font-label text-label-md transition-colors duration-state-change"
                 >
                   <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
-                    save
+                    delete
                   </span>
-                  <span>{saving ? "Saving..." : "Save changes"}</span>
+                  <span>Remove</span>
                 </button>
-
-                {!confirmingDelete ? (
+              ) : (
+                <div className="flex items-center gap-gutter-xs">
                   <button
                     type="button"
-                    disabled={saving || deleting}
-                    onClick={() => setConfirmingDelete(true)}
-                    className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full text-light-error dark:text-dark-error hover:bg-light-error-container/60 dark:hover:bg-dark-error-container/60 font-label text-label-md transition-colors duration-state-change"
+                    disabled={deleting}
+                    onClick={() => void handleConfirmDelete()}
+                    className="px-gutter-md py-gutter-xs rounded-full bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error font-label text-label-md disabled:opacity-60"
                   >
-                    <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
-                      delete
-                    </span>
-                    <span>Remove</span>
+                    {deleting ? "Removing..." : "Confirm remove"}
                   </button>
-                ) : (
-                  <div className="flex items-center gap-gutter-xs">
-                    <button
-                      type="button"
-                      disabled={deleting}
-                      onClick={() => void handleConfirmDelete()}
-                      className="px-gutter-md py-gutter-xs rounded-full bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error font-label text-label-md disabled:opacity-60"
-                    >
-                      {deleting ? "Removing..." : "Confirm remove"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={deleting}
-                      onClick={() => setConfirmingDelete(false)}
-                      className="px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => setConfirmingDelete(false)}
+                    className="px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </div>
           </form>
         </div>
       </aside>

@@ -1,6 +1,6 @@
 ---
 name: verify-and-build
-description: Mandatory skill for implementing Book Tracker features cleanly with uv and running automated verification (imports, Ruff, pytest, offline CLI smoke check) before completing any coding task.
+description: Mandatory skill for implementing Book Tracker features cleanly with uv/npm and running automated verification (Python imports, Ruff, pytest, offline CLI smoke check, plus frontend typecheck, ESLint, Vitest, and Vite build) before completing any coding task.
 ---
 
 # Verify and Build Workflow for `book-tracker`

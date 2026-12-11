@@ -120,6 +120,32 @@ def _escape_like_pattern(raw: str) -> str:
     return f"%{escaped}%"
 
 
+def _is_positive_id(value: int) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value > 0
+
+
+_MIN_ISBN_FRAGMENT_LENGTH = 4
+
+
+def _extract_isbn_search_terms(raw: str) -> tuple[str | None, str | None]:
+    """Return (exact_isbn13, isbn_like_fragment) if raw looks like an ISBN or 4+ digit prefix."""
+    cleaned = clean_isbn(raw)
+    if not cleaned:
+        return None, None
+    exact_isbn13 = to_isbn13(cleaned) if validate_isbn(cleaned) else None
+    is_isbn_fragment = len(cleaned) >= _MIN_ISBN_FRAGMENT_LENGTH and (
+        (cleaned.isascii() and cleaned.isdigit())
+        or (
+            len(cleaned) == 10
+            and cleaned[:9].isascii()
+            and cleaned[:9].isdigit()
+            and cleaned[9] in {"X", "x"}
+        )
+    )
+    fragment = cleaned if is_isbn_fragment else None
+    return exact_isbn13, fragment
+
+
 def _validate_pagination(limit: int, offset: int) -> tuple[int, int]:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_PAGE_LIMIT:
         raise ValueError(f"limit must be an integer between 1 and {MAX_PAGE_LIMIT}.")
@@ -1119,12 +1145,27 @@ class SQLiteBookRepository:
         self,
         *,
         q: str | None = None,
+        user_id: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
         offset: int = 0,
     ) -> tuple[list[Work], int]:
         valid_limit, valid_offset = _validate_pagination(limit, offset)
         conditions: list[str] = []
         params: list[object] = []
+
+        if user_id is not None:
+            clean_user_id = _validate_user_id(user_id)
+            conditions.append(
+                "(NOT EXISTS ("
+                "SELECT 1 FROM books_catalog AS bc_any "
+                "WHERE bc_any.work_id = works.id"
+                ") OR EXISTS ("
+                "SELECT 1 FROM books_catalog AS bc_vis "
+                "WHERE bc_vis.work_id = works.id "
+                "AND (bc_vis.created_by_user_id IS NULL OR bc_vis.created_by_user_id = ?)"
+                "))"
+            )
+            params.append(clean_user_id)
 
         if q is not None and q.strip():
             pattern = _escape_like_pattern(q.strip())
@@ -1152,15 +1193,33 @@ class SQLiteBookRepository:
         ).fetchall()
         return [_work_from_row(row) for row in rows], total
 
-    def get_work_editions(self, work_id: int) -> list[Book]:
-        rows = self._connection.execute(
-            f"{_BOOK_SELECT} "
-            "WHERE books_catalog.work_id = ? "
-            "ORDER BY (books_catalog.language IS NULL) ASC, "
-            "books_catalog.language ASC, (books_catalog.isbn IS NULL) ASC, "
-            "books_catalog.isbn ASC, books_catalog.id ASC",
-            (work_id,),
-        ).fetchall()
+    def get_work_editions(
+        self,
+        work_id: int,
+        *,
+        user_id: str | None = None,
+    ) -> list[Book]:
+        if user_id is not None:
+            clean_user_id = _validate_user_id(user_id)
+            rows = self._connection.execute(
+                f"{_BOOK_SELECT} "
+                "WHERE books_catalog.work_id = ? "
+                "AND (books_catalog.created_by_user_id IS NULL "
+                "OR books_catalog.created_by_user_id = ?) "
+                "ORDER BY (books_catalog.language IS NULL) ASC, "
+                "books_catalog.language ASC, (books_catalog.isbn IS NULL) ASC, "
+                "books_catalog.isbn ASC, books_catalog.id ASC",
+                (work_id, clean_user_id),
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                f"{_BOOK_SELECT} "
+                "WHERE books_catalog.work_id = ? "
+                "ORDER BY (books_catalog.language IS NULL) ASC, "
+                "books_catalog.language ASC, (books_catalog.isbn IS NULL) ASC, "
+                "books_catalog.isbn ASC, books_catalog.id ASC",
+                (work_id,),
+            ).fetchall()
         return [_book_from_row(row) for row in rows]
 
     def link_edition_to_work(self, isbn: str, target_work_id: int) -> None:
@@ -1364,6 +1423,17 @@ class SQLiteBookRepository:
             raise sqlite3.IntegrityError("User book save completed without a record row.")
         return int(row["id"])
 
+    def get_user_book_by_id(self, user_id: str, record_id: int) -> UserBook | None:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id):
+            return None
+
+        row = self._connection.execute(
+            f"{_USER_BOOK_SELECT} WHERE user_books.user_id = ? AND user_books.id = ?",
+            (clean_user_id, record_id),
+        ).fetchone()
+        return _user_book_from_row(row) if row is not None else None
+
     def get_user_book_by_isbn(self, user_id: str, isbn: str) -> UserBook | None:
         clean_user_id = _validate_user_id(user_id)
         if not validate_isbn(isbn):
@@ -1436,6 +1506,55 @@ class SQLiteBookRepository:
 
         return self.get_user_book_by_isbn(clean_user_id, canonical_isbn)
 
+    def update_user_book_by_id(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        status: str = "to_read",
+        rating: int | None = None,
+        rereads: int = 0,
+        notes: str | None = None,
+        read_date: str | None = None,
+    ) -> UserBook | None:
+        (
+            clean_user_id,
+            validated_status,
+            validated_rating,
+            validated_rereads,
+            clean_notes,
+            validated_read_date,
+        ) = _validate_user_book_fields(user_id, status, rating, rereads, notes, read_date)
+        if not _is_positive_id(record_id):
+            return None
+
+        with self._connection:
+            cursor = self._connection.execute(
+                """
+                UPDATE user_books
+                SET status = ?,
+                    rating = ?,
+                    rereads = ?,
+                    notes = ?,
+                    read_date = ?
+                WHERE user_id = ?
+                  AND id = ?
+                """,
+                (
+                    validated_status,
+                    validated_rating,
+                    validated_rereads,
+                    clean_notes,
+                    validated_read_date,
+                    clean_user_id,
+                    record_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                return None
+
+        return self.get_user_book_by_id(clean_user_id, record_id)
+
     def patch_user_book(
         self,
         user_id: str,
@@ -1479,6 +1598,48 @@ class SQLiteBookRepository:
 
         return self.get_user_book_by_isbn(clean_user_id, canonical_isbn)
 
+    def patch_user_book_by_id(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        status: str | _UnsetType = UNSET,
+        rating: int | None | _UnsetType = UNSET,
+        rereads: int | _UnsetType = UNSET,
+        notes: str | None | _UnsetType = UNSET,
+        read_date: str | None | _UnsetType = UNSET,
+    ) -> UserBook | None:
+        clean_user_id, updates = _validate_user_book_patch_fields(
+            user_id,
+            status=status,
+            rating=rating,
+            rereads=rereads,
+            notes=notes,
+            read_date=read_date,
+        )
+        if not _is_positive_id(record_id):
+            return None
+
+        if not updates:
+            return self.get_user_book_by_id(clean_user_id, record_id)
+
+        assignments = ", ".join(f"{column} = ?" for column in updates)
+        params = [*updates.values(), clean_user_id, record_id]
+        with self._connection:
+            cursor = self._connection.execute(
+                f"""
+                UPDATE user_books
+                SET {assignments}
+                WHERE user_id = ?
+                  AND id = ?
+                """,
+                tuple(params),
+            )
+            if cursor.rowcount == 0:
+                return None
+
+        return self.get_user_book_by_id(clean_user_id, record_id)
+
     def delete_user_book(self, user_id: str, isbn: str) -> bool:
         clean_user_id = _validate_user_id(user_id)
         if not validate_isbn(isbn):
@@ -1493,6 +1654,22 @@ class SQLiteBookRepository:
                   AND book_id = (SELECT id FROM books_catalog WHERE isbn = ?)
                 """,
                 (clean_user_id, canonical_isbn),
+            )
+        return cursor.rowcount > 0
+
+    def delete_user_book_by_id(self, user_id: str, record_id: int) -> bool:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id):
+            return False
+
+        with self._connection:
+            cursor = self._connection.execute(
+                """
+                DELETE FROM user_books
+                WHERE user_id = ?
+                  AND id = ?
+                """,
+                (clean_user_id, record_id),
             )
         return cursor.rowcount > 0
 
@@ -1527,15 +1704,26 @@ class SQLiteBookRepository:
         impossible_match = False
 
         if q is not None and q.strip():
-            q_pattern = _escape_like_pattern(q.strip())
-            conditions.append(
-                "(LOWER(books_catalog.title) LIKE LOWER(?) ESCAPE '\\' "
-                "OR EXISTS ("
-                "SELECT 1 FROM json_each(books_catalog.authors) "
-                "WHERE LOWER(json_each.value) LIKE LOWER(?) ESCAPE '\\'"
-                "))"
-            )
+            q_clean = q.strip()
+            q_pattern = _escape_like_pattern(q_clean)
+            q_clauses = [
+                "LOWER(books_catalog.title) LIKE LOWER(?) ESCAPE '\\'",
+                (
+                    "EXISTS ("
+                    "SELECT 1 FROM json_each(books_catalog.authors) "
+                    "WHERE LOWER(json_each.value) LIKE LOWER(?) ESCAPE '\\'"
+                    ")"
+                ),
+            ]
             params.extend([q_pattern, q_pattern])
+            exact_isbn13, isbn_fragment = _extract_isbn_search_terms(q_clean)
+            if exact_isbn13 is not None:
+                q_clauses.append("books_catalog.isbn = ?")
+                params.append(exact_isbn13)
+            elif isbn_fragment is not None:
+                q_clauses.append("books_catalog.isbn LIKE ? ESCAPE '\\'")
+                params.append(_escape_like_pattern(isbn_fragment))
+            conditions.append(f"({' OR '.join(q_clauses)})")
 
         if title is not None and title.strip():
             conditions.append("LOWER(books_catalog.title) LIKE LOWER(?) ESCAPE '\\'")
@@ -1638,6 +1826,7 @@ class SQLiteBookRepository:
                        SELECT COUNT(*)
                        FROM books_catalog AS bc_all
                        WHERE bc_all.work_id = works.id
+                         AND (bc_all.created_by_user_id IS NULL OR bc_all.created_by_user_id = ?)
                    ) AS edition_count,
                    COUNT(user_books.id) AS tracked_editions,
                    MAX(user_books.rating) AS best_rating,
@@ -1655,7 +1844,7 @@ class SQLiteBookRepository:
                      works.canonical_title COLLATE NOCASE ASC,
                      works.id ASC
             """,
-            (clean_user_id,),
+            (clean_user_id, clean_user_id),
         ).fetchall()
         return [self._work_ranking_from_row(row) for row in rows]
 
@@ -1694,6 +1883,7 @@ class SQLiteBookRepository:
                        SELECT COUNT(*)
                        FROM books_catalog AS bc_all
                        WHERE bc_all.work_id = works.id
+                         AND (bc_all.created_by_user_id IS NULL OR bc_all.created_by_user_id = ?)
                    ) AS edition_count,
                    COUNT(user_books.id) AS tracked_editions,
                    MAX(user_books.rating) AS best_rating,
@@ -1712,7 +1902,7 @@ class SQLiteBookRepository:
                      works.id ASC
             LIMIT ? OFFSET ?
             """,
-            (clean_user_id, valid_limit, valid_offset),
+            (clean_user_id, clean_user_id, valid_limit, valid_offset),
         ).fetchall()
         return [self._work_ranking_from_row(row) for row in rows], total
 

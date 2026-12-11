@@ -1296,3 +1296,284 @@ def test_api_half_star_rating_scale_zero_through_ten(api_context) -> None:
     patched_clear = client.patch(f"/api/books/{DUNE_ISBN13}", json={"rating": None})
     assert patched_clear.status_code == 200
     assert patched_clear.json()["rating"] is None
+
+
+def test_api_lookup_book_local_external_errors_and_strict_rate_limit(api_context) -> None:
+    client, repository, provider = api_context
+
+    # Read-only external lookup does not persist to local catalog
+    ext_resp = client.get(f"/api/books/lookup/{DUNE_ISBN10}")
+    assert ext_resp.status_code == 200
+    ext_body = ext_resp.json()
+    assert ext_body["book"]["isbn"] == DUNE_ISBN13
+    assert ext_body["book"]["title"] == "Dune"
+    assert ext_body["in_local_catalog"] is False
+    assert ext_body["already_tracked"] is False
+    assert ext_body["existing_record"] is None
+    assert repository.get_book_by_isbn(DUNE_ISBN13) is None
+
+    # After tracking, lookup hits local catalog and returns existing_record
+    created = client.post(
+        "/api/books",
+        json={"isbn": DUNE_ISBN13, "status": "completed", "rating": 9},
+    )
+    assert created.status_code == 201
+    calls_before = len(provider.calls)
+
+    local_resp = client.get(f"/api/books/lookup/{DUNE_ISBN13}")
+    assert local_resp.status_code == 200
+    local_body = local_resp.json()
+    assert local_body["in_local_catalog"] is True
+    assert local_body["already_tracked"] is True
+    assert local_body["existing_record"]["id"] == created.json()["id"]
+    assert local_body["existing_record"]["rating"] == 9
+    assert len(provider.calls) == calls_before
+
+    # Unknown ISBN returns 404, invalid ISBN returns 422
+    assert client.get(f"/api/books/lookup/{HOBBIT_ISBN}").status_code == 404
+    assert client.get("/api/books/lookup/not-an-isbn").status_code == 422
+
+    # Strict write rate limit applies to /api/books/lookup/{isbn}
+    limited_repo = SQLiteBookRepository(":memory:", check_same_thread=False)
+    limited_app = create_app(
+        ApiSecurityConfig(
+            rate_limit_enabled=True,
+            rate_limit_default="100/minute",
+            rate_limit_write="1/minute",
+        )
+    )
+    limited_app.dependency_overrides[get_repository] = lambda: limited_repo
+    limited_app.dependency_overrides[get_external_provider] = lambda: provider
+    try:
+        with TestClient(limited_app) as limited_client:
+            assert limited_client.get(f"/api/books/lookup/{DUNE_ISBN13}").status_code == 200
+            assert limited_client.get(f"/api/books/lookup/{DUNE_ISBN13}").status_code == 429
+    finally:
+        limited_repo.close()
+
+
+def test_api_isbn_less_manual_creation_and_record_id_endpoints() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    provider = StubBookProvider({})
+    active_user = {"id": "alice"}
+    app = create_app(ApiSecurityConfig(rate_limit_enabled=False))
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_external_provider] = lambda: provider
+    app.dependency_overrides[get_current_user_id] = lambda: active_user["id"]
+
+    try:
+        with TestClient(app) as client:
+            # Missing or blank title when isbn is omitted/null returns 422
+            assert client.post("/api/books", json={"status": "to_read"}).status_code == 422
+            assert client.post("/api/books", json={"isbn": None, "title": "   "}).status_code == 422
+
+            # Valid ISBN-less manual creation persists source='manual' and created_by_user_id
+            created = client.post(
+                "/api/books",
+                json={
+                    "isbn": None,
+                    "title": "Handcrafted Zine",
+                    "authors": ["Ada Lovelace"],
+                    "genres": ["Technology"],
+                    "format": "other",
+                    "literary_form": "essay",
+                    "cover_url": "https://example.com/zine.jpg",
+                    "status": "reading",
+                    "rating": 8,
+                    "notes": "First draft",
+                },
+            )
+            assert created.status_code == 201
+            body = created.json()
+            record_id = body["id"]
+            assert body["book"]["isbn"] is None
+            assert body["book"]["source"] == "manual"
+            assert body["book"]["created_by_user_id"] == "alice"
+            assert body["book"]["cover_url"] == "https://example.com/zine.jpg"
+            assert body["status"] == "reading"
+            assert body["rating"] == 8
+
+            # GET / PUT / PATCH by record ID
+            fetched = client.get(f"/api/books/records/{record_id}")
+            assert fetched.status_code == 200
+            assert fetched.json()["id"] == record_id
+
+            replaced = client.put(
+                f"/api/books/records/{record_id}",
+                json={
+                    "status": "completed",
+                    "rating": 9,
+                    "rereads": 1,
+                    "notes": "Completed zine",
+                    "read_date": "2025-11-15",
+                },
+            )
+            assert replaced.status_code == 200
+            assert replaced.json()["status"] == "completed"
+            assert replaced.json()["rating"] == 9
+            assert replaced.json()["rereads"] == 1
+
+            patched = client.patch(
+                f"/api/books/records/{record_id}",
+                json={"rating": 10, "notes": None},
+            )
+            assert patched.status_code == 200
+            assert patched.json()["rating"] == 10
+            assert patched.json()["notes"] is None
+            assert patched.json()["status"] == "completed"
+
+            # User isolation: Bob cannot read, modify, or delete Alice's record by ID
+            active_user["id"] = "bob"
+            assert client.get(f"/api/books/records/{record_id}").status_code == 404
+            assert (
+                client.put(
+                    f"/api/books/records/{record_id}", json={"status": "abandoned"}
+                ).status_code
+                == 404
+            )
+            assert (
+                client.patch(f"/api/books/records/{record_id}", json={"rating": 1}).status_code
+                == 404
+            )
+            assert client.delete(f"/api/books/records/{record_id}").status_code == 404
+
+            # Invalid record IDs return 422
+            assert client.get("/api/books/records/0").status_code == 422
+            assert client.delete("/api/books/records/-3").status_code == 422
+
+            # Alice deletes her own record
+            active_user["id"] = "alice"
+            assert client.delete(f"/api/books/records/{record_id}").status_code == 204
+            assert client.get(f"/api/books/records/{record_id}").status_code == 404
+    finally:
+        repository.close()
+
+
+def test_api_search_q_matches_isbn_and_external_cover_fallback(api_context) -> None:
+    client, _repository, _provider = api_context
+
+    # Provider hit with existing cover_url keeps provider cover
+    dune = client.post(
+        "/api/books",
+        json={
+            "isbn": DUNE_ISBN13,
+            "cover_url": "https://example.com/dune-override-ignored.jpg",
+            "status": "completed",
+        },
+    )
+    assert dune.status_code == 201
+    assert dune.json()["book"]["cover_url"] == "https://example.test/dune.jpg"
+    assert dune.json()["book"]["created_by_user_id"] is None
+
+    # Provider hit without cover_url accepts caller-supplied fallback cover_url
+    orwell = client.post(
+        "/api/books",
+        json={
+            "isbn": NINETEEN_EIGHTY_FOUR_EN,
+            "cover_url": "https://example.com/1984-fallback.jpg",
+            "status": "reading",
+        },
+    )
+    assert orwell.status_code == 201
+    assert orwell.json()["book"]["cover_url"] == "https://example.com/1984-fallback.jpg"
+    assert orwell.json()["book"]["created_by_user_id"] is None
+
+    for query in (DUNE_ISBN13, DUNE_ISBN10, "0-441-17271-7", "9780441"):
+        res = client.get("/api/books", params={"q": query})
+        assert res.status_code == 200
+        assert res.json()["total"] == 1
+        assert res.json()["items"][0]["book"]["isbn"] == DUNE_ISBN13
+
+
+def test_api_works_endpoints_isolate_private_manual_editions() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    provider = StubBookProvider(
+        {
+            DUNE_ISBN13: Book(
+                isbn=DUNE_ISBN13,
+                title="Dune",
+                authors=["Frank Herbert"],
+                genres=["Science Fiction"],
+                publish_date="1965",
+                work_id="/works/OL893415W",
+                source="open_library",
+            )
+        }
+    )
+    active_user = {"id": "alice"}
+    app = create_app(ApiSecurityConfig(rate_limit_enabled=False))
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_external_provider] = lambda: provider
+    app.dependency_overrides[get_current_user_id] = lambda: active_user["id"]
+
+    try:
+        with TestClient(app) as client:
+            # Bob tracks public Dune edition
+            active_user["id"] = "bob"
+            bob_dune = client.post(
+                "/api/books",
+                json={"isbn": DUNE_ISBN13, "status": "completed", "rating": 9},
+            )
+            assert bob_dune.status_code == 201
+
+            # Alice creates a private manual edition sharing the Dune work AND a private-only work
+            active_user["id"] = "alice"
+            alice_dune_private = client.post(
+                "/api/books",
+                json={
+                    "title": "Dune",
+                    "authors": ["Frank Herbert"],
+                    "format": "other",
+                    "status": "reading",
+                },
+            )
+            assert alice_dune_private.status_code == 201
+
+            alice_secret = client.post(
+                "/api/books",
+                json={
+                    "title": "Alice Private Manuscript",
+                    "authors": ["Alice"],
+                    "format": "other",
+                    "status": "to_read",
+                },
+            )
+            assert alice_secret.status_code == 201
+
+            alice_works = client.get("/api/works")
+            assert alice_works.status_code == 200
+            assert alice_works.json()["total"] == 2
+            dune_work_id = next(
+                w["id"] for w in alice_works.json()["items"] if w["canonical_title"] == "Dune"
+            )
+            secret_work_id = next(
+                w["id"]
+                for w in alice_works.json()["items"]
+                if w["canonical_title"] == "Alice Private Manuscript"
+            )
+
+            # Alice sees both editions on Dune and her private manuscript edition
+            assert len(client.get(f"/api/works/{dune_work_id}/editions").json()) == 2
+            assert len(client.get(f"/api/works/{secret_work_id}/editions").json()) == 1
+
+            # Bob sees only public Dune in /api/works, only public edition on Dune,
+            # 404 on Alice's private-only work, and edition_count == 1 in rankings
+            active_user["id"] = "bob"
+            bob_works = client.get("/api/works")
+            assert bob_works.status_code == 200
+            assert bob_works.json()["total"] == 1
+            assert bob_works.json()["items"][0]["id"] == dune_work_id
+
+            bob_dune_editions = client.get(f"/api/works/{dune_work_id}/editions")
+            assert bob_dune_editions.status_code == 200
+            assert len(bob_dune_editions.json()) == 1
+            assert bob_dune_editions.json()[0]["isbn"] == DUNE_ISBN13
+
+            assert client.get(f"/api/works/{secret_work_id}/editions").status_code == 404
+
+            bob_rankings = client.get("/api/works/rankings")
+            assert bob_rankings.status_code == 200
+            assert bob_rankings.json()["total"] == 1
+            assert bob_rankings.json()["items"][0]["edition_count"] == 1
+    finally:
+        repository.close()

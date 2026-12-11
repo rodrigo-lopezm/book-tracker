@@ -49,16 +49,16 @@ book-tracker/
 │   ├── PLAN.md                 # Phased roadmap & live progress tracker
 │   ├── guides/                 # Step-by-step feature guides (e.g., cli-interaction.md)
 │   ├── design/                 # Local-only Stitch mock-ups (gitignored; never commit)
-│   └── LEGAL_GDPR.md           # Future legal/licensing checklist
+│   └── LEGAL_GDPR.md           # Planned legal/licensing checklist (Milestone 7.3)
 ├── frontend/                   # Decoupled React 19 + Vite + TypeScript + Tailwind web UI (Milestone 6)
 │   ├── .env.example            # VITE_API_BASE_URL (backend origin)
 │   ├── tailwind.config.ts      # Stitch design tokens
 │   └── src/
 │       ├── api/client.ts       # Typed BookTrackerApiClient (books + works endpoints)
-│       ├── components/         # AppShell, BookGrid, BookTable, BookCover, BookDetailDrawer, StarRating, WorksView, Toast
+│       ├── components/         # AddBookModal, AppShell, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, StarRating, Toast, WorksView
 │       ├── hooks/              # useTheme (light/dark)
 │       ├── types/api.ts        # API contract types
-│       ├── utils/formatters.ts # Rating (0-10 -> stars) & display formatters
+│       ├── utils/              # filters.ts, formatters.ts, isbn.ts
 │       └── test/               # Vitest + Testing Library suites
 ├── scripts/                    # Standalone maintenance or seeding scripts (e.g., normalize_catalog.py)
 ├── skills/                     # Modular domain & workflow skills (mandatory where noted in Section 5)
