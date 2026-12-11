@@ -239,25 +239,28 @@ export function SegmentedStatusBar({ items }: SegmentedStatusBarProps) {
             })}
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-gutter-sm">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
         {items.map((item) => {
           const pct = total > 0 ? Math.round((item.count / total) * 100) : 0;
           return (
             <div
               key={item.status}
-              className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-gutter-xs flex items-center justify-between gap-gutter-xs"
+              className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-sm"
             >
-              <span className="inline-flex items-center gap-1.5 min-w-0">
+              <span className="inline-flex items-center gap-2 min-w-0">
                 <span
                   aria-hidden="true"
                   className={`w-2.5 h-2.5 rounded-full shrink-0 ${STATUS_SEGMENT_COLORS[item.status].dot}`}
                 />
-                <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   {STATUS_LABELS[item.status]}
                 </span>
               </span>
               <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums shrink-0">
-                {item.count} <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">({pct}%)</span>
+                {item.count}{" "}
+                <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  ({pct}%)
+                </span>
               </span>
             </div>
           );
