@@ -80,9 +80,16 @@ This document merges the original milestones from `context.md` with the long-ter
 
 ---
 
-## Milestone 8: Hosted Cloud Launch (Auth, Premium Tiers, GDPR & Deployment)
+## Milestone 8: Reading Sessions & Granular Pace
+**Goal:** Track individual reading sessions so active ("Currently Reading") books, daily/weekly/monthly pace, and reading streaks are captured accurately without cluttering the quick log.
+- [ ] **8.1 — Reading Sessions Log (DB, API & Drawer UI):** Add a `reading_sessions` table (`id`, `user_book_id` FK, `session_date`, `pages_read`, `duration_minutes`, `current_page` / `current_chapter`, `notes`) across SQLite and PostgreSQL, expose `POST/GET/DELETE /api/books/records/{record_id}/sessions`, and add a **"+ New session"** flow on active books / `BookDetailDrawer` with progress indicators.
+- [ ] **8.2 — Session-Based Pace & Streak Analytics:** Extend `GET /api/analytics/advanced` and the Analytics dashboard with weekly/monthly reading pace (pages and audio minutes over time), active-book progress, and reading streaks sourced from logged sessions.
+
+---
+
+## Milestone 9: Hosted Cloud Launch (Auth, Premium Tiers, GDPR & Deployment)
 **Goal:** Publish the official hosted instance safely and sustainably while keeping self-hosted instances clean and unrestricted.
-- [ ] **8.1 — User Authentication & Sessions:** Implement **Argon2** password hashing and JWT sessions in `HttpOnly` + `Secure` + `SameSite` cookies (and/or OAuth with GitHub/Google), scoping all API operations to the authenticated user and adding role-based admin gating for catalog merges (`POST /api/works/merge`, `PUT /api/books/{isbn}/work`).
-- [ ] **8.2 — Cloud Quotas, Premium Gating & Safe Community Consensus:** Add environment-driven quotas and feature gating active only when `OFFICIAL_CLOUD_MODE=true` (gating `/api/analytics/advanced` behind `pro`/`self_hosted` tiers while keeping `overview` free and personal self-hosting completely unrestricted). Isolate user edition edits in cloud mode via per-user overrides and optionally surface quorum-based "community suggestions" strictly for validated structured fields (`format`, `literary_form`, canonical `genres`, ISO `language`, and median `page_count`/`duration_minutes` — never free-text or `cover_url`).
-- [ ] **8.3 — Legal & GDPR Compliance (`docs/LEGAL_GDPR.md`):** Complete Spain/EU legal compliance including cookie consent banner (if any non-essential cookies are added), Privacy Policy, GDPR/ARCO data export and erasure endpoints, Terms & Conditions, and non-commercial licensing details.
-- [ ] **8.4 — Cloud Production Deployment:** Configure free-tier production hosting (Supabase/Neon PostgreSQL, Render/Fly.io API, Vercel/Netlify + Cloudflare frontend).
+- [ ] **9.1 — User Authentication & Sessions:** Implement **Argon2** password hashing and JWT sessions in `HttpOnly` + `Secure` + `SameSite` cookies (and/or OAuth with GitHub/Google), scoping all API operations to the authenticated user and adding role-based admin gating for catalog merges (`POST /api/works/merge`, `PUT /api/books/{isbn}/work`).
+- [ ] **9.2 — Cloud Quotas, Premium Gating & Safe Community Consensus:** Add environment-driven quotas and feature gating active only when `OFFICIAL_CLOUD_MODE=true` (gating `/api/analytics/advanced` — including session pace insights — behind `pro`/`self_hosted` tiers while keeping `overview` free and personal self-hosting completely unrestricted). Isolate user edition edits in cloud mode via per-user overrides and optionally surface quorum-based "community suggestions" strictly for validated structured fields (`format`, `literary_form`, canonical `genres`, ISO `language`, and median `page_count`/`duration_minutes` — never free-text or `cover_url`).
+- [ ] **9.3 — Legal & GDPR Compliance (`docs/LEGAL_GDPR.md`):** Complete Spain/EU legal compliance including cookie consent banner (if any non-essential cookies are added), Privacy Policy, GDPR/ARCO data export and erasure endpoints, Terms & Conditions, and non-commercial licensing details.
+- [ ] **9.4 — Cloud Production Deployment:** Configure free-tier production hosting (Supabase/Neon PostgreSQL, Render/Fly.io API, Vercel/Netlify + Cloudflare frontend).
