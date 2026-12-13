@@ -2,6 +2,69 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+  :root {
+    color-scheme: light;
+    --scrollbar-page-track: #f8faf6;
+    --scrollbar-thumb: #bfc9c1;
+    --scrollbar-thumb-hover: #707973;
+  }
+
+  :root.dark {
+    color-scheme: dark;
+    --scrollbar-page-track: #111412;
+    --scrollbar-thumb: #404943;
+    --scrollbar-thumb-hover: #8a938c;
+  }
+
+  /* Slim, theme-aware scrollbars for Chromium / Safari */
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  html::-webkit-scrollbar-track {
+    background: var(--scrollbar-page-track);
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: 9999px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  /* Firefox thin scrollbar support without overriding WebKit rules in Chromium */
+  @supports (-moz-appearance: none) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--scrollbar-thumb) transparent;
+    }
+
+    html {
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-page-track);
+    }
+  }
+}
+
 .material-symbols-outlined {
   display: inline-block;
   width: 1em;
