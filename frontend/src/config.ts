@@ -7,6 +7,9 @@ export const DEFAULT_API_BASE_URL = "http://localhost:8000";
 
 export function resolveApiBaseUrl(raw?: string): string {
   const candidate = (raw ?? import.meta.env.VITE_API_BASE_URL ?? DEFAULT_API_BASE_URL).trim();
+  if (candidate === "/" || candidate.toLowerCase() === "same-origin") {
+    return "";
+  }
   const normalized = candidate.replace(/\/+$/, "");
   return normalized || DEFAULT_API_BASE_URL;
 }

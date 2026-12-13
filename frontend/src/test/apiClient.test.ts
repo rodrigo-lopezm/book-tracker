@@ -40,10 +40,12 @@ const SAMPLE_USER_BOOK: UserBookResponse = {
 };
 
 describe("config helpers", () => {
-  it("normalizes trailing slashes on API base URLs", () => {
+  it("normalizes trailing slashes and supports same-origin relative API URLs", () => {
     expect(resolveApiBaseUrl("http://localhost:8000///")).toBe("http://localhost:8000");
     expect(resolveApiBaseUrl("  https://api.example.com/ ")).toBe("https://api.example.com");
     expect(resolveApiBaseUrl("   ")).toBe("http://localhost:8000");
+    expect(resolveApiBaseUrl("/")).toBe("");
+    expect(resolveApiBaseUrl("  same-origin ")).toBe("");
   });
 
   it("allows only http and https cover URLs", () => {
@@ -73,6 +75,24 @@ describe("BookTrackerApiClient", () => {
     expect(url).toBe("http://localhost:8000/health");
     expect(init?.method).toBe("GET");
     expect(new Headers(init?.headers).get("Accept")).toBe("application/json");
+  });
+
+  it("uses relative paths when configured for same-origin proxying", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ status: "ok" }))
+      .mockResolvedValueOnce(jsonResponse({ items: [], total: 0, limit: 20, offset: 0 }));
+    const client = new BookTrackerApiClient({
+      baseUrl: "/",
+      fetchImpl: fetchMock,
+    });
+
+    expect(client.baseUrl).toBe("");
+    await client.getHealth();
+    await client.listBooks({ limit: 20, offset: 0 });
+
+    expect(fetchMock.mock.calls[0][0]).toBe("/health");
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/books?limit=20&offset=0");
   });
 
   it("serializes combined filters, sorting, and pagination on listBooks", async () => {
