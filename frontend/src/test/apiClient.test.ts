@@ -166,6 +166,7 @@ describe("BookTrackerApiClient", () => {
         jsonResponse({ items: [sampleWork], total: 1, limit: 10, offset: 0 }),
       )
       .mockResolvedValueOnce(jsonResponse([SAMPLE_USER_BOOK.book]))
+      .mockResolvedValueOnce(jsonResponse([SAMPLE_USER_BOOK.book]))
       .mockResolvedValueOnce(jsonResponse(sampleWork));
 
     const client = new BookTrackerApiClient({
@@ -181,9 +182,15 @@ describe("BookTrackerApiClient", () => {
     expect(editions).toHaveLength(1);
     expect(fetchMock.mock.calls[1][0]).toBe("http://localhost:8000/api/works/10/editions");
 
+    const trackedEditions = await client.listWorkEditions(10, undefined, { trackedOnly: true });
+    expect(trackedEditions).toHaveLength(1);
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      "http://localhost:8000/api/works/10/editions?tracked_only=true",
+    );
+
     const merged = await client.mergeWorks({ source_work_id: 11, target_work_id: 10 });
     expect(merged.id).toBe(10);
-    expect(fetchMock.mock.calls[2][0]).toBe("http://localhost:8000/api/works/merge");
+    expect(fetchMock.mock.calls[3][0]).toBe("http://localhost:8000/api/works/merge");
   });
 
   it("parses FastAPI string detail and Pydantic 422 error arrays into ApiError", async () => {

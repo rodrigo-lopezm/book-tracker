@@ -315,8 +315,13 @@ export class BookTrackerApiClient {
     });
   }
 
-  listWorkEditions(workId: number, signal?: AbortSignal): Promise<BookResponse[]> {
-    return this.request<BookResponse[]>(`/api/works/${workId}/editions`, {
+  listWorkEditions(
+    workId: number,
+    signal?: AbortSignal,
+    options?: { trackedOnly?: boolean },
+  ): Promise<BookResponse[]> {
+    const query = options?.trackedOnly ? "?tracked_only=true" : "";
+    return this.request<BookResponse[]>(`/api/works/${workId}/editions${query}`, {
       method: "GET",
       signal,
     });

@@ -1990,3 +1990,42 @@ def test_sqlite_patch_book_edition_by_record_id() -> None:
             repo.patch_book_edition_by_record_id(
                 "alice", record_id, cover_url="javascript:alert(1)"
             )
+
+
+def test_sqlite_get_work_editions_tracked_only() -> None:
+    with SQLiteBookRepository(":memory:") as repo:
+        ed1_id = repo.save_book(
+            Book(
+                isbn="9781451673319",
+                title="Fahrenheit 451",
+                authors=["Ray Bradbury"],
+                work_id="openlibrary:/works/OL103123W",
+                language="en",
+                source="open_library",
+            )
+        )
+        ed2_id = repo.save_book(
+            Book(
+                isbn="9788490321478",
+                title="Fahrenheit 451",
+                authors=["Ray Bradbury"],
+                work_id="openlibrary:/works/OL103123W",
+                language="es",
+                source="open_library",
+            )
+        )
+        repo.save_user_book("alice", ed1_id, status="completed")
+        repo.save_user_book("bob", ed2_id, status="to_read")
+        work = repo.get_work_for_isbn("9781451673319")
+        assert work is not None
+
+        assert [
+            b.isbn for b in repo.get_work_editions(work.id, user_id="alice", tracked_only=True)
+        ] == ["9781451673319"]
+        assert [
+            b.isbn for b in repo.get_work_editions(work.id, user_id="bob", tracked_only=True)
+        ] == ["9788490321478"]
+        assert len(repo.get_work_editions(work.id, user_id="alice", tracked_only=False)) == 2
+
+        with pytest.raises(ValueError, match="tracked_only requires user_id"):
+            repo.get_work_editions(work.id, tracked_only=True)

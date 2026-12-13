@@ -1354,19 +1354,39 @@ class SQLiteBookRepository:
         work_id: int,
         *,
         user_id: str | None = None,
+        tracked_only: bool = False,
     ) -> list[Book]:
+        if tracked_only and user_id is None:
+            raise ValueError("tracked_only requires user_id.")
         if user_id is not None:
             clean_user_id = _validate_user_id(user_id)
-            rows = self._connection.execute(
-                f"{_BOOK_SELECT} "
-                "WHERE books_catalog.work_id = ? "
-                "AND (books_catalog.created_by_user_id IS NULL "
-                "OR books_catalog.created_by_user_id = ?) "
-                "ORDER BY (books_catalog.language IS NULL) ASC, "
-                "books_catalog.language ASC, (books_catalog.isbn IS NULL) ASC, "
-                "books_catalog.isbn ASC, books_catalog.id ASC",
-                (work_id, clean_user_id),
-            ).fetchall()
+            if tracked_only:
+                rows = self._connection.execute(
+                    f"{_BOOK_SELECT} "
+                    "WHERE books_catalog.work_id = ? "
+                    "AND (books_catalog.created_by_user_id IS NULL "
+                    "OR books_catalog.created_by_user_id = ?) "
+                    "AND EXISTS ("
+                    "SELECT 1 FROM user_books "
+                    "WHERE user_books.book_id = books_catalog.id "
+                    "AND user_books.user_id = ?"
+                    ") "
+                    "ORDER BY (books_catalog.language IS NULL) ASC, "
+                    "books_catalog.language ASC, (books_catalog.isbn IS NULL) ASC, "
+                    "books_catalog.isbn ASC, books_catalog.id ASC",
+                    (work_id, clean_user_id, clean_user_id),
+                ).fetchall()
+            else:
+                rows = self._connection.execute(
+                    f"{_BOOK_SELECT} "
+                    "WHERE books_catalog.work_id = ? "
+                    "AND (books_catalog.created_by_user_id IS NULL "
+                    "OR books_catalog.created_by_user_id = ?) "
+                    "ORDER BY (books_catalog.language IS NULL) ASC, "
+                    "books_catalog.language ASC, (books_catalog.isbn IS NULL) ASC, "
+                    "books_catalog.isbn ASC, books_catalog.id ASC",
+                    (work_id, clean_user_id),
+                ).fetchall()
         else:
             rows = self._connection.execute(
                 f"{_BOOK_SELECT} "

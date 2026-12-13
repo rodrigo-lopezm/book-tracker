@@ -74,6 +74,7 @@ class BookRepository(Protocol):
         work_id: int,
         *,
         user_id: str | None = None,
+        tracked_only: bool = False,
     ) -> list[Book]: ...
 
     def link_edition_to_work(self, isbn: str, target_work_id: int) -> None: ...

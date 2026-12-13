@@ -83,8 +83,8 @@ const DUNE_WORK_RANKING: WorkRankingResponse = {
     match_key: "dune|frank herbert",
     literary_form: "novel",
   },
-  edition_count: 2,
-  tracked_editions: 1,
+  edition_count: 3,
+  tracked_editions: 2,
   best_rating: 9,
   average_rating: 9.5,
   total_rereads: 2,
@@ -339,7 +339,7 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
       if (url.endsWith("/health")) {
         return jsonResponse({ status: "ok" });
       }
-      if (url.includes("/api/works/42/editions")) {
+      if (url.includes("/api/works/42/editions?tracked_only=true")) {
         editionsFetchCount += 1;
         return jsonResponse(DUNE_EDITIONS);
       }

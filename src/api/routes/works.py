@@ -58,6 +58,7 @@ def list_work_editions(
     work_id: int,
     repository: RepositoryDep,
     user_id: UserIdDep,
+    tracked_only: Annotated[bool, Query()] = False,
 ) -> list[BookResponse]:
     if work_id <= 0:
         raise HTTPException(
@@ -70,12 +71,17 @@ def list_work_editions(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Work {work_id} not found.",
         )
-    editions = repository.get_work_editions(work_id, user_id=user_id)
-    if not editions and repository.get_work_editions(work_id):
+    visible_editions = repository.get_work_editions(work_id, user_id=user_id)
+    if not visible_editions and repository.get_work_editions(work_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Work {work_id} not found.",
         )
+    editions = (
+        repository.get_work_editions(work_id, user_id=user_id, tracked_only=True)
+        if tracked_only
+        else visible_editions
+    )
     return [BookResponse.from_domain(book) for book in editions]
 
 
