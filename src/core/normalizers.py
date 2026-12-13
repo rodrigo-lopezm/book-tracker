@@ -396,11 +396,20 @@ def _is_noisy_genre_tag(normalized: str) -> bool:
     return any(noise in padded for noise in _PADDED_NOISY_GENRE_TAGS)
 
 
-def normalize_genres(raw_genres: Sequence[str | None] | None) -> list[str]:
+_EXPLICIT_FICTION_TERMS = frozenset({"fiction", "ficcion", "ficcao"})
+_EXPLICIT_NON_FICTION_TERMS = frozenset({"non fiction", "nonfiction", "non ficcion", "no ficcion"})
+
+
+def normalize_genres(
+    raw_genres: Sequence[str | None] | None,
+    *,
+    preserve_explicit_broad: bool = False,
+) -> list[str]:
     if raw_genres is None:
         return []
 
     matched: set[str] = set()
+    explicit_broad: set[str] = set()
     has_unmatched_non_noisy = False
 
     for raw in raw_genres:
@@ -409,6 +418,17 @@ def normalize_genres(raw_genres: Sequence[str | None] | None) -> list[str]:
         normalized = _normalize_genre_text(raw)
         if not normalized or _is_noisy_genre_tag(normalized):
             continue
+
+        if preserve_explicit_broad:
+            if normalized == "other":
+                explicit_broad.add("Other")
+                continue
+            if normalized in _EXPLICIT_FICTION_TERMS:
+                explicit_broad.add("Fiction")
+                continue
+            if normalized in _EXPLICIT_NON_FICTION_TERMS:
+                explicit_broad.add("Non-Fiction")
+                continue
 
         tag_genres = _match_canonical_genres(normalized)
         if not tag_genres:
@@ -420,6 +440,9 @@ def normalize_genres(raw_genres: Sequence[str | None] | None) -> list[str]:
         matched.discard("Fiction")
     if matched & _SPECIFIC_NON_FICTION_GENRES:
         matched.discard("Non-Fiction")
+
+    if explicit_broad:
+        matched.update(explicit_broad)
 
     if not matched and has_unmatched_non_noisy:
         return ["Other"]
@@ -778,7 +801,7 @@ def build_work_match_key(title: str | None, authors: Sequence[str | None] | None
     return f"{normalized_title}|{normalized_author}"
 
 
-def normalize_book(book: Book) -> Book:
+def normalize_book(book: Book, *, preserve_explicit_broad: bool = False) -> Book:
     isbn: str | None
     if book.isbn is None or not isinstance(book.isbn, str) or not book.isbn.strip():
         isbn = None
@@ -797,7 +820,10 @@ def normalize_book(book: Book) -> Book:
         isbn=isbn,
         title=normalize_title(book.title),
         authors=normalize_authors(book.authors),
-        genres=normalize_genres(book.genres),
+        genres=normalize_genres(
+            book.genres,
+            preserve_explicit_broad=preserve_explicit_broad,
+        ),
         publish_date=normalize_publish_date(book.publish_date),
         work_id=normalize_work_key(book.work_id),
         cover_url=cover_url,

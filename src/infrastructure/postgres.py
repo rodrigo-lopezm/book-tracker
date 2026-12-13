@@ -47,6 +47,7 @@ from src.infrastructure.database import (
     _merge_genres,
     _row_get,
     _user_book_from_row,
+    _validate_book_edition_patch_fields,
     _validate_book_fields,
     _validate_pagination,
     _validate_user_book_fields,
@@ -557,13 +558,18 @@ class PostgresBookRepository:
         external_key: str | None = None,
         match_key: str | None = None,
         literary_form: LiteraryForm | None = None,
+        preserve_explicit_broad: bool = False,
     ) -> None:
         existing_authors = normalize_authors(_decode_authors(row["authors"]))
         merged_authors = normalize_authors(existing_authors + (authors or []))
         updated_authors = merged_authors if merged_authors else existing_authors
 
         existing_genres = _decode_genres(row["genres"])
-        updated_genres = _merge_genres(existing_genres, genres)
+        updated_genres = _merge_genres(
+            existing_genres,
+            genres,
+            preserve_explicit_broad=preserve_explicit_broad,
+        )
 
         clean_existing_date = normalize_publish_date(row["first_publish_date"])
         clean_incoming_date = normalize_publish_date(publish_date)
@@ -604,11 +610,16 @@ class PostgresBookRepository:
         publish_date: str | None,
         external_key: str | None,
         literary_form: LiteraryForm | None = None,
+        preserve_explicit_broad: bool = False,
     ) -> int:
         clean_title = normalize_title(title)
         clean_external_key = normalize_work_key(external_key)
         clean_authors = normalize_authors(authors)
-        clean_genres = _merge_genres(None, genres)
+        clean_genres = _merge_genres(
+            None,
+            genres,
+            preserve_explicit_broad=preserve_explicit_broad,
+        )
         clean_publish_date = normalize_publish_date(publish_date)
         match_key = build_work_match_key(clean_title, clean_authors)
 
@@ -625,6 +636,7 @@ class PostgresBookRepository:
                     publish_date=clean_publish_date,
                     match_key=match_key,
                     literary_form=literary_form,
+                    preserve_explicit_broad=preserve_explicit_broad,
                 )
                 return int(existing["id"])
 
@@ -641,6 +653,7 @@ class PostgresBookRepository:
                     publish_date=clean_publish_date,
                     external_key=clean_external_key if existing["external_key"] is None else None,
                     literary_form=literary_form,
+                    preserve_explicit_broad=preserve_explicit_broad,
                 )
                 return int(existing["id"])
 
@@ -677,6 +690,7 @@ class PostgresBookRepository:
                     publish_date=clean_publish_date,
                     match_key=match_key,
                     literary_form=literary_form,
+                    preserve_explicit_broad=preserve_explicit_broad,
                 )
                 return int(existing["id"])
         if inserted is None:
@@ -739,6 +753,7 @@ class PostgresBookRepository:
                 publish_date=book.publish_date,
                 external_key=book.work_id,
                 literary_form=literary_form,
+                preserve_explicit_broad=(source == "manual"),
             )
 
             params = (
@@ -903,18 +918,37 @@ class PostgresBookRepository:
         work_id: int,
         *,
         user_id: str | None = None,
+        tracked_only: bool = False,
     ) -> list[Book]:
+        if tracked_only and user_id is None:
+            raise ValueError("tracked_only requires user_id.")
         if user_id is not None:
             clean_user_id = _validate_user_id(user_id)
-            rows = self._connection.execute(
-                f"{_BOOK_SELECT} "
-                "WHERE books_catalog.work_id = %s "
-                "AND (books_catalog.created_by_user_id IS NULL "
-                "OR books_catalog.created_by_user_id = %s) "
-                "ORDER BY books_catalog.language ASC NULLS LAST, "
-                "books_catalog.isbn ASC NULLS LAST, books_catalog.id ASC",
-                (work_id, clean_user_id),
-            ).fetchall()
+            if tracked_only:
+                rows = self._connection.execute(
+                    f"{_BOOK_SELECT} "
+                    "WHERE books_catalog.work_id = %s "
+                    "AND (books_catalog.created_by_user_id IS NULL "
+                    "OR books_catalog.created_by_user_id = %s) "
+                    "AND EXISTS ("
+                    "SELECT 1 FROM user_books "
+                    "WHERE user_books.book_id = books_catalog.id "
+                    "AND user_books.user_id = %s"
+                    ") "
+                    "ORDER BY books_catalog.language ASC NULLS LAST, "
+                    "books_catalog.isbn ASC NULLS LAST, books_catalog.id ASC",
+                    (work_id, clean_user_id, clean_user_id),
+                ).fetchall()
+            else:
+                rows = self._connection.execute(
+                    f"{_BOOK_SELECT} "
+                    "WHERE books_catalog.work_id = %s "
+                    "AND (books_catalog.created_by_user_id IS NULL "
+                    "OR books_catalog.created_by_user_id = %s) "
+                    "ORDER BY books_catalog.language ASC NULLS LAST, "
+                    "books_catalog.isbn ASC NULLS LAST, books_catalog.id ASC",
+                    (work_id, clean_user_id),
+                ).fetchall()
         else:
             rows = self._connection.execute(
                 f"{_BOOK_SELECT} "
@@ -1338,6 +1372,118 @@ class PostgresBookRepository:
             )
             if cursor.rowcount == 0:
                 return None
+
+        return self.get_user_book_by_id(clean_user_id, record_id)
+
+    def patch_book_edition_by_record_id(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        book_format: str | None | _UnsetType = UNSET,
+        language: str | None | _UnsetType = UNSET,
+        page_count: int | None | _UnsetType = UNSET,
+        duration_minutes: int | None | _UnsetType = UNSET,
+        publisher: str | None | _UnsetType = UNSET,
+        publish_date: str | None | _UnsetType = UNSET,
+        cover_url: str | None | _UnsetType = UNSET,
+        literary_form: str | None | _UnsetType = UNSET,
+        genres: list[str] | None | _UnsetType = UNSET,
+    ) -> UserBook | None:
+        (
+            clean_user_id,
+            catalog_updates,
+            work_literary_form,
+            genres_changed,
+        ) = _validate_book_edition_patch_fields(
+            user_id,
+            book_format=book_format,
+            language=language,
+            page_count=page_count,
+            duration_minutes=duration_minutes,
+            publisher=publisher,
+            publish_date=publish_date,
+            cover_url=cover_url,
+            literary_form=literary_form,
+            genres=genres,
+        )
+        if not _is_positive_id(record_id):
+            return None
+
+        owner_row = self._connection.execute(
+            """
+            SELECT books_catalog.id AS book_id,
+                   books_catalog.work_id AS work_id
+            FROM user_books
+            JOIN books_catalog ON books_catalog.id = user_books.book_id
+            WHERE user_books.user_id = %s
+              AND user_books.id = %s
+            """,
+            (clean_user_id, record_id),
+        ).fetchone()
+        if owner_row is None:
+            return None
+
+        book_id = int(owner_row["book_id"])
+        raw_work_id = owner_row["work_id"]
+        work_id = int(raw_work_id) if raw_work_id is not None else None
+
+        if not catalog_updates and isinstance(work_literary_form, _UnsetType):
+            return self.get_user_book_by_id(clean_user_id, record_id)
+
+        with self._connection.transaction():
+            if catalog_updates:
+                assignment_parts: list[str] = []
+                params: list[Any] = []
+                for column, value in catalog_updates.items():
+                    if column == "genres":
+                        assignment_parts.append(f"{column} = %s::jsonb")
+                        params.append(
+                            json.dumps(value, ensure_ascii=False) if value is not None else None
+                        )
+                    else:
+                        assignment_parts.append(f"{column} = %s")
+                        params.append(value)
+                params.append(book_id)
+                self._connection.execute(
+                    f"""
+                    UPDATE books_catalog
+                    SET {", ".join(assignment_parts)}
+                    WHERE id = %s
+                    """,
+                    tuple(params),
+                )
+
+            if work_id is not None and not isinstance(work_literary_form, _UnsetType):
+                self._connection.execute(
+                    """
+                    UPDATE works
+                    SET literary_form = %s
+                    WHERE id = %s
+                    """,
+                    (work_literary_form, work_id),
+                )
+
+            if work_id is not None and genres_changed:
+                edition_genre_rows = self._connection.execute(
+                    "SELECT genres FROM books_catalog WHERE work_id = %s",
+                    (work_id,),
+                ).fetchall()
+                merged_work_genres: list[str] = []
+                for edition_row in edition_genre_rows:
+                    merged_work_genres = _merge_genres(
+                        merged_work_genres,
+                        _decode_genres(edition_row["genres"]),
+                        preserve_explicit_broad=True,
+                    )
+                self._connection.execute(
+                    """
+                    UPDATE works
+                    SET genres = %s::jsonb
+                    WHERE id = %s
+                    """,
+                    (json.dumps(merged_work_genres, ensure_ascii=False), work_id),
+                )
 
         return self.get_user_book_by_id(clean_user_id, record_id)
 

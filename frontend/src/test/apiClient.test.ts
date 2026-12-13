@@ -166,6 +166,7 @@ describe("BookTrackerApiClient", () => {
         jsonResponse({ items: [sampleWork], total: 1, limit: 10, offset: 0 }),
       )
       .mockResolvedValueOnce(jsonResponse([SAMPLE_USER_BOOK.book]))
+      .mockResolvedValueOnce(jsonResponse([SAMPLE_USER_BOOK.book]))
       .mockResolvedValueOnce(jsonResponse(sampleWork));
 
     const client = new BookTrackerApiClient({
@@ -181,9 +182,15 @@ describe("BookTrackerApiClient", () => {
     expect(editions).toHaveLength(1);
     expect(fetchMock.mock.calls[1][0]).toBe("http://localhost:8000/api/works/10/editions");
 
+    const trackedEditions = await client.listWorkEditions(10, undefined, { trackedOnly: true });
+    expect(trackedEditions).toHaveLength(1);
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      "http://localhost:8000/api/works/10/editions?tracked_only=true",
+    );
+
     const merged = await client.mergeWorks({ source_work_id: 11, target_work_id: 10 });
     expect(merged.id).toBe(10);
-    expect(fetchMock.mock.calls[2][0]).toBe("http://localhost:8000/api/works/merge");
+    expect(fetchMock.mock.calls[3][0]).toBe("http://localhost:8000/api/works/merge");
   });
 
   it("parses FastAPI string detail and Pydantic 422 error arrays into ApiError", async () => {
@@ -279,6 +286,53 @@ describe("BookTrackerApiClient", () => {
     await expect(client.deleteBookRecord(1)).resolves.toBeUndefined();
     expect(fetchMock.mock.calls[4][0]).toBe("http://localhost:8000/api/books/records/1");
     expect(fetchMock.mock.calls[4][1]?.method).toBe("DELETE");
+  });
+
+  it("sends JSON payloads to PATCH /api/books/records/{id}/edition via patchBookEditionRecord", async () => {
+    const updatedRecord: UserBookResponse = {
+      ...SAMPLE_USER_BOOK,
+      book: {
+        ...SAMPLE_USER_BOOK.book,
+        format: "paperback",
+        language: "es",
+        page_count: 176,
+        publisher: "Debolsillo",
+        cover_url: "https://example.com/dune-es.jpg",
+      },
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(updatedRecord));
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    const result = await client.patchBookEditionRecord(1, {
+      format: "paperback",
+      language: "Spanish",
+      page_count: 176,
+      publisher: "Debolsillo",
+      cover_url: "https://example.com/dune-es.jpg",
+    });
+
+    expect(result.book.language).toBe("es");
+    expect(result.book.page_count).toBe(176);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "http://localhost:8000/api/books/records/1/edition",
+    );
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("PATCH");
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("Content-Type")).toBe(
+      "application/json",
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      format: "paperback",
+      language: "Spanish",
+      page_count: 176,
+      publisher: "Debolsillo",
+      cover_url: "https://example.com/dune-es.jpg",
+    });
   });
 
   it("distinguishes 201 Created and 200 OK via trackBookWithMeta", async () => {

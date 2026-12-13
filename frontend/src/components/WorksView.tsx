@@ -98,7 +98,9 @@ export function WorksView({ client }: WorksViewProps) {
     });
 
     try {
-      const editions = await client.listWorkEditions(workId, controller.signal);
+      const editions = await client.listWorkEditions(workId, controller.signal, {
+        trackedOnly: true,
+      });
       if (controller.signal.aborted) {
         return;
       }
@@ -273,8 +275,8 @@ export function WorksView({ client }: WorksViewProps) {
                       className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary font-label text-label-md text-light-on-surface dark:text-dark-on-surface transition-colors duration-state-change"
                     >
                       <span>
-                        {entry.edition_count}{" "}
-                        {entry.edition_count === 1 ? "edition" : "editions"}
+                        {entry.tracked_editions}{" "}
+                        {entry.tracked_editions === 1 ? "edition" : "editions"}
                       </span>
                       <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
                         {isExpanded ? "expand_less" : "expand_more"}

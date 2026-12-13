@@ -12,6 +12,7 @@ import type {
   MergeWorksRequest,
   PaginatedResponse,
   PaginationParams,
+  PatchBookEditionRequest,
   PatchUserBookRequest,
   TrackBookRequest,
   UpdateUserBookRequest,
@@ -245,6 +246,18 @@ export class BookTrackerApiClient {
     });
   }
 
+  patchBookEditionRecord(
+    recordId: number,
+    payload: PatchBookEditionRequest,
+    signal?: AbortSignal,
+  ): Promise<UserBookResponse> {
+    return this.request<UserBookResponse>(`/api/books/records/${recordId}/edition`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
   deleteBook(isbn: string, signal?: AbortSignal): Promise<void> {
     return this.request<void>(
       `/api/books/${encodeURIComponent(isbn)}`,
@@ -302,8 +315,13 @@ export class BookTrackerApiClient {
     });
   }
 
-  listWorkEditions(workId: number, signal?: AbortSignal): Promise<BookResponse[]> {
-    return this.request<BookResponse[]>(`/api/works/${workId}/editions`, {
+  listWorkEditions(
+    workId: number,
+    signal?: AbortSignal,
+    options?: { trackedOnly?: boolean },
+  ): Promise<BookResponse[]> {
+    const query = options?.trackedOnly ? "?tracked_only=true" : "";
+    return this.request<BookResponse[]>(`/api/works/${workId}/editions${query}`, {
       method: "GET",
       signal,
     });

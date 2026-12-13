@@ -83,8 +83,8 @@ const DUNE_WORK_RANKING: WorkRankingResponse = {
     match_key: "dune|frank herbert",
     literary_form: "novel",
   },
-  edition_count: 2,
-  tracked_editions: 1,
+  edition_count: 3,
+  tracked_editions: 2,
   best_rating: 9,
   average_rating: 9.5,
   total_rereads: 2,
@@ -339,7 +339,7 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
       if (url.endsWith("/health")) {
         return jsonResponse({ status: "ok" });
       }
-      if (url.includes("/api/works/42/editions")) {
+      if (url.includes("/api/works/42/editions?tracked_only=true")) {
         editionsFetchCount += 1;
         return jsonResponse(DUNE_EDITIONS);
       }
@@ -593,5 +593,140 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
     expect(listRequests[listRequests.length - 1]).toEqual({ status: "reading", offset: 0 });
     // /health should only have been called once on initial mount
     expect(healthCalls).toBe(1);
+  });
+
+  it("edits edition attributes and cover URL inline inside BookDetailDrawer with client-side URL guardrail", async () => {
+    const user = userEvent.setup();
+    let currentBook: UserBookResponse = DUNE_BOOK;
+    const editionPatches: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      if (init?.method === "PATCH" && url.endsWith("/api/books/records/1/edition")) {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        editionPatches.push({ url, body });
+        currentBook = {
+          ...currentBook,
+          book: {
+            ...currentBook.book,
+            format: (body.format as UserBookResponse["book"]["format"]) ?? null,
+            language: body.language === "Spanish" ? "es" : ((body.language as string | null) ?? null),
+            page_count: (body.page_count as number | null) ?? null,
+            duration_minutes: (body.duration_minutes as number | null) ?? null,
+            publisher: (body.publisher as string | null) ?? null,
+            publish_date: (body.publish_date as string | null) ?? null,
+            literary_form:
+              (body.literary_form as UserBookResponse["book"]["literary_form"]) ?? null,
+            genres: (body.genres as string[] | null) ?? null,
+            cover_url: (body.cover_url as string | null) ?? null,
+          },
+        };
+        return jsonResponse(currentBook);
+      }
+      return jsonResponse({
+        items: [currentBook],
+        total: 1,
+        limit: 12,
+        offset: 0,
+      });
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    render(<App client={client} />);
+    await screen.findByText("Dune");
+
+    // Open drawer and switch edition card into inline edit mode
+    await user.click(screen.getByRole("button", { name: /view details for dune/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: /edit edition/i }));
+
+    const editionForm = within(dialog).getByRole("form", {
+      name: /edit edition attributes/i,
+    });
+
+    // Paperback (initial Dune format) shows Pages only, hiding Audio duration
+    expect(within(editionForm).getByLabelText(/^pages$/i)).toBeInTheDocument();
+    expect(within(editionForm).queryByLabelText(/audio duration/i)).not.toBeInTheDocument();
+
+    // Switching to Audiobook shows Audio duration only, hiding Pages
+    const formatSelect = within(editionForm).getByLabelText(/^format$/i);
+    await user.selectOptions(formatSelect, "audiobook");
+    expect(within(editionForm).queryByLabelText(/^pages$/i)).not.toBeInTheDocument();
+    expect(within(editionForm).getByLabelText(/audio duration/i)).toBeInTheDocument();
+
+    // Switching to Unspecified keeps both Pages and Audio duration visible
+    await user.selectOptions(formatSelect, "");
+    expect(within(editionForm).getByLabelText(/^pages$/i)).toBeInTheDocument();
+    expect(within(editionForm).getByLabelText(/audio duration/i)).toBeInTheDocument();
+
+    // Reject javascript: cover URL on the client without hitting the API
+    const coverInput = within(editionForm).getByLabelText(/cover url/i);
+    await user.clear(coverInput);
+    await user.type(coverInput, "javascript:alert(1)");
+    await user.click(within(editionForm).getByRole("button", { name: /save edition/i }));
+    expect(await within(editionForm).findByRole("alert")).toHaveTextContent(
+      /cover url must start with http:\/\/ or https:\/\//i,
+    );
+    expect(editionPatches).toHaveLength(0);
+
+    // Fill valid Spanish hardcover edition attributes & cover URL
+    await user.selectOptions(formatSelect, "hardcover");
+    expect(within(editionForm).queryByLabelText(/audio duration/i)).not.toBeInTheDocument();
+    const langInput = within(editionForm).getByLabelText(/^language$/i);
+    await user.clear(langInput);
+    await user.type(langInput, "Spanish");
+    const pagesInput = within(editionForm).getByLabelText(/^pages$/i);
+    await user.clear(pagesInput);
+    await user.type(pagesInput, "512");
+    const publisherInput = within(editionForm).getByLabelText(/^publisher$/i);
+    await user.clear(publisherInput);
+    await user.type(publisherInput, "Debolsillo");
+    const publishedInput = within(editionForm).getByLabelText(/^published$/i);
+    await user.clear(publishedInput);
+    await user.type(publishedInput, "2020");
+    await user.click(within(editionForm).getByRole("button", { name: /^fantasy$/i }));
+    await user.clear(coverInput);
+    await user.type(coverInput, "https://example.com/dune-es.jpg");
+
+    await user.click(within(editionForm).getByRole("button", { name: /save edition/i }));
+
+    expect(
+      await screen.findByText('Updated edition details for "Dune".'),
+    ).toBeInTheDocument();
+
+    expect(editionPatches).toHaveLength(1);
+    expect(editionPatches[0].url).toBe("http://localhost:8000/api/books/records/1/edition");
+    expect(editionPatches[0].body).toEqual({
+      format: "hardcover",
+      language: "Spanish",
+      page_count: 512,
+      duration_minutes: null,
+      publisher: "Debolsillo",
+      publish_date: "2020",
+      literary_form: "novel",
+      genres: ["Science Fiction", "Fantasy"],
+      cover_url: "https://example.com/dune-es.jpg",
+    });
+    expect(editionPatches[0].body).not.toHaveProperty("title");
+    expect(editionPatches[0].body).not.toHaveProperty("authors");
+    expect(editionPatches[0].body).not.toHaveProperty("isbn");
+
+    // Edit form closes back to read-only view showing updated edition values
+    expect(
+      within(dialog).queryByRole("form", { name: /edit edition attributes/i }),
+    ).not.toBeInTheDocument();
+    expect(within(dialog).getByText("Hardcover")).toBeInTheDocument();
+    expect(within(dialog).getByText("512 pages")).toBeInTheDocument();
+    expect(within(dialog).getByText("Debolsillo")).toBeInTheDocument();
+    expect(within(dialog).getByText("2020")).toBeInTheDocument();
+    expect(within(dialog).getByText("ES · Open Library")).toBeInTheDocument();
+    expect(within(dialog).getByText("Fantasy")).toBeInTheDocument();
   });
 });

@@ -12,6 +12,7 @@ import { Toast, type ToastMessage } from "./components/Toast";
 import { WorksView } from "./components/WorksView";
 import { useTheme } from "./hooks/useTheme";
 import type {
+  PatchBookEditionRequest,
   PatchUserBookRequest,
   ReadingStatus,
   SortDirection,
@@ -350,9 +351,18 @@ export function App({ client = defaultApiClient }: AppProps) {
       ) {
         return true;
       }
+      if (filters.format && updated.book.format !== filters.format) {
+        return true;
+      }
+      if (filters.literaryForm && updated.book.literary_form !== filters.literaryForm) {
+        return true;
+      }
+      if (filters.genre && !(updated.book.genres ?? []).includes(filters.genre)) {
+        return true;
+      }
       return false;
     },
-    [effectiveStatus, filters.minRating],
+    [effectiveStatus, filters.format, filters.genre, filters.literaryForm, filters.minRating],
   );
 
   const applyOptimisticPatch = useCallback(
@@ -432,6 +442,21 @@ export function App({ client = defaultApiClient }: AppProps) {
         setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
       }
       showToast("info", `Saved changes to "${updated.book.title}".`);
+    },
+    [client, reloadAfterShelfRemoval, showToast, violatesActiveViewFilters],
+  );
+
+  const handleDrawerSaveEdition = useCallback(
+    async (recordId: number, patch: PatchBookEditionRequest) => {
+      const updated = await client.patchBookEditionRecord(recordId, patch);
+      setSelectedBook(updated);
+      setAnalyticsRefreshKey((prev) => prev + 1);
+      if (violatesActiveViewFilters(updated)) {
+        await reloadAfterShelfRemoval();
+      } else {
+        setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
+      }
+      showToast("info", `Updated edition details for "${updated.book.title}".`);
     },
     [client, reloadAfterShelfRemoval, showToast, violatesActiveViewFilters],
   );
@@ -770,6 +795,7 @@ export function App({ client = defaultApiClient }: AppProps) {
         book={selectedBook}
         onClose={() => setSelectedBook(null)}
         onSave={handleDrawerSave}
+        onSaveEdition={handleDrawerSaveEdition}
         onDelete={handleDrawerDelete}
       />
 

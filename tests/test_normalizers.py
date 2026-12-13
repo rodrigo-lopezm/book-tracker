@@ -226,6 +226,39 @@ def test_normalize_genres(raw_genres, expected):
 
 
 @pytest.mark.parametrize(
+    ("raw_genres", "expected"),
+    [
+        (
+            ["Mystery & Thriller", "Science Fiction", "Technology", "Other"],
+            ["Mystery & Thriller", "Other", "Science Fiction", "Technology"],
+        ),
+        (
+            ["Fiction", "Science Fiction"],
+            ["Fiction", "Science Fiction"],
+        ),
+        (
+            ["Non-Fiction", "Technology"],
+            ["Non-Fiction", "Technology"],
+        ),
+        (
+            ["Sci-Fi", "other", "Fiction"],
+            ["Fiction", "Other", "Science Fiction"],
+        ),
+        (
+            ["Science Fiction", "Unmatched Random Tag"],
+            ["Science Fiction"],
+        ),
+        (
+            ["Unmatched Random Tag"],
+            ["Other"],
+        ),
+    ],
+)
+def test_normalize_genres_preserves_explicit_broad_genres(raw_genres, expected):
+    assert normalize_genres(raw_genres, preserve_explicit_broad=True) == expected
+
+
+@pytest.mark.parametrize(
     ("raw", "expected"),
     [
         (None, None),

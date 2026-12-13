@@ -1736,3 +1736,162 @@ def test_api_analytics_respects_read_rate_limit() -> None:
             assert client.get("/api/analytics/advanced").status_code == 429
     finally:
         repository.close()
+
+
+def test_api_patch_book_edition_attributes_and_guardrails() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    active_user = {"id": "alice"}
+    app = create_app(ApiSecurityConfig(rate_limit_enabled=False))
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_current_user_id] = lambda: active_user["id"]
+
+    try:
+        book_id = repository.save_book(
+            Book(
+                isbn="9781451673319",
+                title="Fahrenheit 451",
+                authors=["Ray Bradbury"],
+                genres=["Science Fiction"],
+                source="open_library",
+            )
+        )
+        record_id = repository.save_user_book("alice", book_id, status="completed", rating=8)
+
+        with TestClient(app) as client:
+            resp = client.patch(
+                f"/api/books/records/{record_id}/edition",
+                json={
+                    "format": "paperback",
+                    "language": "Spanish",
+                    "page_count": 176,
+                    "publisher": "Debolsillo",
+                    "publish_date": "2018",
+                    "literary_form": "novel",
+                    "genres": ["Classics", "Science Fiction"],
+                    "cover_url": "https://example.com/f451-es.jpg",
+                },
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["book"]["title"] == "Fahrenheit 451"
+            assert body["book"]["format"] == "paperback"
+            assert body["book"]["language"] == "es"
+            assert body["book"]["page_count"] == 176
+            assert body["book"]["publisher"] == "Debolsillo"
+            assert body["book"]["publish_date"] == "2018"
+            assert body["book"]["literary_form"] == "novel"
+            assert body["book"]["genres"] == ["Classics", "Science Fiction"]
+            assert body["book"]["cover_url"] == "https://example.com/f451-es.jpg"
+
+            # Analytics immediately picks up the updated format, language, pages & genres
+            adv = client.get("/api/analytics/advanced").json()
+            assert adv["format_breakdown"][0]["format"] == "paperback"
+            assert adv["format_breakdown"][0]["pages_read"] == 176
+            assert adv["language_breakdown"][0]["language"] == "es"
+
+            # Explicitly selected broad genres (Fiction, Non-Fiction, Other) persist alongside
+            # specific subgenres on both the edition and its parent work
+            broad_resp = client.patch(
+                f"/api/books/records/{record_id}/edition",
+                json={
+                    "genres": [
+                        "Mystery & Thriller",
+                        "Science Fiction",
+                        "Technology",
+                        "Fiction",
+                        "Non-Fiction",
+                        "Other",
+                    ]
+                },
+            )
+            assert broad_resp.status_code == 200
+            expected_genres = [
+                "Fiction",
+                "Mystery & Thriller",
+                "Non-Fiction",
+                "Other",
+                "Science Fiction",
+                "Technology",
+            ]
+            assert broad_resp.json()["book"]["genres"] == expected_genres
+            works_resp = client.get("/api/works")
+            assert works_resp.status_code == 200
+            assert works_resp.json()["items"][0]["genres"] == expected_genres
+
+            # Immutable identity fields (title, authors, isbn) are rejected with 422
+            forbid_resp = client.patch(
+                f"/api/books/records/{record_id}/edition",
+                json={"title": "Tampered Title"},
+            )
+            assert forbid_resp.status_code == 422
+
+            # Unsafe cover URL scheme is rejected with 422
+            bad_cover = client.patch(
+                f"/api/books/records/{record_id}/edition",
+                json={"cover_url": "javascript:alert(1)"},
+            )
+            assert bad_cover.status_code == 422
+
+            # Another user cannot patch Alice's tracked record
+            active_user["id"] = "bob"
+            forbidden = client.patch(
+                f"/api/books/records/{record_id}/edition",
+                json={"format": "ebook"},
+            )
+            assert forbidden.status_code == 404
+    finally:
+        repository.close()
+
+
+def test_api_work_editions_tracked_only_excludes_deleted_editions() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    app = create_app(ApiSecurityConfig(rate_limit_enabled=False))
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_current_user_id] = lambda: "alice"
+
+    try:
+        ed1_id = repository.save_book(
+            Book(
+                isbn="9781451673319",
+                title="Fahrenheit 451",
+                authors=["Ray Bradbury"],
+                work_id="openlibrary:/works/OL103123W",
+                language="en",
+                source="open_library",
+            )
+        )
+        ed2_id = repository.save_book(
+            Book(
+                isbn="9788490321478",
+                title="Fahrenheit 451",
+                authors=["Ray Bradbury"],
+                work_id="openlibrary:/works/OL103123W",
+                language="es",
+                source="open_library",
+            )
+        )
+        rec1 = repository.save_user_book("alice", ed1_id, status="completed", rating=9)
+        rec2 = repository.save_user_book("alice", ed2_id, status="to_read")
+        work = repository.get_work_for_isbn("9781451673319")
+        assert work is not None
+
+        with TestClient(app) as client:
+            assert len(client.get(f"/api/works/{work.id}/editions?tracked_only=true").json()) == 2
+
+            # Delete one tracked edition -> tracked_only drops to 1 while catalog keeps both
+            assert client.delete(f"/api/books/records/{rec2}").status_code == 204
+            tracked = client.get(f"/api/works/{work.id}/editions?tracked_only=true").json()
+            assert [item["isbn"] for item in tracked] == ["9781451673319"]
+
+            all_cached = client.get(f"/api/works/{work.id}/editions").json()
+            assert len(all_cached) == 2
+
+            rankings = client.get("/api/works/rankings").json()["items"]
+            assert rankings[0]["tracked_editions"] == 1
+            assert rankings[0]["edition_count"] == 2
+
+            # Delete remaining edition -> work disappears from personal rankings
+            assert client.delete(f"/api/books/records/{rec1}").status_code == 204
+            assert client.get("/api/works/rankings").json()["items"] == []
+    finally:
+        repository.close()
