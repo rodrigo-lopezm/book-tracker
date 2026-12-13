@@ -281,6 +281,53 @@ describe("BookTrackerApiClient", () => {
     expect(fetchMock.mock.calls[4][1]?.method).toBe("DELETE");
   });
 
+  it("sends JSON payloads to PATCH /api/books/records/{id}/edition via patchBookEditionRecord", async () => {
+    const updatedRecord: UserBookResponse = {
+      ...SAMPLE_USER_BOOK,
+      book: {
+        ...SAMPLE_USER_BOOK.book,
+        format: "paperback",
+        language: "es",
+        page_count: 176,
+        publisher: "Debolsillo",
+        cover_url: "https://example.com/dune-es.jpg",
+      },
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(updatedRecord));
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    const result = await client.patchBookEditionRecord(1, {
+      format: "paperback",
+      language: "Spanish",
+      page_count: 176,
+      publisher: "Debolsillo",
+      cover_url: "https://example.com/dune-es.jpg",
+    });
+
+    expect(result.book.language).toBe("es");
+    expect(result.book.page_count).toBe(176);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "http://localhost:8000/api/books/records/1/edition",
+    );
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("PATCH");
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("Content-Type")).toBe(
+      "application/json",
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      format: "paperback",
+      language: "Spanish",
+      page_count: 176,
+      publisher: "Debolsillo",
+      cover_url: "https://example.com/dune-es.jpg",
+    });
+  });
+
   it("distinguishes 201 Created and 200 OK via trackBookWithMeta", async () => {
     const fetchMock = vi
       .fn<typeof fetch>()

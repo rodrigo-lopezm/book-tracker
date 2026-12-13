@@ -1919,3 +1919,74 @@ def test_sqlite_list_user_analytics_entries_scoping_and_metadata() -> None:
         assert len(bob_entries) == 1
         assert bob_entries[0].work_title == "Dune"
         assert bob_entries[0].status == "to_read"
+
+
+def test_sqlite_patch_book_edition_by_record_id() -> None:
+    with SQLiteBookRepository(":memory:") as repo:
+        book_id = repo.save_book(
+            Book(
+                isbn="9781451673319",
+                title="Fahrenheit 451",
+                authors=["Ray Bradbury"],
+                genres=["Science Fiction", "Fiction"],
+                source="open_library",
+            )
+        )
+        record_id = repo.save_user_book("alice", book_id, status="completed", rating=9)
+
+        # Updating edition attributes normalizes language/genres and syncs parent work
+        updated = repo.patch_book_edition_by_record_id(
+            "alice",
+            record_id,
+            book_format="paperback",
+            language="Spanish",
+            page_count=176,
+            publisher="  Debolsillo  ",
+            publish_date="2018",
+            cover_url="https://example.com/f451-es.jpg",
+            literary_form="novel",
+            genres=["Classics", "Science Fiction"],
+        )
+        assert updated is not None
+        assert updated.book.title == "Fahrenheit 451"
+        assert updated.book.format == "paperback"
+        assert updated.book.language == "es"
+        assert updated.book.page_count == 176
+        assert updated.book.publisher == "Debolsillo"
+        assert updated.book.publish_date == "2018"
+        assert updated.book.cover_url == "https://example.com/f451-es.jpg"
+        assert updated.book.literary_form == "novel"
+        assert updated.book.genres == ["Classics", "Science Fiction"]
+
+        work = repo.get_work_for_isbn("9781451673319")
+        assert work is not None
+        assert work.literary_form == "novel"
+        assert work.genres == ["Classics", "Science Fiction"]
+
+        # Clearing nullable fields works without touching omitted fields
+        cleared = repo.patch_book_edition_by_record_id(
+            "alice",
+            record_id,
+            cover_url=None,
+            genres=["Classics"],
+        )
+        assert cleared is not None
+        assert cleared.book.cover_url is None
+        assert cleared.book.format == "paperback"
+        assert cleared.book.language == "es"
+        assert cleared.book.genres == ["Classics"]
+
+        refreshed_work = repo.get_work_for_isbn("9781451673319")
+        assert refreshed_work is not None
+        assert refreshed_work.genres == ["Classics"]
+
+        # Another user cannot modify Alice's tracked record
+        assert repo.patch_book_edition_by_record_id("bob", record_id, book_format="ebook") is None
+        assert repo.patch_book_edition_by_record_id("alice", 0, book_format="ebook") is None
+        assert repo.patch_book_edition_by_record_id("alice", 9999, book_format="ebook") is None
+
+        # Unsafe cover URL scheme rejected at repository layer too
+        with pytest.raises(ValueError, match="http:// or https://"):
+            repo.patch_book_edition_by_record_id(
+                "alice", record_id, cover_url="javascript:alert(1)"
+            )

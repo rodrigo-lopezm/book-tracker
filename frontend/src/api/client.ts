@@ -12,6 +12,7 @@ import type {
   MergeWorksRequest,
   PaginatedResponse,
   PaginationParams,
+  PatchBookEditionRequest,
   PatchUserBookRequest,
   TrackBookRequest,
   UpdateUserBookRequest,
@@ -239,6 +240,18 @@ export class BookTrackerApiClient {
     signal?: AbortSignal,
   ): Promise<UserBookResponse> {
     return this.request<UserBookResponse>(`/api/books/records/${recordId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  patchBookEditionRecord(
+    recordId: number,
+    payload: PatchBookEditionRequest,
+    signal?: AbortSignal,
+  ): Promise<UserBookResponse> {
+    return this.request<UserBookResponse>(`/api/books/records/${recordId}/edition`, {
       method: "PATCH",
       body: JSON.stringify(payload),
       signal,

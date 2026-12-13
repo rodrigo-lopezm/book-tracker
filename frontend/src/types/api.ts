@@ -137,6 +137,18 @@ export interface PatchUserBookRequest {
   read_date?: string | null;
 }
 
+export interface PatchBookEditionRequest {
+  format?: BookFormat | null;
+  language?: string | null;
+  page_count?: number | null;
+  duration_minutes?: number | null;
+  publisher?: string | null;
+  publish_date?: string | null;
+  literary_form?: LiteraryForm | null;
+  genres?: string[] | null;
+  cover_url?: string | null;
+}
+
 export interface TrackBookRequest extends Partial<UpdateUserBookRequest> {
   isbn?: string | null;
   title?: string | null;

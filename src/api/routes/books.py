@@ -10,6 +10,7 @@ from src.api.schemas import (
     BookResponse,
     LinkEditionWorkRequest,
     PaginatedResponse,
+    PatchBookEditionRequest,
     PatchUserBookRequest,
     TrackBookRequest,
     UpdateUserBookRequest,
@@ -237,6 +238,35 @@ def patch_book_record(
         rereads=payload.rereads if "rereads" in fields and payload.rereads is not None else UNSET,
         notes=payload.notes if "notes" in fields else UNSET,
         read_date=payload.read_date if "read_date" in fields else UNSET,
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    return UserBookResponse.from_domain(updated)
+
+
+@router.patch("/records/{record_id}/edition", response_model=UserBookResponse)
+def patch_book_edition_record(
+    record_id: RecordIdPath,
+    payload: PatchBookEditionRequest,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> UserBookResponse:
+    fields = payload.model_fields_set
+    updated = repository.patch_book_edition_by_record_id(
+        user_id=user_id,
+        record_id=record_id,
+        book_format=payload.format if "format" in fields else UNSET,
+        language=payload.language if "language" in fields else UNSET,
+        page_count=payload.page_count if "page_count" in fields else UNSET,
+        duration_minutes=payload.duration_minutes if "duration_minutes" in fields else UNSET,
+        publisher=payload.publisher if "publisher" in fields else UNSET,
+        publish_date=payload.publish_date if "publish_date" in fields else UNSET,
+        cover_url=payload.cover_url if "cover_url" in fields else UNSET,
+        literary_form=payload.literary_form if "literary_form" in fields else UNSET,
+        genres=payload.genres if "genres" in fields else UNSET,
     )
     if updated is None:
         raise HTTPException(

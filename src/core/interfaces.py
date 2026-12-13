@@ -156,6 +156,22 @@ class BookRepository(Protocol):
         read_date: str | None | _UnsetType = UNSET,
     ) -> UserBook | None: ...
 
+    def patch_book_edition_by_record_id(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        book_format: str | None | _UnsetType = UNSET,
+        language: str | None | _UnsetType = UNSET,
+        page_count: int | None | _UnsetType = UNSET,
+        duration_minutes: int | None | _UnsetType = UNSET,
+        publisher: str | None | _UnsetType = UNSET,
+        publish_date: str | None | _UnsetType = UNSET,
+        cover_url: str | None | _UnsetType = UNSET,
+        literary_form: str | None | _UnsetType = UNSET,
+        genres: list[str] | None | _UnsetType = UNSET,
+    ) -> UserBook | None: ...
+
     def delete_user_book(self, user_id: str, isbn: str) -> bool: ...
 
     def delete_user_book_by_id(self, user_id: str, record_id: int) -> bool: ...

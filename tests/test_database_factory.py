@@ -999,3 +999,60 @@ def test_postgres_list_user_analytics_entries_contract() -> None:
     sql, params = conn.executed[0]
     assert "WHERE user_books.user_id = %s" in sql
     assert params == ("alice",)
+
+
+def test_postgres_patch_book_edition_by_record_id_contract() -> None:
+    updated_user_book_row = {
+        "user_book_id": 7,
+        "user_id": "alice",
+        "status": "completed",
+        "rating": 9,
+        "rereads": 0,
+        "notes": None,
+        "read_date": None,
+        "isbn": DUNE_ISBN13,
+        "title": "Dune",
+        "authors": ["Frank Herbert"],
+        "genres": ["Classics"],
+        "publish_date": "1965",
+        "literary_form": "novel",
+        "format": "paperback",
+        "page_count": 412,
+        "duration_minutes": None,
+        "language": "es",
+        "publisher": "Debolsillo",
+        "cover_url": "https://example.com/dune-es.jpg",
+        "source": "open_library",
+        "created_by_user_id": None,
+        "work_external_key": "openlibrary:/works/OL893415W",
+    }
+    conn = FakePostgresConnection(
+        responses=[
+            FakePostgresCursor(fetchone_result={"book_id": 1, "work_id": 10}),  # owner check
+            FakePostgresCursor(),  # UPDATE books_catalog
+            FakePostgresCursor(),  # UPDATE works.literary_form
+            FakePostgresCursor(fetchall_result=[{"genres": ["Classics"]}]),  # SELECT edition genres
+            FakePostgresCursor(),  # UPDATE works.genres
+            FakePostgresCursor(fetchone_result=updated_user_book_row),  # get_user_book_by_id
+        ]
+    )
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    updated = repo.patch_book_edition_by_record_id(
+        "alice",
+        7,
+        book_format="paperback",
+        language="Spanish",
+        page_count=412,
+        publisher="Debolsillo",
+        cover_url="https://example.com/dune-es.jpg",
+        literary_form="novel",
+        genres=["Classics"],
+    )
+    assert updated is not None
+    assert updated.book.format == "paperback"
+    assert updated.book.language == "es"
+    assert updated.book.genres == ["Classics"]
+    assert any("UPDATE books_catalog" in sql and "%s::jsonb" in sql for sql, _ in conn.executed)
+    assert any("SET literary_form = %s" in sql for sql, _ in conn.executed)
+    assert any("SET genres = %s::jsonb" in sql for sql, _ in conn.executed)

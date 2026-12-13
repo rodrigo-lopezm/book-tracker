@@ -1736,3 +1736,79 @@ def test_api_analytics_respects_read_rate_limit() -> None:
             assert client.get("/api/analytics/advanced").status_code == 429
     finally:
         repository.close()
+
+
+def test_api_patch_book_edition_attributes_and_guardrails() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    active_user = {"id": "alice"}
+    app = create_app(ApiSecurityConfig(rate_limit_enabled=False))
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_current_user_id] = lambda: active_user["id"]
+
+    try:
+        book_id = repository.save_book(
+            Book(
+                isbn="9781451673319",
+                title="Fahrenheit 451",
+                authors=["Ray Bradbury"],
+                genres=["Science Fiction"],
+                source="open_library",
+            )
+        )
+        record_id = repository.save_user_book("alice", book_id, status="completed", rating=8)
+
+        with TestClient(app) as client:
+            resp = client.patch(
+                f"/api/books/records/{record_id}/edition",
+                json={
+                    "format": "paperback",
+                    "language": "Spanish",
+                    "page_count": 176,
+                    "publisher": "Debolsillo",
+                    "publish_date": "2018",
+                    "literary_form": "novel",
+                    "genres": ["Classics", "Science Fiction"],
+                    "cover_url": "https://example.com/f451-es.jpg",
+                },
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["book"]["title"] == "Fahrenheit 451"
+            assert body["book"]["format"] == "paperback"
+            assert body["book"]["language"] == "es"
+            assert body["book"]["page_count"] == 176
+            assert body["book"]["publisher"] == "Debolsillo"
+            assert body["book"]["publish_date"] == "2018"
+            assert body["book"]["literary_form"] == "novel"
+            assert body["book"]["genres"] == ["Classics", "Science Fiction"]
+            assert body["book"]["cover_url"] == "https://example.com/f451-es.jpg"
+
+            # Analytics immediately picks up the updated format, language, pages & genres
+            adv = client.get("/api/analytics/advanced").json()
+            assert adv["format_breakdown"][0]["format"] == "paperback"
+            assert adv["format_breakdown"][0]["pages_read"] == 176
+            assert adv["language_breakdown"][0]["language"] == "es"
+
+            # Immutable identity fields (title, authors, isbn) are rejected with 422
+            forbid_resp = client.patch(
+                f"/api/books/records/{record_id}/edition",
+                json={"title": "Tampered Title"},
+            )
+            assert forbid_resp.status_code == 422
+
+            # Unsafe cover URL scheme is rejected with 422
+            bad_cover = client.patch(
+                f"/api/books/records/{record_id}/edition",
+                json={"cover_url": "javascript:alert(1)"},
+            )
+            assert bad_cover.status_code == 422
+
+            # Another user cannot patch Alice's tracked record
+            active_user["id"] = "bob"
+            forbidden = client.patch(
+                f"/api/books/records/{record_id}/edition",
+                json={"format": "ebook"},
+            )
+            assert forbidden.status_code == 404
+    finally:
+        repository.close()

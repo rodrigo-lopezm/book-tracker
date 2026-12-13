@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Generic, Literal, TypeVar
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.core.analytics import (
     AnalyticsAdvanced,
@@ -301,6 +301,52 @@ class PatchUserBookRequest(BaseModel):
     @classmethod
     def _check_read_date(cls, value: object) -> str | None:
         return validate_read_date(value)  # type: ignore[arg-type]
+
+
+class PatchBookEditionRequest(BaseModel):
+    """Partial update for edition attributes and cover URL (identity fields remain immutable)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    format: BookFormat | None = None
+    language: str | None = Field(default=None, max_length=MAX_LANGUAGE_LENGTH)
+    page_count: int | None = None
+    duration_minutes: int | None = None
+    publisher: str | None = Field(default=None, max_length=MAX_PUBLISHER_LENGTH)
+    publish_date: str | None = Field(default=None, max_length=MAX_PUBLISH_DATE_LENGTH)
+    literary_form: LiteraryForm | None = None
+    genres: list[str] | None = None
+    cover_url: str | None = None
+
+    @field_validator("format", mode="before")
+    @classmethod
+    def _check_format(cls, value: object) -> BookFormat | None:
+        return validate_book_format(value)  # type: ignore[arg-type]
+
+    @field_validator("page_count", mode="before")
+    @classmethod
+    def _check_page_count(cls, value: object) -> int | None:
+        return validate_page_count(value)  # type: ignore[arg-type]
+
+    @field_validator("duration_minutes", mode="before")
+    @classmethod
+    def _check_duration_minutes(cls, value: object) -> int | None:
+        return validate_duration_minutes(value)  # type: ignore[arg-type]
+
+    @field_validator("literary_form", mode="before")
+    @classmethod
+    def _check_literary_form(cls, value: object) -> LiteraryForm | None:
+        return validate_literary_form(value)  # type: ignore[arg-type]
+
+    @field_validator("genres", mode="before")
+    @classmethod
+    def _check_genres(cls, value: object) -> list[str] | None:
+        return _validate_bounded_str_list(value, field_name="genres")
+
+    @field_validator("cover_url", mode="before")
+    @classmethod
+    def _check_cover_url(cls, value: object) -> str | None:
+        return _validate_cover_url(value)
 
 
 class TrackBookRequest(UpdateUserBookRequest):

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
+from urllib.parse import urlsplit
 
 from src.core.analytics import AnalyticsEntry
 from src.core.interfaces import (
@@ -577,6 +578,75 @@ def _validate_user_book_patch_fields(
     if not isinstance(read_date, _UnsetType):
         updates["read_date"] = validate_read_date(read_date)
     return clean_user_id, updates
+
+
+def _validate_edition_cover_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("cover_url must be a string or None.")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 2048:
+        raise ValueError("cover_url must be at most 2048 characters.")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("cover_url must be an http:// or https:// URL.")
+    return cleaned
+
+
+def _validate_book_edition_patch_fields(
+    user_id: str,
+    *,
+    book_format: str | None | _UnsetType = UNSET,
+    language: str | None | _UnsetType = UNSET,
+    page_count: int | None | _UnsetType = UNSET,
+    duration_minutes: int | None | _UnsetType = UNSET,
+    publisher: str | None | _UnsetType = UNSET,
+    publish_date: str | None | _UnsetType = UNSET,
+    cover_url: str | None | _UnsetType = UNSET,
+    literary_form: str | None | _UnsetType = UNSET,
+    genres: list[str] | None | _UnsetType = UNSET,
+) -> tuple[str, dict[str, Any], LiteraryForm | None | _UnsetType, bool]:
+    clean_user_id = _validate_user_id(user_id)
+    catalog_updates: dict[str, Any] = {}
+    work_literary_form: LiteraryForm | None | _UnsetType = UNSET
+    genres_changed = False
+
+    if not isinstance(book_format, _UnsetType):
+        catalog_updates["format"] = validate_book_format(book_format)
+    if not isinstance(language, _UnsetType):
+        if language is not None and not isinstance(language, str):
+            raise ValueError("language must be a string or None.")
+        catalog_updates["language"] = normalize_language(language)
+    if not isinstance(page_count, _UnsetType):
+        catalog_updates["page_count"] = validate_page_count(page_count)
+    if not isinstance(duration_minutes, _UnsetType):
+        catalog_updates["duration_minutes"] = validate_duration_minutes(duration_minutes)
+    if not isinstance(publisher, _UnsetType):
+        if publisher is not None and not isinstance(publisher, str):
+            raise ValueError("publisher must be a string or None.")
+        catalog_updates["publisher"] = normalize_publisher(publisher)
+    if not isinstance(publish_date, _UnsetType):
+        if publish_date is not None and not isinstance(publish_date, str):
+            raise ValueError("publish_date must be a string or None.")
+        catalog_updates["publish_date"] = normalize_publish_date(publish_date)
+    if not isinstance(cover_url, _UnsetType):
+        catalog_updates["cover_url"] = _validate_edition_cover_url(cover_url)
+    if not isinstance(literary_form, _UnsetType):
+        work_literary_form = validate_literary_form(literary_form)
+    if not isinstance(genres, _UnsetType):
+        if genres is None:
+            normalized_genres = None
+        elif isinstance(genres, list) and all(isinstance(g, str) for g in genres):
+            normalized_genres = normalize_genres(genres)
+        else:
+            raise ValueError("genres must be a list of strings or None.")
+        catalog_updates["genres"] = normalized_genres
+        genres_changed = True
+
+    return clean_user_id, catalog_updates, work_literary_form, genres_changed
 
 
 class SQLiteBookRepository:
@@ -1704,6 +1774,114 @@ class SQLiteBookRepository:
             )
             if cursor.rowcount == 0:
                 return None
+
+        return self.get_user_book_by_id(clean_user_id, record_id)
+
+    def patch_book_edition_by_record_id(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        book_format: str | None | _UnsetType = UNSET,
+        language: str | None | _UnsetType = UNSET,
+        page_count: int | None | _UnsetType = UNSET,
+        duration_minutes: int | None | _UnsetType = UNSET,
+        publisher: str | None | _UnsetType = UNSET,
+        publish_date: str | None | _UnsetType = UNSET,
+        cover_url: str | None | _UnsetType = UNSET,
+        literary_form: str | None | _UnsetType = UNSET,
+        genres: list[str] | None | _UnsetType = UNSET,
+    ) -> UserBook | None:
+        (
+            clean_user_id,
+            catalog_updates,
+            work_literary_form,
+            genres_changed,
+        ) = _validate_book_edition_patch_fields(
+            user_id,
+            book_format=book_format,
+            language=language,
+            page_count=page_count,
+            duration_minutes=duration_minutes,
+            publisher=publisher,
+            publish_date=publish_date,
+            cover_url=cover_url,
+            literary_form=literary_form,
+            genres=genres,
+        )
+        if not _is_positive_id(record_id):
+            return None
+
+        owner_row = self._connection.execute(
+            """
+            SELECT books_catalog.id AS book_id,
+                   books_catalog.work_id AS work_id
+            FROM user_books
+            JOIN books_catalog ON books_catalog.id = user_books.book_id
+            WHERE user_books.user_id = ?
+              AND user_books.id = ?
+            """,
+            (clean_user_id, record_id),
+        ).fetchone()
+        if owner_row is None:
+            return None
+
+        book_id = int(owner_row["book_id"])
+        raw_work_id = owner_row["work_id"]
+        work_id = int(raw_work_id) if raw_work_id is not None else None
+
+        if not catalog_updates and isinstance(work_literary_form, _UnsetType):
+            return self.get_user_book_by_id(clean_user_id, record_id)
+
+        with self._connection:
+            if catalog_updates:
+                sql_values: dict[str, Any] = {}
+                for column, value in catalog_updates.items():
+                    if column == "genres":
+                        sql_values[column] = (
+                            json.dumps(value, ensure_ascii=False) if value is not None else None
+                        )
+                    else:
+                        sql_values[column] = value
+                assignments = ", ".join(f"{column} = ?" for column in sql_values)
+                params = [*sql_values.values(), book_id]
+                self._connection.execute(
+                    f"""
+                    UPDATE books_catalog
+                    SET {assignments}
+                    WHERE id = ?
+                    """,
+                    tuple(params),
+                )
+
+            if work_id is not None and not isinstance(work_literary_form, _UnsetType):
+                self._connection.execute(
+                    """
+                    UPDATE works
+                    SET literary_form = ?
+                    WHERE id = ?
+                    """,
+                    (work_literary_form, work_id),
+                )
+
+            if work_id is not None and genres_changed:
+                edition_genre_rows = self._connection.execute(
+                    "SELECT genres FROM books_catalog WHERE work_id = ?",
+                    (work_id,),
+                ).fetchall()
+                merged_work_genres: list[str] = []
+                for edition_row in edition_genre_rows:
+                    merged_work_genres = _merge_genres(
+                        merged_work_genres, _decode_genres(edition_row["genres"])
+                    )
+                self._connection.execute(
+                    """
+                    UPDATE works
+                    SET genres = ?
+                    WHERE id = ?
+                    """,
+                    (json.dumps(merged_work_genres, ensure_ascii=False), work_id),
+                )
 
         return self.get_user_book_by_id(clean_user_id, record_id)
 
