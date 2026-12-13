@@ -334,7 +334,8 @@ def track_book(
                 cover_url=payload.cover_url,
                 source="manual",
                 created_by_user_id=user_id,
-            )
+            ),
+            preserve_explicit_broad=True,
         )
         book_id = repository.save_book(manual_book)
         record_id = repository.save_user_book(
@@ -388,7 +389,8 @@ def track_book(
                     publisher=payload.publisher,
                     cover_url=payload.cover_url,
                     source="manual",
-                )
+                ),
+                preserve_explicit_broad=True,
             )
             book_id = repository.save_book(manual_book)
         else:

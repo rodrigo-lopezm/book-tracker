@@ -1789,6 +1789,35 @@ def test_api_patch_book_edition_attributes_and_guardrails() -> None:
             assert adv["format_breakdown"][0]["pages_read"] == 176
             assert adv["language_breakdown"][0]["language"] == "es"
 
+            # Explicitly selected broad genres (Fiction, Non-Fiction, Other) persist alongside
+            # specific subgenres on both the edition and its parent work
+            broad_resp = client.patch(
+                f"/api/books/records/{record_id}/edition",
+                json={
+                    "genres": [
+                        "Mystery & Thriller",
+                        "Science Fiction",
+                        "Technology",
+                        "Fiction",
+                        "Non-Fiction",
+                        "Other",
+                    ]
+                },
+            )
+            assert broad_resp.status_code == 200
+            expected_genres = [
+                "Fiction",
+                "Mystery & Thriller",
+                "Non-Fiction",
+                "Other",
+                "Science Fiction",
+                "Technology",
+            ]
+            assert broad_resp.json()["book"]["genres"] == expected_genres
+            works_resp = client.get("/api/works")
+            assert works_resp.status_code == 200
+            assert works_resp.json()["items"][0]["genres"] == expected_genres
+
             # Immutable identity fields (title, authors, isbn) are rejected with 422
             forbid_resp = client.patch(
                 f"/api/books/records/{record_id}/edition",

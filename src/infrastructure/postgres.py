@@ -558,13 +558,18 @@ class PostgresBookRepository:
         external_key: str | None = None,
         match_key: str | None = None,
         literary_form: LiteraryForm | None = None,
+        preserve_explicit_broad: bool = False,
     ) -> None:
         existing_authors = normalize_authors(_decode_authors(row["authors"]))
         merged_authors = normalize_authors(existing_authors + (authors or []))
         updated_authors = merged_authors if merged_authors else existing_authors
 
         existing_genres = _decode_genres(row["genres"])
-        updated_genres = _merge_genres(existing_genres, genres)
+        updated_genres = _merge_genres(
+            existing_genres,
+            genres,
+            preserve_explicit_broad=preserve_explicit_broad,
+        )
 
         clean_existing_date = normalize_publish_date(row["first_publish_date"])
         clean_incoming_date = normalize_publish_date(publish_date)
@@ -605,11 +610,16 @@ class PostgresBookRepository:
         publish_date: str | None,
         external_key: str | None,
         literary_form: LiteraryForm | None = None,
+        preserve_explicit_broad: bool = False,
     ) -> int:
         clean_title = normalize_title(title)
         clean_external_key = normalize_work_key(external_key)
         clean_authors = normalize_authors(authors)
-        clean_genres = _merge_genres(None, genres)
+        clean_genres = _merge_genres(
+            None,
+            genres,
+            preserve_explicit_broad=preserve_explicit_broad,
+        )
         clean_publish_date = normalize_publish_date(publish_date)
         match_key = build_work_match_key(clean_title, clean_authors)
 
@@ -626,6 +636,7 @@ class PostgresBookRepository:
                     publish_date=clean_publish_date,
                     match_key=match_key,
                     literary_form=literary_form,
+                    preserve_explicit_broad=preserve_explicit_broad,
                 )
                 return int(existing["id"])
 
@@ -642,6 +653,7 @@ class PostgresBookRepository:
                     publish_date=clean_publish_date,
                     external_key=clean_external_key if existing["external_key"] is None else None,
                     literary_form=literary_form,
+                    preserve_explicit_broad=preserve_explicit_broad,
                 )
                 return int(existing["id"])
 
@@ -678,6 +690,7 @@ class PostgresBookRepository:
                     publish_date=clean_publish_date,
                     match_key=match_key,
                     literary_form=literary_form,
+                    preserve_explicit_broad=preserve_explicit_broad,
                 )
                 return int(existing["id"])
         if inserted is None:
@@ -740,6 +753,7 @@ class PostgresBookRepository:
                 publish_date=book.publish_date,
                 external_key=book.work_id,
                 literary_form=literary_form,
+                preserve_explicit_broad=(source == "manual"),
             )
 
             params = (
@@ -1439,7 +1453,9 @@ class PostgresBookRepository:
                 merged_work_genres: list[str] = []
                 for edition_row in edition_genre_rows:
                     merged_work_genres = _merge_genres(
-                        merged_work_genres, _decode_genres(edition_row["genres"])
+                        merged_work_genres,
+                        _decode_genres(edition_row["genres"]),
+                        preserve_explicit_broad=True,
                     )
                 self._connection.execute(
                     """

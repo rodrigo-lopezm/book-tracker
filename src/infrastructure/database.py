@@ -515,11 +515,16 @@ def _earliest_publish_date(first: str | None, second: str | None) -> str | None:
     return min(first, second)
 
 
-def _merge_genres(existing: list[str] | None, incoming: list[str] | None) -> list[str]:
+def _merge_genres(
+    existing: list[str] | None,
+    incoming: list[str] | None,
+    *,
+    preserve_explicit_broad: bool = False,
+) -> list[str]:
     combined = [genre for genre in (existing or []) if genre] + [
         genre for genre in (incoming or []) if genre
     ]
-    return normalize_genres(combined) or []
+    return normalize_genres(combined, preserve_explicit_broad=preserve_explicit_broad) or []
 
 
 def _validate_user_id(user_id: str) -> str:
@@ -640,7 +645,7 @@ def _validate_book_edition_patch_fields(
         if genres is None:
             normalized_genres = None
         elif isinstance(genres, list) and all(isinstance(g, str) for g in genres):
-            normalized_genres = normalize_genres(genres)
+            normalized_genres = normalize_genres(genres, preserve_explicit_broad=True)
         else:
             raise ValueError("genres must be a list of strings or None.")
         catalog_updates["genres"] = normalized_genres
@@ -1003,11 +1008,16 @@ class SQLiteBookRepository:
         external_key: str | None = None,
         match_key: str = "",
         literary_form: LiteraryForm | None = None,
+        preserve_explicit_broad: bool = False,
     ) -> None:
         existing_authors = normalize_authors(_decode_authors(row["authors"]))
         merged_authors = normalize_authors(existing_authors + (authors or []))
         updated_authors = merged_authors if merged_authors else existing_authors
-        updated_genres = _merge_genres(_decode_genres(row["genres"]), genres)
+        updated_genres = _merge_genres(
+            _decode_genres(row["genres"]),
+            genres,
+            preserve_explicit_broad=preserve_explicit_broad,
+        )
         updated_date = _earliest_publish_date(
             normalize_publish_date(row["first_publish_date"]),
             normalize_publish_date(publish_date),
@@ -1047,11 +1057,16 @@ class SQLiteBookRepository:
         publish_date: str | None,
         external_key: str | None,
         literary_form: LiteraryForm | None = None,
+        preserve_explicit_broad: bool = False,
     ) -> int:
         clean_title = normalize_title(title)
         clean_external_key = normalize_work_key(external_key)
         clean_authors = normalize_authors(authors)
-        clean_genres = _merge_genres(None, genres)
+        clean_genres = _merge_genres(
+            None,
+            genres,
+            preserve_explicit_broad=preserve_explicit_broad,
+        )
         clean_publish_date = normalize_publish_date(publish_date)
         match_key = build_work_match_key(clean_title, clean_authors)
 
@@ -1068,6 +1083,7 @@ class SQLiteBookRepository:
                     publish_date=clean_publish_date,
                     match_key=match_key,
                     literary_form=literary_form,
+                    preserve_explicit_broad=preserve_explicit_broad,
                 )
                 return int(existing["id"])
 
@@ -1084,6 +1100,7 @@ class SQLiteBookRepository:
                     publish_date=clean_publish_date,
                     external_key=clean_external_key if existing["external_key"] is None else None,
                     literary_form=literary_form,
+                    preserve_explicit_broad=preserve_explicit_broad,
                 )
                 return int(existing["id"])
 
@@ -1119,6 +1136,7 @@ class SQLiteBookRepository:
                     publish_date=clean_publish_date,
                     match_key=match_key,
                     literary_form=literary_form,
+                    preserve_explicit_broad=preserve_explicit_broad,
                 )
                 return int(existing["id"])
         if cursor.lastrowid is None:
@@ -1193,6 +1211,7 @@ class SQLiteBookRepository:
                 publish_date=book.publish_date,
                 external_key=book.work_id,
                 literary_form=literary_form,
+                preserve_explicit_broad=(source == "manual"),
             )
 
             params = (
@@ -1872,7 +1891,9 @@ class SQLiteBookRepository:
                 merged_work_genres: list[str] = []
                 for edition_row in edition_genre_rows:
                     merged_work_genres = _merge_genres(
-                        merged_work_genres, _decode_genres(edition_row["genres"])
+                        merged_work_genres,
+                        _decode_genres(edition_row["genres"]),
+                        preserve_explicit_broad=True,
                     )
                 self._connection.execute(
                     """
