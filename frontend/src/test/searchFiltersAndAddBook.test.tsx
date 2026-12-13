@@ -141,9 +141,19 @@ describe("Increment 6.3 — Reactive Search, Combined Filters & Add-Book Flow", 
       { timeout: 1500 },
     );
 
-    // Apply combined filters: Genre, Min Rating (4.5★ -> 9), Format, Literary Form, Status, Author
+    // Filter panel starts collapsed to keep the header compact
+    expect(screen.queryByLabelText(/filter by genre/i)).not.toBeInTheDocument();
+    const filterToggle = screen.getByRole("button", { name: /^filters/i });
+    expect(filterToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(filterToggle);
+    expect(filterToggle).toHaveAttribute("aria-expanded", "true");
+
+    // Apply combined filters: Genre, interactive Min Rating (4.5★ -> 9), Format, Literary Form, Status, Author
     await user.selectOptions(screen.getByLabelText(/filter by genre/i), "Science Fiction");
-    await user.selectOptions(screen.getByLabelText(/filter by minimum rating/i), "9");
+    await user.click(
+      screen.getByRole("button", { name: /filter by minimum rating: set 4\.5 stars/i }),
+    );
+    expect(screen.getByTestId("min-rating-readout")).toHaveTextContent("≥ 4.5 ★");
     await user.selectOptions(screen.getByLabelText(/filter by format/i), "paperback");
     await user.selectOptions(screen.getByLabelText(/filter by literary form/i), "novel");
     await user.selectOptions(screen.getByLabelText(/filter by reading status/i), "completed");
@@ -162,6 +172,12 @@ describe("Increment 6.3 — Reactive Search, Combined Filters & Add-Book Flow", 
       },
       { timeout: 1500 },
     );
+
+    // Collapse menu -> active filter chips stay visible and individually removable
+    await user.click(filterToggle);
+    expect(screen.queryByLabelText(/filter by genre/i)).not.toBeInTheDocument();
+    const minRatingChip = screen.getByRole("button", { name: /remove filter: ≥ 4\.5 ★/i });
+    expect(minRatingChip).toBeInTheDocument();
 
     // Clear filters button shows active count (7) and resets everything
     const clearBtn = screen.getByRole("button", { name: /clear filters \(7\)/i });

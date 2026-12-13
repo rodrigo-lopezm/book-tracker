@@ -196,8 +196,8 @@ export function WorksView({ client }: WorksViewProps) {
                 key={entry.work.id}
                 className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden"
               >
-                <div className="p-gutter-md md:p-gutter-lg flex flex-wrap items-center justify-between gap-gutter-md">
-                  <div className="flex items-start gap-gutter-md min-w-0 flex-1">
+                <div className="p-gutter-md md:p-gutter-lg flex flex-col items-stretch gap-gutter-md md:flex-row md:flex-wrap md:items-center md:justify-between">
+                  <div className="flex items-start gap-gutter-md min-w-0 w-full md:w-auto md:flex-1">
                     <span className="w-8 h-8 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-mono text-mono-sm tabular-nums flex items-center justify-center shrink-0">
                       #{rankNumber}
                     </span>
@@ -232,7 +232,7 @@ export function WorksView({ client }: WorksViewProps) {
                   </div>
 
                   {/* Stats & Expand Button */}
-                  <div className="flex flex-wrap items-center gap-gutter-lg">
+                  <div className="flex w-full flex-wrap items-center justify-between gap-gutter-md md:w-auto md:gap-gutter-lg">
                     <div className="flex items-center gap-gutter-md font-mono text-mono-sm tabular-nums">
                       <div className="flex flex-col">
                         <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
