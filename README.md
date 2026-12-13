@@ -4,23 +4,25 @@ A fast, minimalist, open-source personal reading tracker and analytics app desig
 
 ## Project Status
 
-**Active development** — **Milestones 0–6 completed**; **Milestone 7 (Analytics, Auth, Deployment & GDPR)** is next in the [development roadmap](docs/PLAN.md).
+**Active development** — **Milestones 0–7 completed**; **Milestone 8 (Reading Sessions & Granular Pace)** is next in the [development roadmap](docs/PLAN.md), followed by **Milestone 9 (Hosted Cloud Launch)**.
 
-### Implemented (Milestones 0–6)
+### Implemented (Milestones 0–7)
 
 - **Local ISBN Validation & Canonicalization (`src/core/utils.py`):** Cleans formatted inputs, validates ISBN-10 and ISBN-13 checksums (modulo 10/11) locally before any database or network call, and canonicalizes ISBN-10 values to ISBN-13.
 - **Cross-Provider Normalization & Works vs. Editions (`src/core/normalizers.py`, `src/core/validators.py`, `src/infrastructure/`):** Normalizes titles, author names (`"Last, First"` → `"First Last"`), sortable ISO-8601 dates, languages, publishers, work-level literary forms (`novel`, `short_stories`, `poetry`, `essay`, `drama`, `graphic_novel`, `biography`, `non_fiction`, `other`), edition formats (`paperback`, `hardcover`, `ebook`, `audiobook`, `other`), optional `page_count`/`duration_minutes`, and a compact canonical genre taxonomy; separates canonical `works` from editions (with optional ISBNs) via Dual-Key Work Resolution, merging, and work-level rankings.
 - **Personal Reading Records (`src/core/validators.py`, `src/infrastructure/`):** Per-user `status` (`to_read`, `reading`, `completed`, `abandoned`), **half-star `rating` stored as `0`–`10`** (`10` = 5★, `5` = 2.5★, `NULL` = unrated; legacy 1–5 data is rescaled once by an idempotent migration), `rereads`, `notes`, and `read_date`.
 - **Portable Persistence (`DATABASE_URL`):** Switches cleanly between local SQLite (`data/books.db`, default for self-hosting) and PostgreSQL (`psycopg` v3 with native `JSONB` and `NULLS LAST`) behind a shared `BookRepository` protocol (`src/infrastructure/factory.py`, `database.py`, `postgres.py`).
 - **Multi-Provider Fallback Chain (`src/core/providers.py`, `src/infrastructure/`):** Resolves ISBNs strictly in order — **Local DB → Open Library → Google Books → Manual Entry** — caching results automatically.
-- **Hardened FastAPI Backend (`src/api/`):** Decoupled REST API exposing `/health`, `/api/books` CRUD (including read-only `GET /api/books/lookup/{isbn}` preview, uniform ID-based `GET/PUT/PATCH/DELETE /api/books/records/{record_id}` endpoints, ISBN-based endpoints, ISBN-less manual creation, `PUT` full replace, `PATCH` partial update, combined filtering by `q` [title, author, and ISBN]/`title`/`author`/`genre`/`status`/`min_rating`/`language`/`literary_form`/`format`, deterministic sorting with `NULL`s last, and bounded pagination), and `/api/works` (user-scoped paginated works search, paginated work rankings, user-scoped editions, merge, and edition re-linking) protected by env-configurable `slowapi` read/write/lookup rate limits, strict allowlist CORS (rejecting `*`), spoof-safe proxy IP handling, and baseline security headers.
-- **Interactive Web Frontend (`frontend/` — React 19 + Vite + TypeScript + Tailwind CSS):** Built from a **Stitch** mock-up (placeholder brand "Leafline" in `frontend/src/config.ts`) featuring light/dark themes, toggleable **Cover Grid** and **Sortable Table**, reactive debounced search (title, author, ISBN) & combined filter bar (`genre`, `min_rating`, `author`, `format`, `literary_form`, `status`), **Add Book modal** (client-side ISBN validation → preview → fallback cover URL → seamless 404 drop-in to Manual / No-ISBN form), inline & drawer editing/deletion for both ISBN-backed and ISBN-less entries via `/api/books/records/{id}`, **Works & Rankings** tab with lazy edition expansion, **0–5★ half-star rating controls**, and editorial clothbound placeholder covers.
+- **Hardened FastAPI Backend (`src/api/`):** Decoupled REST API exposing `/health`, `/api/books` CRUD (including read-only `GET /api/books/lookup/{isbn}` preview, uniform ID-based `GET/PUT/PATCH/DELETE /api/books/records/{record_id}` and `PATCH /api/books/records/{record_id}/edition`, ISBN-based endpoints, ISBN-less manual creation, `PUT` full replace, `PATCH` partial update, combined filtering by `q` [title, author, and ISBN]/`title`/`author`/`genre`/`status`/`min_rating`/`language`/`literary_form`/`format`, deterministic sorting with `NULL`s last, and bounded pagination), `/api/works` (user-scoped paginated works search, paginated work rankings, tracked/all editions, merge, and edition re-linking), and `/api/analytics` (`overview` and `advanced` aggregations with optional `year` filter) protected by env-configurable `slowapi` read/write/lookup rate limits, strict allowlist CORS (rejecting `*`), spoof-safe proxy IP handling, and baseline security headers.
+- **Interactive Web Frontend (`frontend/` — React 19 + Vite + TypeScript + Tailwind CSS):** Built from a **Stitch** mock-up (placeholder brand "Leafline" in `frontend/src/config.ts`) featuring light/dark themes, toggleable **Cover Grid** and **Sortable Table**, collapsible combined filters & debounced search, **Add Book modal** (client-side ISBN validation → preview → fallback cover URL → 404 manual drop-in), inline & drawer editing/deletion (including edition attributes & `cover_url`), **Works & Rankings** tab showing tracked editions, **Reading Analytics dashboard** (Core KPIs, status/rating/genre/author/format/language charts, monthly & yearly pace, reread highlights, and partial-date callouts), **0–5★ half-star rating controls**, and **100% locally bundled WOFF2 fonts & icons** (zero Google Fonts CDN requests).
+- **Docker Compose Self-Hosting (`Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`):** Two-container non-root stack (`web` unprivileged Nginx reverse proxy + `api` FastAPI backend) with `./data:/app/data` SQLite persistence by default and an optional `--profile postgres` PostgreSQL 16 profile (see [Self-Hosting Guide](docs/guides/self-hosting.md)).
 - **Minimal Interactive CLI (`main.py`):** Thin terminal wrapper supporting ISBN lookup/tracking, manual entry, personal library listing, and local title search over the configured `DATABASE_URL` with clean exits (`q`, blank line, `Ctrl+C`, `Ctrl+D`).
 - **Automated Verification (`tests/`, `frontend/src/test/`, `skills/`, `.github/workflows/CI.yml`):** Python unit and integration suite (`pytest` with mocked HTTP transports, `TestClient`, SQLite, and PostgreSQL SQL-contract tests), Ruff lint/format checks, an offline CLI smoke check, and frontend typecheck/ESLint/Vitest/Vite build — all run by one script (`agent_check.py`) locally and in GitHub Actions CI.
 
-### Planned Roadmap (Milestone 7)
+### Planned Roadmap (Milestones 8–9)
 
-- **Milestone 7 — Analytics, Auth & Deployment:** Reading analytics dashboard, Argon2 + JWT / OAuth authentication, Docker Compose self-hosting guide, and Spain/EU GDPR compliance.
+- **Milestone 8 — Reading Sessions & Granular Pace:** Individual reading session logs (`reading_sessions` table, `POST/GET/DELETE /api/books/records/{record_id}/sessions`) and session-based weekly/monthly pace & streak analytics.
+- **Milestone 9 — Hosted Cloud Launch:** Argon2 + JWT / OAuth authentication, `OFFICIAL_CLOUD_MODE` quotas/tiering & safe community consensus suggestions, Spain/EU GDPR & legal compliance (`docs/LEGAL_GDPR.md`), and production deployment.
 
 ## Repository Structure
 
@@ -30,18 +32,20 @@ A fast, minimalist, open-source personal reading tracker and analytics app desig
 ├── main.py                   # Thin interactive CLI entry point
 ├── pyproject.toml            # Project metadata, dependencies, Ruff, and Pytest config
 ├── uv.lock                   # Deterministic uv lockfile
+├── Dockerfile                # Non-root Python 3.12 + uv FastAPI backend image
+├── docker-compose.yml        # Self-hosting Compose stack (SQLite default + optional postgres profile)
 ├── .env.example              # Sample environment variables (copy to .env)
 ├── .github/workflows/CI.yml  # GitHub Actions: runs the full verification gate on PRs and main
 ├── data/                     # Local SQLite database storage (ignored by Git)
 ├── docs/
 │   ├── PLAN.md               # Phased roadmap and live milestone tracker
-│   └── guides/               # Step-by-step feature implementation guides
-├── frontend/                 # React + Vite + TypeScript + Tailwind web UI (Milestone 6)
+│   └── guides/               # Feature & deployment guides (incl. self-hosting.md)
+├── frontend/                 # React + Vite + TypeScript + Tailwind web UI + Nginx Dockerfile
 ├── scripts/                  # Standalone maintenance scripts (e.g., normalize_catalog.py)
 ├── skills/                   # Modular agent skills and verification scripts
 ├── src/
-│   ├── api/                  # FastAPI app, schemas, security middleware, dependencies, and /api/books + /api/works routes
-│   ├── core/                 # Domain models, errors, interfaces, normalizers, providers, validators, ISBN utils
+│   ├── api/                  # FastAPI app, schemas, security middleware, dependencies, and /api/books, /api/works, /api/analytics routes
+│   ├── core/                 # Domain models, analytics, errors, interfaces, normalizers, providers, validators, ISBN utils
 │   └── infrastructure/       # Open Library & Google Books clients, DB factory, and SQLite/PostgreSQL repositories
 └── tests/                    # Unit and integration test suite (pytest)
 ```

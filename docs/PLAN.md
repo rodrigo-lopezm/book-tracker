@@ -72,11 +72,11 @@ This document merges the original milestones from `context.md` with the long-ter
 
 ---
 
-## Milestone 7: Reading Analytics & Self-Hosting Polish
+## Milestone 7: Reading Analytics & Self-Hosting Polish (Completed)
 **Goal:** Deliver a full work- and edition-level reading analytics dashboard (with a clean Core vs. Advanced contract ready for future cloud tiering) and polish the self-hosted experience.
 - [x] **7.1 — Analytics Backend Aggregations (`src/core/analytics.py`, `src/infrastructure/`, `src/api/routes/analytics.py`):** Implement `GET /api/analytics/overview` (Core KPIs, status breakdown, `0–10` half-star rating distribution, distinct-work top authors & genres) and `GET /api/analytics/advanced` (monthly/yearly reading pace with partial/undated `read_date` callouts, format/literary-form/language breakdowns, reread highlights, and genre rating insights), with optional `year` filtering and full SQLite/PostgreSQL parity. Both endpoints remain unrestricted for self-hosted instances.
 - [x] **7.2 — Analytics Dashboard UI (`frontend/`):** Add an **Analytics** tab in `AppShell` with an `All Time` / per-year selector and lightweight zero-dependency SVG + Tailwind chart components styled with Stitch light/dark tokens.
-- [ ] **7.3 — Self-Hosting Setup & Offline Polish:** Self-host frontend fonts/icons locally (eliminating Google Fonts CDN requests for offline LAN self-hosting and EU privacy), and publish a `Docker Compose` + self-hosting setup guide.
+- [x] **7.3 — Self-Hosting Setup & Offline Polish:** Self-host frontend fonts/icons locally via `@fontsource/*` (eliminating Google Fonts CDN requests for offline LAN self-hosting and EU privacy), configure same-origin Nginx reverse-proxying (`VITE_API_BASE_URL=/`), and publish `Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml` (SQLite default + optional `postgres` profile), and [`docs/guides/self-hosting.md`](guides/self-hosting.md).
 
 ---
 

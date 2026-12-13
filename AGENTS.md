@@ -40,22 +40,28 @@ book-tracker/
 ├── README.md                   # Overview, setup, and self-hosting philosophy
 ├── pyproject.toml              # Dependencies (fastapi, uvicorn, slowapi, psycopg, httpx, python-dotenv, pytest, ruff)
 ├── uv.lock                     # Deterministic uv lockfile
+├── Dockerfile                  # Non-root Python 3.12 + uv backend container image
+├── docker-compose.yml          # Self-hosting stack (web Nginx proxy + api + optional postgres profile)
+├── .dockerignore               # Root Docker build exclusions
 ├── main.py                     # Thin CLI entry point
 ├── .env / .env.example         # Local secrets & config (USER_AGENT, DATABASE_URL, CORS/rate limits)
 ├── .aiignore / .gitignore      # Privacy & Git exclusions
-├── .github/workflows/CI.yml    # CI: runs the full agent_check.py gate on PRs and pushes to main
+├── .github/workflows/CI.yml    # CI: runs agent_check.py + Docker Compose smoke checks on PRs and main
 ├── data/                       # Local SQLite DBs & sample fixtures (DBs ignored by Git)
 ├── docs/
 │   ├── PLAN.md                 # Phased roadmap & live progress tracker
-│   ├── guides/                 # Step-by-step feature guides (e.g., cli-interaction.md)
+│   ├── guides/                 # Feature & deployment guides (cli-interaction.md, self-hosting.md, ...)
 │   ├── design/                 # Local-only Stitch mock-ups (gitignored; never commit)
-│   └── LEGAL_GDPR.md           # Planned legal/licensing checklist (Milestone 7.3)
-├── frontend/                   # Decoupled React 19 + Vite + TypeScript + Tailwind web UI (Milestone 6)
-│   ├── .env.example            # VITE_API_BASE_URL (backend origin)
+│   └── LEGAL_GDPR.md           # Planned legal/licensing checklist (Milestone 9.3)
+├── frontend/                   # Decoupled React 19 + Vite + TypeScript + Tailwind web UI (Milestones 6–7)
+│   ├── .env.example            # VITE_API_BASE_URL (backend origin or '/' for same-origin proxy)
+│   ├── Dockerfile              # Multi-stage Node 22 build + unprivileged Nginx container
+│   ├── nginx.conf              # Same-origin /api/ & /health reverse proxy + static security headers
 │   ├── tailwind.config.ts      # Stitch design tokens
 │   └── src/
-│       ├── api/client.ts       # Typed BookTrackerApiClient (books + works endpoints)
-│       ├── components/         # AddBookModal, AppShell, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, StarRating, Toast, WorksView
+│       ├── api/client.ts       # Typed BookTrackerApiClient (books, works & analytics endpoints)
+│       ├── config.ts           # API base URL resolver (origin or same-origin '/') & cover URL sanitizer
+│       ├── components/         # AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, StarRating, Toast, WorksView
 │       ├── hooks/              # useTheme (light/dark)
 │       ├── types/api.ts        # API contract types
 │       ├── utils/              # filters.ts, formatters.ts, isbn.ts
@@ -76,8 +82,9 @@ book-tracker/
 │   │   ├── dependencies.py     # Per-request repo, provider chain & user scoping
 │   │   ├── schemas.py          # Pydantic request/response contracts
 │   │   ├── security.py         # Strict CORS, slowapi rate limiting & security headers
-│   │   └── routes/             # /api/books and /api/works routers
+│   │   └── routes/             # /api/books, /api/works, and /api/analytics routers
 │   ├── core/
+│   │   ├── analytics.py        # Pure Core & Advanced reading analytics aggregations
 │   │   ├── errors.py           # Domain exceptions (e.g., ConfigurationError)
 │   │   ├── interfaces.py       # Abstract contracts (BookProvider, BookRepository)
 │   │   ├── models.py           # Domain dataclasses (Book, UserBook, Work, WorkRanking)

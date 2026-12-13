@@ -39,3 +39,41 @@ jobs:
 
       - name: Run verification gate
         run: uv run python skills/verify-and-build/scripts/agent_check.py
+
+  docker-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configuration
+        run: |
+          docker compose config --quiet
+          docker compose --profile postgres config --quiet
+
+      - name: Build and start self-hosting stack
+        env:
+          USER_AGENT: BookTracker-CI/0.1 (ci@example.com)
+        run: |
+          mkdir -p data
+          sudo chown 1000:1000 data
+          docker compose up -d --build --wait --wait-timeout 90
+
+      - name: Smoke-test same-origin web proxy and API
+        run: |
+          curl -fsS http://127.0.0.1:8080/health | grep -q '"status":"ok"'
+          curl -fsS http://127.0.0.1:8080/api/books | grep -q '"items":\[\]'
+          html="$(curl -fsS http://127.0.0.1:8080/)"
+          echo "$html" | grep -q '<div id="root"></div>'
+          if echo "$html" | grep -Eq 'fonts\.(googleapis|gstatic)\.com'; then
+            echo "Unexpected external Google Fonts reference in served HTML"
+            exit 1
+          fi
+
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down containers
+        if: always()
+        run: docker compose down -v
