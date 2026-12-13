@@ -46,6 +46,13 @@ A fast, minimalist, open-source personal reading tracker and analytics app desig
 └── tests/                    # Unit and integration test suite (pytest)
 ```
 
+## Support
+
+If `book-tracker` helped you organize your library or keep track of your reading list, feel free to support the project:
+
+<a href="https://github.com/sponsors/rodrigo-lopezm" target="_blank"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" height="40" alt="GitHub Sponsors" /></a>
+<a href="https://www.buymeacoffee.com/rlopez" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" height="40" alt="Buy Me A Coffee" /></a>
+
 ## Quick Start (Local Development)
 
 **Requirements:** Python 3.11+ and [`uv`](https://docs.astral.sh/uv/).
