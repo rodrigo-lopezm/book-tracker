@@ -56,6 +56,28 @@ export interface BookResponse {
   created_by_user_id: string | null;
 }
 
+export interface ReadingProgressResponse {
+  session_count: number;
+  latest_page: number | null;
+  latest_chapter: string | null;
+  total_pages_logged: number;
+  total_minutes_logged: number;
+  last_session_date: string | null;
+  progress_percent: number | null;
+}
+
+export interface ReadingSessionResponse {
+  id: number;
+  user_book_id: number;
+  session_date: string;
+  pages_read: number | null;
+  current_page: number | null;
+  duration_minutes: number | null;
+  current_chapter: string | null;
+  notes: string | null;
+  created_at: string | null;
+}
+
 export interface UserBookResponse {
   id: number;
   user_id: string;
@@ -66,6 +88,26 @@ export interface UserBookResponse {
   rereads: number;
   notes: string | null;
   read_date: string | null;
+  progress?: ReadingProgressResponse | null;
+}
+
+export interface ReadingSessionsListResponse {
+  items: ReadingSessionResponse[];
+  progress: ReadingProgressResponse;
+}
+
+export interface ReadingSessionCreateResponse {
+  session: ReadingSessionResponse;
+  record: UserBookResponse;
+}
+
+export interface CreateReadingSessionRequest {
+  session_date: string;
+  pages_read?: number | null;
+  current_page?: number | null;
+  duration_minutes?: number | null;
+  current_chapter?: string | null;
+  notes?: string | null;
 }
 
 export interface BookLookupResponse {

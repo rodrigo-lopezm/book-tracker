@@ -1895,3 +1895,128 @@ def test_api_work_editions_tracked_only_excludes_deleted_editions() -> None:
             assert client.get("/api/works/rankings").json()["items"] == []
     finally:
         repository.close()
+
+
+def test_api_reading_sessions_crud_promotion_validation_and_user_isolation() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    active_user = {"id": "alice"}
+    app = create_app(ApiSecurityConfig(rate_limit_enabled=False))
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_current_user_id] = lambda: active_user["id"]
+
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/api/books",
+                json={
+                    "title": "Dune",
+                    "authors": ["Frank Herbert"],
+                    "format": "paperback",
+                    "page_count": 400,
+                    "status": "to_read",
+                },
+            )
+            assert created.status_code == 201
+            record_id = created.json()["id"]
+            assert created.json()["progress"] is None
+
+            # Initial sessions list is empty with zeroed progress
+            empty_list = client.get(f"/api/books/records/{record_id}/sessions")
+            assert empty_list.status_code == 200
+            assert empty_list.json()["items"] == []
+            assert empty_list.json()["progress"]["session_count"] == 0
+
+            # Validation errors: empty session, partial date, impossible date, extra field
+            assert (
+                client.post(
+                    f"/api/books/records/{record_id}/sessions",
+                    json={"session_date": "2026-05-14"},
+                ).status_code
+                == 422
+            )
+            assert (
+                client.post(
+                    f"/api/books/records/{record_id}/sessions",
+                    json={"session_date": "2026-05", "pages_read": 20},
+                ).status_code
+                == 422
+            )
+            assert (
+                client.post(
+                    f"/api/books/records/{record_id}/sessions",
+                    json={"session_date": "2026-02-30", "pages_read": 20},
+                ).status_code
+                == 422
+            )
+            assert (
+                client.post(
+                    f"/api/books/records/{record_id}/sessions",
+                    json={"session_date": "2026-05-14", "pages_read": 20, "extra_field": 1},
+                ).status_code
+                == 422
+            )
+
+            # Create session -> 201, promotes to_read -> reading, computes progress
+            logged = client.post(
+                f"/api/books/records/{record_id}/sessions",
+                json={
+                    "session_date": "2026-05-14",
+                    "pages_read": 100,
+                    "current_page": 100,
+                    "duration_minutes": 75,
+                    "current_chapter": "Chapter 4",
+                    "notes": "Loved the Gom Jabbar scene",
+                },
+            )
+            assert logged.status_code == 201
+            payload = logged.json()
+            session_id = payload["session"]["id"]
+            assert payload["session"]["pages_read"] == 100
+            assert payload["session"]["current_page"] == 100
+            assert payload["session"]["duration_minutes"] == 75
+            assert payload["session"]["current_chapter"] == "Chapter 4"
+            assert payload["record"]["status"] == "reading"
+            assert payload["record"]["progress"]["session_count"] == 1
+            assert payload["record"]["progress"]["progress_percent"] == 25.0
+
+            # Progress also appears in GET /api/books listing
+            books_list = client.get("/api/books").json()["items"]
+            assert books_list[0]["progress"]["latest_page"] == 100
+            assert books_list[0]["progress"]["progress_percent"] == 25.0
+
+            # GET sessions returns the logged session and progress
+            listed = client.get(f"/api/books/records/{record_id}/sessions")
+            assert listed.status_code == 200
+            assert len(listed.json()["items"]) == 1
+            assert listed.json()["progress"]["total_minutes_logged"] == 75
+
+            # Another user cannot read, create, or delete Alice's sessions
+            active_user["id"] = "bob"
+            assert client.get(f"/api/books/records/{record_id}/sessions").status_code == 404
+            assert (
+                client.post(
+                    f"/api/books/records/{record_id}/sessions",
+                    json={"session_date": "2026-05-15", "pages_read": 10},
+                ).status_code
+                == 404
+            )
+            assert (
+                client.delete(f"/api/books/records/{record_id}/sessions/{session_id}").status_code
+                == 404
+            )
+
+            # Alice deletes her session -> 204, progress resets to None on record
+            active_user["id"] = "alice"
+            assert (
+                client.delete(f"/api/books/records/{record_id}/sessions/{session_id}").status_code
+                == 204
+            )
+            assert (
+                client.delete(f"/api/books/records/{record_id}/sessions/{session_id}").status_code
+                == 404
+            )
+            reloaded = client.get(f"/api/books/records/{record_id}")
+            assert reloaded.status_code == 200
+            assert reloaded.json()["progress"] is None
+    finally:
+        repository.close()

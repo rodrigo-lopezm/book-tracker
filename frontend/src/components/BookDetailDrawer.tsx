@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 
+import { BookTrackerApiClient } from "../api/client";
 import type {
   BookFormat,
   LiteraryForm,
   PatchBookEditionRequest,
   PatchUserBookRequest,
+  ReadingProgressResponse,
+  ReadingSessionResponse,
   ReadingStatus,
   UserBookResponse,
 } from "../types/api";
@@ -19,6 +22,8 @@ import {
   STATUS_OPTIONS,
   formatAuthors,
   formatDuration,
+  formatProgressSummary,
+  formatSessionDate,
 } from "../utils/formatters";
 import { isValidHttpUrl } from "../utils/isbn";
 import { BookCover } from "./BookCover";
@@ -26,10 +31,14 @@ import { StarRating } from "./StarRating";
 
 export interface BookDetailDrawerProps {
   book: UserBookResponse | null;
+  client?: BookTrackerApiClient;
+  sessionsRefreshKey?: number;
   onClose: () => void;
   onSave: (recordId: number, patch: PatchUserBookRequest) => Promise<void>;
   onSaveEdition?: (recordId: number, patch: PatchBookEditionRequest) => Promise<void>;
   onDelete: (recordId: number) => Promise<void>;
+  onOpenLogSession?: (book: UserBookResponse) => void;
+  onSessionDeleted?: (recordId: number) => Promise<void> | void;
 }
 
 const EDITION_INPUT_CLASSES =
@@ -37,10 +46,14 @@ const EDITION_INPUT_CLASSES =
 
 export function BookDetailDrawer({
   book,
+  client,
+  sessionsRefreshKey = 0,
   onClose,
   onSave,
   onSaveEdition,
   onDelete,
+  onOpenLogSession,
+  onSessionDeleted,
 }: BookDetailDrawerProps) {
   const [status, setStatus] = useState<ReadingStatus>("to_read");
   const [rating, setRating] = useState<number | null>(null);
@@ -51,6 +64,13 @@ export function BookDetailDrawer({
   const [deleting, setDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Reading sessions history state
+  const [sessions, setSessions] = useState<ReadingSessionResponse[]>([]);
+  const [sessionsProgress, setSessionsProgress] = useState<ReadingProgressResponse | null>(null);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [deletingSessionId, setDeletingSessionId] = useState<number | null>(null);
 
   // Edition attributes & cover URL editing state
   const [editingEdition, setEditingEdition] = useState(false);
@@ -99,6 +119,42 @@ export function BookDetailDrawer({
     resetEditionFields(book);
   }, [book]);
 
+  const currentBookId = book?.id ?? null;
+
+  useEffect(() => {
+    if (currentBookId === null || !client) {
+      setSessions([]);
+      setSessionsProgress(null);
+      setSessionsLoading(false);
+      setSessionsError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setSessionsLoading(true);
+    setSessionsError(null);
+    client
+      .listReadingSessions(currentBookId, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        const validItems = Array.isArray(res.items)
+          ? res.items.filter((item) => typeof item?.session_date === "string")
+          : [];
+        setSessions(validItems);
+        setSessionsProgress(res.progress && res.progress.session_count > 0 ? res.progress : null);
+        setSessionsLoading(false);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setSessionsError(err instanceof Error ? err.message : "Could not load reading sessions.");
+        setSessionsLoading(false);
+      });
+    return () => controller.abort();
+  }, [currentBookId, client, sessionsRefreshKey]);
+
   useEffect(() => {
     if (!book) {
       return;
@@ -117,9 +173,29 @@ export function BookDetailDrawer({
   }
 
   const recordId = book.id;
-  const isBusy = saving || savingEdition || deleting;
+  const isBusy = saving || savingEdition || deleting || deletingSessionId !== null;
   const showPagesInput = editionFormat !== "audiobook";
   const showDurationInput = editionFormat === "" || editionFormat === "audiobook";
+  const effectiveProgress = sessionsProgress ?? book.progress ?? null;
+
+  const handleDeleteSession = async (sessionId: number) => {
+    if (!client) {
+      return;
+    }
+    setDeletingSessionId(sessionId);
+    setSessionsError(null);
+    try {
+      await client.deleteReadingSession(recordId, sessionId);
+      const refreshed = await client.listReadingSessions(recordId);
+      setSessions(refreshed.items);
+      setSessionsProgress(refreshed.progress.session_count > 0 ? refreshed.progress : null);
+      await onSessionDeleted?.(recordId);
+    } catch (err) {
+      setSessionsError(err instanceof Error ? err.message : "Could not delete reading session.");
+    } finally {
+      setDeletingSessionId(null);
+    }
+  };
 
   const toggleEditionGenre = (genre: string) => {
     setEditionGenres((prev) =>
@@ -636,6 +712,205 @@ export function BookDetailDrawer({
               </form>
             )}
           </div>
+
+          {/* Reading Sessions History & Progress */}
+          {(client || onOpenLogSession) && (
+            <section
+              aria-label="Reading sessions"
+              className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-md"
+            >
+              <div className="flex items-center justify-between gap-gutter-sm">
+                <div className="flex items-center gap-gutter-sm">
+                  <h3 className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                    Reading sessions
+                  </h3>
+                  {effectiveProgress && (
+                    <span className="px-2 py-0.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                      {effectiveProgress.session_count}
+                    </span>
+                  )}
+                </div>
+
+                {onOpenLogSession && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onOpenLogSession(book)}
+                    className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:border-light-primary dark:hover:border-dark-primary font-label text-label-sm disabled:opacity-50 transition-colors duration-state-change"
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[15px]">
+                      add
+                    </span>
+                    <span>Log session</span>
+                  </button>
+                )}
+              </div>
+
+              {effectiveProgress && (
+                <div className="rounded-md bg-light-surface-container-lowest/70 dark:bg-dark-surface-container-low/80 border border-light-outline-variant/60 dark:border-dark-outline-variant/60 px-gutter-sm py-2.5 flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Progress
+                      </span>
+                      <span className="font-mono text-label-md font-medium text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                        {formatProgressSummary(book.book, effectiveProgress)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      {effectiveProgress.latest_chapter && (
+                        <span>{effectiveProgress.latest_chapter}</span>
+                      )}
+                      {effectiveProgress.total_minutes_logged > 0 &&
+                        book.book.format !== "audiobook" && (
+                          <span className="font-mono tabular-nums">
+                            {formatDuration(effectiveProgress.total_minutes_logged)} total
+                          </span>
+                        )}
+                    </div>
+                  </div>
+                  {effectiveProgress.progress_percent !== null && (
+                    <div
+                      role="progressbar"
+                      aria-label={`Reading progress for ${book.book.title}`}
+                      aria-valuenow={Math.round(effectiveProgress.progress_percent)}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      className="h-1.5 w-full rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden"
+                    >
+                      <div
+                        className="h-full rounded-full bg-light-primary dark:bg-dark-primary transition-all"
+                        style={{
+                          width: `${Math.min(100, Math.max(0, effectiveProgress.progress_percent))}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {sessionsError && (
+                <div
+                  role="alert"
+                  className="rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error px-gutter-sm py-1.5 font-body text-label-md text-light-on-error-container dark:text-dark-on-error-container"
+                >
+                  {sessionsError}
+                </div>
+              )}
+
+              {client && sessionsLoading && (
+                <p className="font-body text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Loading sessions...
+                </p>
+              )}
+
+              {client && !sessionsLoading && !sessionsError && sessions.length === 0 && (
+                <p className="font-body text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  No reading sessions logged yet.
+                </p>
+              )}
+
+              {client && !sessionsLoading && sessions.length > 0 && (
+                <ol className="relative flex flex-col gap-gutter-sm max-h-64 overflow-y-auto pr-0.5">
+                  {sessions.map((session, index) => {
+                    const isDeletingThis = deletingSessionId === session.id;
+                    const isLast = index === sessions.length - 1;
+
+                    return (
+                      <li key={session.id} className="relative pl-5">
+                        {/* Subtle timeline rail & node */}
+                        {!isLast && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-[5px] top-4 -bottom-3 w-px bg-light-outline-variant/70 dark:bg-dark-outline-variant/70"
+                          />
+                        )}
+                        <span
+                          aria-hidden="true"
+                          className="absolute left-0 top-2.5 w-[11px] h-[11px] rounded-full border-2 border-light-primary dark:border-dark-primary bg-light-surface-container-low dark:bg-dark-surface-container"
+                        />
+
+                        <div className="rounded-md bg-light-surface-container-lowest/80 dark:bg-dark-surface-container-low/90 border border-light-outline-variant/60 dark:border-dark-outline-variant/60 px-3 py-2.5 flex flex-col gap-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <time
+                              dateTime={session.session_date}
+                              title={session.session_date}
+                              className="font-label text-label-md font-medium text-light-on-surface dark:text-dark-on-surface"
+                            >
+                              {formatSessionDate(session.session_date)}
+                            </time>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleDeleteSession(session.id)}
+                              aria-label={`Delete session on ${session.session_date}`}
+                              className="shrink-0 inline-flex items-center justify-center w-6 h-6 rounded-full text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75 hover:text-light-error dark:hover:text-dark-error hover:bg-light-error-container/50 dark:hover:bg-dark-error-container/50 disabled:opacity-40 transition-colors duration-state-change"
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="material-symbols-outlined text-[15px]"
+                              >
+                                {isDeletingThis ? "hourglass_empty" : "delete"}
+                              </span>
+                            </button>
+                          </div>
+
+                          {(session.pages_read !== null ||
+                            session.current_page !== null ||
+                            session.duration_minutes !== null ||
+                            session.current_chapter) && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {session.pages_read !== null && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant font-label text-label-sm font-medium text-light-primary dark:text-dark-primary tabular-nums">
+                                  <span>
+                                    +{session.pages_read}{" "}
+                                    {session.pages_read === 1 ? "page" : "pages"}
+                                  </span>
+                                </span>
+                              )}
+                              {session.current_page !== null && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-label text-label-sm text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                                  <span
+                                    aria-hidden="true"
+                                    className="material-symbols-outlined text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                                  >
+                                    bookmark
+                                  </span>
+                                  <span>Page {session.current_page}</span>
+                                </span>
+                              )}
+                              {session.duration_minutes !== null && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-label text-label-sm text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                                  <span
+                                    aria-hidden="true"
+                                    className="material-symbols-outlined text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                                  >
+                                    schedule
+                                  </span>
+                                  <span>{formatDuration(session.duration_minutes)}</span>
+                                </span>
+                              )}
+                              {session.current_chapter && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                  {session.current_chapter}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {session.notes && (
+                            <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant break-words leading-relaxed">
+                              {session.notes}
+                            </p>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </section>
+          )}
 
           {/* Reading Record Form */}
           <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-gutter-md">

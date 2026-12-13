@@ -9,6 +9,7 @@ import {
   STATUS_OPTIONS,
   formatAuthors,
   formatEditionMeta,
+  formatProgressSummary,
 } from "../utils/formatters";
 import { BookCover } from "./BookCover";
 import { StarRating } from "./StarRating";
@@ -22,6 +23,7 @@ export interface BookTableProps {
   onSelectBook: (book: UserBookResponse) => void;
   onQuickStatusChange: (book: UserBookResponse, status: ReadingStatus) => void;
   onQuickRatingChange: (book: UserBookResponse, rating: number | null) => void;
+  onLogSession?: (book: UserBookResponse) => void;
 }
 
 interface ColumnDef {
@@ -50,6 +52,7 @@ export function BookTable({
   onSelectBook,
   onQuickStatusChange,
   onQuickRatingChange,
+  onLogSession,
 }: BookTableProps) {
   return (
     <div
@@ -108,6 +111,11 @@ export function BookTable({
           {books.map((item) => {
             const editionMeta = formatEditionMeta(item.book);
             const isPending = pendingRecordIds.has(item.id);
+            const progress = item.progress ?? null;
+            const progressSummary =
+              item.status === "reading" && progress
+                ? formatProgressSummary(item.book, progress)
+                : null;
 
             return (
               <tr
@@ -139,6 +147,11 @@ export function BookTable({
                       {editionMeta && (
                         <p className="font-mono text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums truncate">
                           {editionMeta}
+                        </p>
+                      )}
+                      {progressSummary && (
+                        <p className="font-mono text-label-sm text-light-primary dark:text-dark-primary tabular-nums truncate">
+                          {progressSummary}
                         </p>
                       )}
                     </div>
@@ -195,16 +208,31 @@ export function BookTable({
                   {item.book.publish_date ?? "—"}
                 </td>
 
-                {/* Open Details */}
+                {/* Actions */}
                 <td className="px-3 xl:px-gutter-md py-gutter-sm text-right whitespace-nowrap">
-                  <button
-                    type="button"
-                    onClick={() => onSelectBook(item)}
-                    aria-label={`Open details for ${item.book.title}`}
-                    className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary hover:text-light-primary dark:hover:text-dark-primary font-label text-label-sm transition-colors duration-state-change"
-                  >
-                    <span>Details</span>
-                  </button>
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    {item.status === "reading" && onLogSession && (
+                      <button
+                        type="button"
+                        onClick={() => onLogSession(item)}
+                        aria-label={`Log session for ${item.book.title}`}
+                        className="inline-flex items-center gap-0.5 px-gutter-sm py-1 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-sm transition-colors duration-state-change"
+                      >
+                        <span aria-hidden="true" className="material-symbols-outlined text-[14px]">
+                          add
+                        </span>
+                        <span>Session</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onSelectBook(item)}
+                      aria-label={`Open details for ${item.book.title}`}
+                      className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary hover:text-light-primary dark:hover:text-dark-primary font-label text-label-sm transition-colors duration-state-change"
+                    >
+                      <span>Details</span>
+                    </button>
+                  </div>
                 </td>
               </tr>
             );

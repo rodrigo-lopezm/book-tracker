@@ -222,3 +222,105 @@ def validate_read_date(read_date: str | None) -> str | None:
             f"Invalid read date {read_date!r}; expected an unambiguous date (e.g., YYYY-MM-DD)."
         )
     return normalized
+
+
+MAX_SESSION_CHAPTER_LENGTH = 200
+MAX_SESSION_NOTES_LENGTH = 4_000
+_ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def validate_session_date(session_date: str) -> str:
+    if not isinstance(session_date, str):
+        raise ValueError("Session date must be a string in YYYY-MM-DD format.")
+    stripped = session_date.strip()
+    if not _ISO_DAY_RE.match(stripped):
+        raise ValueError(f"Invalid session date {session_date!r}; expected YYYY-MM-DD.")
+    try:
+        from datetime import date
+
+        parsed = date.fromisoformat(stripped)
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid calendar session date {session_date!r}; expected YYYY-MM-DD."
+        ) from exc
+    return parsed.isoformat()
+
+
+def validate_pages_read(pages_read: int | None) -> int | None:
+    if pages_read is None:
+        return None
+    if isinstance(pages_read, bool) or not isinstance(pages_read, int) or pages_read <= 0:
+        raise ValueError("Pages read must be a positive integer, or None.")
+    return pages_read
+
+
+def validate_current_page(current_page: int | None) -> int | None:
+    if current_page is None:
+        return None
+    if isinstance(current_page, bool) or not isinstance(current_page, int) or current_page < 0:
+        raise ValueError("Current page must be a non-negative integer, or None.")
+    return current_page
+
+
+def validate_session_chapter(current_chapter: str | None) -> str | None:
+    if current_chapter is None:
+        return None
+    if not isinstance(current_chapter, str):
+        raise ValueError("Current chapter must be a string or None.")
+    cleaned = " ".join(current_chapter.split())
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_SESSION_CHAPTER_LENGTH:
+        raise ValueError(
+            f"Current chapter must be at most {MAX_SESSION_CHAPTER_LENGTH} characters."
+        )
+    return cleaned
+
+
+def validate_session_notes(notes: str | None) -> str | None:
+    if notes is None:
+        return None
+    if not isinstance(notes, str):
+        raise ValueError("Session notes must be a string or None.")
+    cleaned = notes.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_SESSION_NOTES_LENGTH:
+        raise ValueError(f"Session notes must be at most {MAX_SESSION_NOTES_LENGTH} characters.")
+    return cleaned
+
+
+def validate_reading_session_fields(
+    *,
+    session_date: str,
+    pages_read: int | None = None,
+    current_page: int | None = None,
+    duration_minutes: int | None = None,
+    current_chapter: str | None = None,
+    notes: str | None = None,
+) -> tuple[str, int | None, int | None, int | None, str | None, str | None]:
+    valid_date = validate_session_date(session_date)
+    valid_pages = validate_pages_read(pages_read)
+    valid_current_page = validate_current_page(current_page)
+    valid_duration = validate_duration_minutes(duration_minutes)
+    valid_chapter = validate_session_chapter(current_chapter)
+    valid_notes = validate_session_notes(notes)
+    if (
+        valid_pages is None
+        and valid_current_page is None
+        and valid_duration is None
+        and valid_chapter is None
+        and valid_notes is None
+    ):
+        raise ValueError(
+            "A reading session must include at least one of pages_read, current_page, "
+            "duration_minutes, current_chapter, or notes."
+        )
+    return (
+        valid_date,
+        valid_pages,
+        valid_current_page,
+        valid_duration,
+        valid_chapter,
+        valid_notes,
+    )

@@ -60,6 +60,75 @@ class WorkRanking:
     isbns: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class ReadingSession:
+    id: int
+    user_book_id: int
+    session_date: str
+    pages_read: int | None = None
+    current_page: int | None = None
+    duration_minutes: int | None = None
+    current_chapter: str | None = None
+    notes: str | None = None
+    created_at: str | None = None
+
+
+@dataclass(frozen=True)
+class ReadingProgress:
+    session_count: int = 0
+    latest_page: int | None = None
+    latest_chapter: str | None = None
+    total_pages_logged: int = 0
+    total_minutes_logged: int = 0
+    last_session_date: str | None = None
+    progress_percent: float | None = None
+
+
+def compute_reading_progress(
+    *,
+    session_count: int,
+    latest_page: int | None,
+    latest_chapter: str | None,
+    total_pages_logged: int,
+    total_minutes_logged: int,
+    last_session_date: str | None,
+    book_format: BookFormat | None,
+    page_count: int | None,
+    duration_minutes: int | None,
+) -> ReadingProgress:
+    progress_percent: float | None = None
+    if book_format == "audiobook":
+        if duration_minutes and duration_minutes > 0 and total_minutes_logged > 0:
+            progress_percent = round(
+                min(100.0, (total_minutes_logged / duration_minutes) * 100.0), 1
+            )
+    else:
+        if page_count and page_count > 0:
+            if latest_page is not None:
+                progress_percent = round(min(100.0, (latest_page / page_count) * 100.0), 1)
+            elif total_pages_logged > 0:
+                progress_percent = round(min(100.0, (total_pages_logged / page_count) * 100.0), 1)
+        elif (
+            book_format is None
+            and duration_minutes
+            and duration_minutes > 0
+            and total_minutes_logged > 0
+        ):
+            progress_percent = round(
+                min(100.0, (total_minutes_logged / duration_minutes) * 100.0), 1
+            )
+
+    return ReadingProgress(
+        session_count=session_count,
+        latest_page=latest_page,
+        latest_chapter=latest_chapter,
+        total_pages_logged=total_pages_logged,
+        total_minutes_logged=total_minutes_logged,
+        last_session_date=last_session_date,
+        progress_percent=progress_percent,
+    )
+
+
 @dataclass
 class UserBook:
     id: int
@@ -70,3 +139,4 @@ class UserBook:
     rereads: int = 0
     notes: str | None = None
     read_date: str | None = None
+    progress: ReadingProgress | None = None

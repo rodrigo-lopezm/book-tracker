@@ -8,12 +8,14 @@ import { BookDetailDrawer } from "./components/BookDetailDrawer";
 import { BookGrid } from "./components/BookGrid";
 import { BookTable } from "./components/BookTable";
 import { FilterBar } from "./components/FilterBar";
+import { LogSessionModal } from "./components/LogSessionModal";
 import { Toast, type ToastMessage } from "./components/Toast";
 import { WorksView } from "./components/WorksView";
 import { useTheme } from "./hooks/useTheme";
 import type {
   PatchBookEditionRequest,
   PatchUserBookRequest,
+  ReadingSessionCreateResponse,
   ReadingStatus,
   SortDirection,
   UserBookResponse,
@@ -117,6 +119,10 @@ export function App({ client = defaultApiClient }: AppProps) {
   const [filters, setFilters] = useState<LibraryFilters>(EMPTY_LIBRARY_FILTERS);
   const [debouncedAuthor, setDebouncedAuthor] = useState("");
   const [addBookOpen, setAddBookOpen] = useState(false);
+  const [addBookForSession, setAddBookForSession] = useState(false);
+  const [logSessionOpen, setLogSessionOpen] = useState(false);
+  const [logSessionInitialBook, setLogSessionInitialBook] = useState<UserBookResponse | null>(null);
+  const [sessionsRefreshKey, setSessionsRefreshKey] = useState(0);
   const [analyticsRefreshKey, setAnalyticsRefreshKey] = useState(0);
 
   const [healthy, setHealthy] = useState<boolean | null>(null);
@@ -132,6 +138,7 @@ export function App({ client = defaultApiClient }: AppProps) {
   const toastIdRef = useRef(0);
   const healthyRef = useRef<boolean | null>(null);
   const libraryAbortRef = useRef<AbortController | null>(null);
+  const returnToLogSessionRef = useRef(false);
 
   const updateHealthy = useCallback((next: boolean | null) => {
     healthyRef.current = next;
@@ -473,6 +480,28 @@ export function App({ client = defaultApiClient }: AppProps) {
     [client, reloadAfterShelfRemoval, selectedBook, showToast],
   );
 
+  const handleOpenLogSession = useCallback((book: UserBookResponse | null = null) => {
+    setLogSessionInitialBook(book);
+    setLogSessionOpen(true);
+  }, []);
+
+  const handleRequestAddNewBookFromSession = useCallback(() => {
+    returnToLogSessionRef.current = true;
+    setAddBookForSession(true);
+    setLogSessionOpen(false);
+    setAddBookOpen(true);
+  }, []);
+
+  const handleAddBookClose = useCallback(() => {
+    setAddBookOpen(false);
+    if (returnToLogSessionRef.current) {
+      returnToLogSessionRef.current = false;
+      setAddBookForSession(false);
+      setLogSessionInitialBook(null);
+      setLogSessionOpen(true);
+    }
+  }, []);
+
   const handleBookAdded = useCallback(
     (record: UserBookResponse, wasAlreadyTracked: boolean) => {
       if (!wasAlreadyTracked) {
@@ -494,8 +523,80 @@ export function App({ client = defaultApiClient }: AppProps) {
       } else {
         void loadLibrary();
       }
+
+      if (returnToLogSessionRef.current) {
+        returnToLogSessionRef.current = false;
+        setAddBookForSession(false);
+        setLogSessionInitialBook(record);
+        setLogSessionOpen(true);
+      }
     },
     [activeSection, loadLibrary, offset, showToast],
+  );
+
+  const handleSessionLogged = useCallback(
+    (result: ReadingSessionCreateResponse) => {
+      const updated = result.record;
+      setSelectedBook((prev) => (prev && prev.id === updated.id ? updated : prev));
+      setSessionsRefreshKey((prev) => prev + 1);
+      setAnalyticsRefreshKey((prev) => prev + 1);
+      if (activeSection !== "works" && activeSection !== "analytics") {
+        if (violatesActiveViewFilters(updated)) {
+          void reloadAfterShelfRemoval();
+        } else {
+          const existsInPage = books.some((entry) => entry.id === updated.id);
+          if (existsInPage) {
+            setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
+          } else {
+            void loadLibrary();
+          }
+        }
+      }
+      showToast("info", `Logged reading session for "${updated.book.title}".`);
+    },
+    [
+      activeSection,
+      books,
+      loadLibrary,
+      reloadAfterShelfRemoval,
+      showToast,
+      violatesActiveViewFilters,
+    ],
+  );
+
+  const handleMarkCompletedFromSession = useCallback(
+    async (recordId: number, readDate: string) => {
+      const updated = await client.patchBookRecord(recordId, {
+        status: "completed",
+        read_date: readDate,
+      });
+      setSelectedBook((prev) => (prev && prev.id === updated.id ? updated : prev));
+      setAnalyticsRefreshKey((prev) => prev + 1);
+      if (activeSection !== "works" && activeSection !== "analytics") {
+        if (violatesActiveViewFilters(updated)) {
+          await reloadAfterShelfRemoval();
+        } else {
+          setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
+        }
+      }
+      showToast("info", `Marked "${updated.book.title}" as completed.`);
+    },
+    [activeSection, client, reloadAfterShelfRemoval, showToast, violatesActiveViewFilters],
+  );
+
+  const handleDrawerSessionDeleted = useCallback(
+    async (recordId: number) => {
+      setAnalyticsRefreshKey((prev) => prev + 1);
+      try {
+        const refreshed = await client.getBookRecord(recordId);
+        setSelectedBook((prev) => (prev && prev.id === refreshed.id ? refreshed : prev));
+        setBooks((prev) => prev.map((entry) => (entry.id === refreshed.id ? refreshed : entry)));
+      } catch {
+        // Keep current view if record refresh fails.
+      }
+      showToast("info", "Deleted reading session.");
+    },
+    [client, showToast],
   );
 
   const hasPrev = offset > 0;
@@ -517,6 +618,7 @@ export function App({ client = defaultApiClient }: AppProps) {
       searchQuery={searchQuery}
       onSearchChange={handleSearchChange}
       onOpenAddBook={() => setAddBookOpen(true)}
+      onOpenLogSession={() => handleOpenLogSession(null)}
       isDark={isDark}
       onToggleTheme={toggleTheme}
       apiHealthy={healthy}
@@ -740,6 +842,7 @@ export function App({ client = defaultApiClient }: AppProps) {
                   onSelectBook={setSelectedBook}
                   onQuickStatusChange={handleQuickStatusChange}
                   onQuickRatingChange={handleQuickRatingChange}
+                  onLogSession={handleOpenLogSession}
                 />
               ) : (
                 <BookTable
@@ -751,6 +854,7 @@ export function App({ client = defaultApiClient }: AppProps) {
                   onSelectBook={setSelectedBook}
                   onQuickStatusChange={handleQuickStatusChange}
                   onQuickRatingChange={handleQuickRatingChange}
+                  onLogSession={handleOpenLogSession}
                 />
               )}
 
@@ -793,19 +897,37 @@ export function App({ client = defaultApiClient }: AppProps) {
       {/* Edition & Reading Record Detail Drawer */}
       <BookDetailDrawer
         book={selectedBook}
+        client={client}
+        sessionsRefreshKey={sessionsRefreshKey}
         onClose={() => setSelectedBook(null)}
         onSave={handleDrawerSave}
         onSaveEdition={handleDrawerSaveEdition}
         onDelete={handleDrawerDelete}
+        onOpenLogSession={handleOpenLogSession}
+        onSessionDeleted={handleDrawerSessionDeleted}
       />
 
       {/* Add Book Modal (ISBN lookup + Manual / No-ISBN entry) */}
       <AddBookModal
         open={addBookOpen}
         client={client}
-        defaultStatus={sectionToStatus(activeSection) ?? "to_read"}
-        onClose={() => setAddBookOpen(false)}
+        defaultStatus={addBookForSession ? "reading" : (sectionToStatus(activeSection) ?? "to_read")}
+        contextNotice={
+          addBookForSession ? "After adding this book, you'll return to Log Session." : null
+        }
+        onClose={handleAddBookClose}
         onBookAdded={handleBookAdded}
+      />
+
+      {/* Unified Log Reading Session Modal */}
+      <LogSessionModal
+        open={logSessionOpen}
+        client={client}
+        initialBook={logSessionInitialBook}
+        onClose={() => setLogSessionOpen(false)}
+        onRequestAddNewBook={handleRequestAddNewBookFromSession}
+        onSessionLogged={handleSessionLogged}
+        onMarkCompleted={handleMarkCompletedFromSession}
       />
 
       {/* Feedback & Rollback Toast */}

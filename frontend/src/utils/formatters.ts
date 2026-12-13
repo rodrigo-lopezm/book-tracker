@@ -150,3 +150,86 @@ export function formatRatingOutOfFive(rating: number): string {
 export function formatAverageStars(averageRating: number): string {
   return (averageRating / 2).toFixed(2).replace(/0$/, "");
 }
+
+export function formatProgressSummary(
+  book: BookResponse,
+  progress: {
+    session_count: number;
+    latest_page: number | null;
+    latest_chapter: string | null;
+    total_pages_logged: number;
+    total_minutes_logged: number;
+    progress_percent: number | null;
+  },
+): string {
+  const parts: string[] = [];
+  if (book.format === "audiobook") {
+    if (progress.total_minutes_logged > 0) {
+      parts.push(
+        book.duration_minutes !== null
+          ? `${formatDuration(progress.total_minutes_logged)} / ${formatDuration(book.duration_minutes)}`
+          : formatDuration(progress.total_minutes_logged),
+      );
+    }
+  } else if (progress.latest_page !== null) {
+    parts.push(
+      book.page_count !== null
+        ? `p. ${progress.latest_page} / ${book.page_count}`
+        : `p. ${progress.latest_page}`,
+    );
+  } else if (progress.total_pages_logged > 0) {
+    parts.push(
+      book.page_count !== null
+        ? `${progress.total_pages_logged} / ${book.page_count} pp.`
+        : `${progress.total_pages_logged} pp. logged`,
+    );
+  } else if (progress.total_minutes_logged > 0) {
+    parts.push(formatDuration(progress.total_minutes_logged));
+  }
+
+  if (progress.progress_percent !== null) {
+    parts.push(`${Math.round(progress.progress_percent)}%`);
+  } else if (parts.length === 0 && progress.latest_chapter) {
+    parts.push(progress.latest_chapter);
+  } else if (parts.length === 0) {
+    parts.push(
+      `${progress.session_count} ${progress.session_count === 1 ? "session" : "sessions"}`,
+    );
+  }
+
+  return parts.join(" · ");
+}
+
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+/** Formats an ISO YYYY-MM-DD session date as a readable editorial date (e.g., "Dec 13, 2026"). */
+export function formatSessionDate(isoDate: string | null | undefined): string {
+  if (!isoDate) {
+    return "—";
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+  if (!match) {
+    return isoDate;
+  }
+  const year = Number(match[1]);
+  const monthIndex = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const monthLabel = SHORT_MONTHS[monthIndex];
+  if (!monthLabel || day < 1 || day > 31) {
+    return isoDate;
+  }
+  return `${monthLabel} ${day}, ${year}`;
+}

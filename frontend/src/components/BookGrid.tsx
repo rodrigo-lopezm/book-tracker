@@ -6,6 +6,7 @@ import {
   STATUS_OPTIONS,
   formatAuthors,
   formatLengthBadge,
+  formatProgressSummary,
 } from "../utils/formatters";
 import { BookCover } from "./BookCover";
 import { StarRating } from "./StarRating";
@@ -16,6 +17,7 @@ export interface BookGridProps {
   onSelectBook: (book: UserBookResponse) => void;
   onQuickStatusChange: (book: UserBookResponse, status: ReadingStatus) => void;
   onQuickRatingChange: (book: UserBookResponse, rating: number | null) => void;
+  onLogSession?: (book: UserBookResponse) => void;
 }
 
 const STATUS_BADGE_CLASSES: Record<ReadingStatus, string> = {
@@ -35,6 +37,7 @@ export function BookGrid({
   onSelectBook,
   onQuickStatusChange,
   onQuickRatingChange,
+  onLogSession,
 }: BookGridProps) {
   return (
     <div
@@ -51,6 +54,8 @@ export function BookGrid({
         if (lengthBadge) {
           overlayParts.push(lengthBadge);
         }
+        const progress = item.progress ?? null;
+        const progressSummary = progress ? formatProgressSummary(item.book, progress) : null;
 
         return (
           <article
@@ -125,6 +130,50 @@ export function BookGrid({
                     </span>
                   )}
                 </div>
+
+                {/* Compact Reading Progress & Quick "+ Session" Shortcut */}
+                {item.status === "reading" && (
+                  <div className="mt-gutter-xs pt-gutter-xs flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums truncate">
+                        {progressSummary ?? "No sessions yet"}
+                      </span>
+                      {onLogSession && (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onLogSession(item);
+                          }}
+                          aria-label={`Log session for ${item.book.title}`}
+                          className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-sm transition-colors duration-state-change"
+                        >
+                          <span aria-hidden="true" className="material-symbols-outlined text-[14px]">
+                            add
+                          </span>
+                          <span>Session</span>
+                        </button>
+                      )}
+                    </div>
+                    {progress && progress.progress_percent !== null && (
+                      <div
+                        role="progressbar"
+                        aria-label={`Reading progress for ${item.book.title}`}
+                        aria-valuenow={Math.round(progress.progress_percent)}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        className="h-1.5 w-full rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden"
+                      >
+                        <div
+                          className="h-full rounded-full bg-light-primary dark:bg-dark-primary transition-all"
+                          style={{
+                            width: `${Math.min(100, Math.max(0, progress.progress_percent))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Inline Controls Footer */}

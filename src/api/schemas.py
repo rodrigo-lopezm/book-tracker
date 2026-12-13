@@ -25,6 +25,8 @@ from src.core.models import (
     BookFormat,
     CatalogSource,
     LiteraryForm,
+    ReadingProgress,
+    ReadingSession,
     ReadingStatus,
     UserBook,
     Work,
@@ -32,14 +34,20 @@ from src.core.models import (
 )
 from src.core.validators import (
     validate_book_format,
+    validate_current_page,
     validate_duration_minutes,
     validate_literary_form,
     validate_optional_isbn,
     validate_page_count,
+    validate_pages_read,
     validate_rating,
     validate_read_date,
+    validate_reading_session_fields,
     validate_reading_status,
     validate_rereads,
+    validate_session_chapter,
+    validate_session_date,
+    validate_session_notes,
 )
 
 T = TypeVar("T")
@@ -156,6 +164,54 @@ class BookResponse(BaseModel):
         )
 
 
+class ReadingProgressResponse(BaseModel):
+    session_count: int = 0
+    latest_page: int | None = None
+    latest_chapter: str | None = None
+    total_pages_logged: int = 0
+    total_minutes_logged: int = 0
+    last_session_date: str | None = None
+    progress_percent: float | None = None
+
+    @classmethod
+    def from_domain(cls, progress: ReadingProgress) -> ReadingProgressResponse:
+        return cls(
+            session_count=progress.session_count,
+            latest_page=progress.latest_page,
+            latest_chapter=progress.latest_chapter,
+            total_pages_logged=progress.total_pages_logged,
+            total_minutes_logged=progress.total_minutes_logged,
+            last_session_date=progress.last_session_date,
+            progress_percent=progress.progress_percent,
+        )
+
+
+class ReadingSessionResponse(BaseModel):
+    id: int
+    user_book_id: int
+    session_date: str
+    pages_read: int | None = None
+    current_page: int | None = None
+    duration_minutes: int | None = None
+    current_chapter: str | None = None
+    notes: str | None = None
+    created_at: str | None = None
+
+    @classmethod
+    def from_domain(cls, session: ReadingSession) -> ReadingSessionResponse:
+        return cls(
+            id=session.id,
+            user_book_id=session.user_book_id,
+            session_date=session.session_date,
+            pages_read=session.pages_read,
+            current_page=session.current_page,
+            duration_minutes=session.duration_minutes,
+            current_chapter=session.current_chapter,
+            notes=session.notes,
+            created_at=session.created_at,
+        )
+
+
 class UserBookResponse(BaseModel):
     id: int
     user_id: str
@@ -165,6 +221,7 @@ class UserBookResponse(BaseModel):
     rereads: int = 0
     notes: str | None = None
     read_date: str | None = None
+    progress: ReadingProgressResponse | None = None
 
     @classmethod
     def from_domain(cls, user_book: UserBook) -> UserBookResponse:
@@ -177,7 +234,77 @@ class UserBookResponse(BaseModel):
             rereads=user_book.rereads,
             notes=user_book.notes,
             read_date=user_book.read_date,
+            progress=(
+                ReadingProgressResponse.from_domain(user_book.progress)
+                if user_book.progress is not None
+                else None
+            ),
         )
+
+
+class ReadingSessionsListResponse(BaseModel):
+    items: list[ReadingSessionResponse] = Field(default_factory=list)
+    progress: ReadingProgressResponse
+
+
+class ReadingSessionCreateResponse(BaseModel):
+    session: ReadingSessionResponse
+    record: UserBookResponse
+
+
+class CreateReadingSessionRequest(BaseModel):
+    """Payload to log a single reading session for a tracked book."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_date: str
+    pages_read: int | None = None
+    current_page: int | None = None
+    duration_minutes: int | None = None
+    current_chapter: str | None = None
+    notes: str | None = None
+
+    @field_validator("session_date", mode="before")
+    @classmethod
+    def _check_session_date(cls, value: object) -> str:
+        return validate_session_date(value)  # type: ignore[arg-type]
+
+    @field_validator("pages_read", mode="before")
+    @classmethod
+    def _check_pages_read(cls, value: object) -> int | None:
+        return validate_pages_read(value)  # type: ignore[arg-type]
+
+    @field_validator("current_page", mode="before")
+    @classmethod
+    def _check_current_page(cls, value: object) -> int | None:
+        return validate_current_page(value)  # type: ignore[arg-type]
+
+    @field_validator("duration_minutes", mode="before")
+    @classmethod
+    def _check_duration_minutes(cls, value: object) -> int | None:
+        return validate_duration_minutes(value)  # type: ignore[arg-type]
+
+    @field_validator("current_chapter", mode="before")
+    @classmethod
+    def _check_current_chapter(cls, value: object) -> str | None:
+        return validate_session_chapter(value)  # type: ignore[arg-type]
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def _check_notes(cls, value: object) -> str | None:
+        return validate_session_notes(value)  # type: ignore[arg-type]
+
+    @model_validator(mode="after")
+    def _check_non_empty_session(self) -> CreateReadingSessionRequest:
+        validate_reading_session_fields(
+            session_date=self.session_date,
+            pages_read=self.pages_read,
+            current_page=self.current_page,
+            duration_minutes=self.duration_minutes,
+            current_chapter=self.current_chapter,
+            notes=self.notes,
+        )
+        return self
 
 
 class BookLookupResponse(BaseModel):

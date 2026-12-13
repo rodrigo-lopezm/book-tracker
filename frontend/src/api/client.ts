@@ -5,6 +5,7 @@ import type {
   AnalyticsQueryParams,
   BookLookupResponse,
   BookResponse,
+  CreateReadingSessionRequest,
   HealthResponse,
   LinkEditionWorkRequest,
   ListBooksParams,
@@ -14,6 +15,8 @@ import type {
   PaginationParams,
   PatchBookEditionRequest,
   PatchUserBookRequest,
+  ReadingSessionCreateResponse,
+  ReadingSessionsListResponse,
   TrackBookRequest,
   UpdateUserBookRequest,
   UserBookResponse,
@@ -269,6 +272,40 @@ export class BookTrackerApiClient {
   deleteBookRecord(recordId: number, signal?: AbortSignal): Promise<void> {
     return this.request<void>(
       `/api/books/records/${recordId}`,
+      { method: "DELETE", signal },
+      true,
+    );
+  }
+
+  listReadingSessions(
+    recordId: number,
+    signal?: AbortSignal,
+  ): Promise<ReadingSessionsListResponse> {
+    return this.request<ReadingSessionsListResponse>(`/api/books/records/${recordId}/sessions`, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  createReadingSession(
+    recordId: number,
+    payload: CreateReadingSessionRequest,
+    signal?: AbortSignal,
+  ): Promise<ReadingSessionCreateResponse> {
+    return this.request<ReadingSessionCreateResponse>(`/api/books/records/${recordId}/sessions`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  deleteReadingSession(
+    recordId: number,
+    sessionId: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.request<void>(
+      `/api/books/records/${recordId}/sessions/${sessionId}`,
       { method: "DELETE", signal },
       true,
     );

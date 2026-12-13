@@ -8,10 +8,15 @@ from src.api.dependencies import get_current_user_id, get_external_provider, get
 from src.api.schemas import (
     BookLookupResponse,
     BookResponse,
+    CreateReadingSessionRequest,
     LinkEditionWorkRequest,
     PaginatedResponse,
     PatchBookEditionRequest,
     PatchUserBookRequest,
+    ReadingProgressResponse,
+    ReadingSessionCreateResponse,
+    ReadingSessionResponse,
+    ReadingSessionsListResponse,
     TrackBookRequest,
     UpdateUserBookRequest,
     UserBookResponse,
@@ -41,6 +46,7 @@ RepositoryDep = Annotated[BookRepository, Depends(get_repository)]
 ProviderDep = Annotated[BookProvider, Depends(get_external_provider)]
 UserIdDep = Annotated[str, Depends(get_current_user_id)]
 RecordIdPath = Annotated[int, Path(ge=1)]
+SessionIdPath = Annotated[int, Path(ge=1)]
 
 
 def _require_valid_isbn(isbn: str) -> str:
@@ -287,6 +293,82 @@ def delete_book_record(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Tracked book record {record_id} not found.",
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/records/{record_id}/sessions", response_model=ReadingSessionsListResponse)
+def list_book_sessions(
+    record_id: RecordIdPath,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> ReadingSessionsListResponse:
+    result = repository.list_reading_sessions(user_id, record_id)
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    sessions, record = result
+    progress = (
+        ReadingProgressResponse.from_domain(record.progress)
+        if record.progress is not None
+        else ReadingProgressResponse()
+    )
+    return ReadingSessionsListResponse(
+        items=[ReadingSessionResponse.from_domain(session) for session in sessions],
+        progress=progress,
+    )
+
+
+@router.post(
+    "/records/{record_id}/sessions",
+    response_model=ReadingSessionCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_book_session(
+    record_id: RecordIdPath,
+    payload: CreateReadingSessionRequest,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> ReadingSessionCreateResponse:
+    result = repository.add_reading_session(
+        user_id,
+        record_id,
+        session_date=payload.session_date,
+        pages_read=payload.pages_read,
+        current_page=payload.current_page,
+        duration_minutes=payload.duration_minutes,
+        current_chapter=payload.current_chapter,
+        notes=payload.notes,
+    )
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    session, updated_record = result
+    return ReadingSessionCreateResponse(
+        session=ReadingSessionResponse.from_domain(session),
+        record=UserBookResponse.from_domain(updated_record),
+    )
+
+
+@router.delete(
+    "/records/{record_id}/sessions/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_book_session(
+    record_id: RecordIdPath,
+    session_id: SessionIdPath,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> Response:
+    deleted = repository.delete_reading_session(user_id, record_id, session_id)
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Reading session {session_id} not found for record {record_id}.",
         )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
