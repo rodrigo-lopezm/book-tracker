@@ -72,7 +72,7 @@ export function BookTable({
                   key={col.field}
                   scope="col"
                   aria-sort={ariaSort}
-                  className={`px-gutter-md py-gutter-sm font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap ${col.hideClass ?? ""} ${
+                  className={`px-3 xl:px-gutter-md py-gutter-sm font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap ${col.hideClass ?? ""} ${
                     col.align === "right" ? "text-right" : "text-left"
                   }`}
                 >
@@ -98,7 +98,7 @@ export function BookTable({
                 </th>
               );
             })}
-            <th scope="col" className="px-gutter-md py-gutter-sm text-right">
+            <th scope="col" className="px-3 xl:px-gutter-md py-gutter-sm text-right">
               <span className="sr-only">Actions</span>
             </th>
           </tr>
@@ -115,7 +115,7 @@ export function BookTable({
                 className="hover:bg-light-surface-container-low/70 dark:hover:bg-dark-surface-container/70 transition-colors duration-state-change"
               >
                 {/* Title + compact cover */}
-                <td className="px-gutter-md py-gutter-sm max-w-xs">
+                <td className="px-3 xl:px-gutter-md py-gutter-sm max-w-[240px] xl:max-w-xs">
                   <button
                     type="button"
                     onClick={() => onSelectBook(item)}
@@ -146,12 +146,12 @@ export function BookTable({
                 </td>
 
                 {/* Author */}
-                <td className="hidden md:table-cell px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-[200px] truncate">
+                <td className="hidden md:table-cell px-3 xl:px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-[160px] xl:max-w-[200px] truncate">
                   {formatAuthors(item.book.authors)}
                 </td>
 
                 {/* Inline Status */}
-                <td className="px-gutter-md py-gutter-sm whitespace-nowrap">
+                <td className="px-3 xl:px-gutter-md py-gutter-sm whitespace-nowrap">
                   <select
                     aria-label={`Reading status for ${item.book.title}`}
                     value={item.status}
@@ -171,7 +171,7 @@ export function BookTable({
                 </td>
 
                 {/* Inline Rating */}
-                <td className="px-gutter-md py-gutter-sm whitespace-nowrap w-[140px] min-w-[140px]">
+                <td className="px-3 xl:px-gutter-md py-gutter-sm whitespace-nowrap w-[140px] min-w-[140px]">
                   <StarRating
                     value={item.rating}
                     disabled={isPending}
@@ -181,22 +181,22 @@ export function BookTable({
                 </td>
 
                 {/* Rereads */}
-                <td className="hidden lg:table-cell px-gutter-md py-gutter-sm text-right font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                <td className="hidden lg:table-cell px-3 xl:px-gutter-md py-gutter-sm text-right font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
                   {item.rereads}
                 </td>
 
                 {/* Read Date */}
-                <td className="hidden xl:table-cell px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums whitespace-nowrap">
+                <td className="hidden xl:table-cell px-3 xl:px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums whitespace-nowrap">
                   {item.read_date ?? "—"}
                 </td>
 
                 {/* Published */}
-                <td className="hidden xl:table-cell px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums whitespace-nowrap">
+                <td className="hidden xl:table-cell px-3 xl:px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums whitespace-nowrap">
                   {item.book.publish_date ?? "—"}
                 </td>
 
                 {/* Open Details */}
-                <td className="px-gutter-md py-gutter-sm text-right whitespace-nowrap">
+                <td className="px-3 xl:px-gutter-md py-gutter-sm text-right whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => onSelectBook(item)}

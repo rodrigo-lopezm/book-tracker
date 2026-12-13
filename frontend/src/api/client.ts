@@ -1,5 +1,8 @@
 import { resolveApiBaseUrl } from "../config";
 import type {
+  AnalyticsAdvancedResponse,
+  AnalyticsOverviewResponse,
+  AnalyticsQueryParams,
   BookLookupResponse,
   BookResponse,
   HealthResponse,
@@ -310,6 +313,34 @@ export class BookTrackerApiClient {
     return this.request<WorkResponse>("/api/works/merge", {
       method: "POST",
       body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  getAnalyticsOverview(
+    params: AnalyticsQueryParams = {},
+    signal?: AbortSignal,
+  ): Promise<AnalyticsOverviewResponse> {
+    const query = buildQueryString({
+      year: params.year,
+      top_n: params.top_n,
+    });
+    return this.request<AnalyticsOverviewResponse>(`/api/analytics/overview${query}`, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  getAnalyticsAdvanced(
+    params: AnalyticsQueryParams = {},
+    signal?: AbortSignal,
+  ): Promise<AnalyticsAdvancedResponse> {
+    const query = buildQueryString({
+      year: params.year,
+      top_n: params.top_n,
+    });
+    return this.request<AnalyticsAdvancedResponse>(`/api/analytics/advanced${query}`, {
+      method: "GET",
       signal,
     });
   }

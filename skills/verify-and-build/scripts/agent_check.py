@@ -76,8 +76,10 @@ def main() -> int:
         SRC / "api" / "dependencies.py",
         SRC / "api" / "schemas.py",
         SRC / "api" / "security.py",
+        SRC / "api" / "routes" / "analytics.py",
         SRC / "api" / "routes" / "books.py",
         SRC / "api" / "routes" / "works.py",
+        SRC / "core" / "analytics.py",
         SRC / "core" / "errors.py",
         SRC / "core" / "interfaces.py",
         SRC / "core" / "models.py",
@@ -108,12 +110,13 @@ def main() -> int:
             sys.executable,
             "-c",
             (
-                "import src.core.errors, src.core.interfaces, src.core.models, src.core.utils, "
-                "src.core.normalizers, src.core.providers, src.core.validators, "
-                "src.infrastructure.database, src.infrastructure.factory, "
+                "import src.core.analytics, src.core.errors, src.core.interfaces, "
+                "src.core.models, src.core.utils, src.core.normalizers, src.core.providers, "
+                "src.core.validators, src.infrastructure.database, src.infrastructure.factory, "
                 "src.infrastructure.google_books, src.infrastructure.open_library, "
                 "src.infrastructure.postgres, src.api.app, src.api.dependencies, "
-                "src.api.schemas, src.api.security, src.api.routes.books, src.api.routes.works; "
+                "src.api.schemas, src.api.security, src.api.routes.analytics, "
+                "src.api.routes.books, src.api.routes.works; "
                 "print('All core, infrastructure, and API modules imported successfully.')"
             ),
         ],

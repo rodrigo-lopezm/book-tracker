@@ -6,6 +6,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
 
+from src.core.analytics import AnalyticsEntry
 from src.core.interfaces import (
     DEFAULT_PAGE_LIMIT,
     MAX_PAGE_LIMIT,
@@ -315,6 +316,28 @@ SELECT id, external_key, match_key, canonical_title, authors, genres,
 FROM works
 """
 
+_ANALYTICS_ENTRY_SELECT = """
+SELECT user_books.id AS user_book_id,
+       user_books.status,
+       user_books.rating,
+       user_books.rereads,
+       user_books.read_date,
+       books_catalog.work_id AS work_id,
+       COALESCE(works.canonical_title, books_catalog.title) AS work_title,
+       works.authors AS work_authors,
+       books_catalog.authors AS book_authors,
+       works.genres AS work_genres,
+       books_catalog.genres AS book_genres,
+       works.literary_form AS work_literary_form,
+       books_catalog.format AS book_format,
+       books_catalog.page_count,
+       books_catalog.duration_minutes,
+       books_catalog.language
+FROM user_books
+JOIN books_catalog ON books_catalog.id = user_books.book_id
+LEFT JOIN works ON works.id = books_catalog.work_id
+"""
+
 
 def _decode_authors(value: str | list[object]) -> list[str | None]:
     authors = json.loads(value) if isinstance(value, str) else value
@@ -387,6 +410,50 @@ def _user_book_from_row(row: sqlite3.Row | Mapping[str, Any]) -> UserBook:
         rereads=validate_rereads(row["rereads"]),
         notes=row["notes"],
         read_date=row["read_date"],
+    )
+
+
+def _analytics_entry_from_row(row: sqlite3.Row | Mapping[str, Any]) -> AnalyticsEntry:
+    raw_work_authors = _row_get(row, "work_authors")
+    decoded_work_authors = (
+        [a for a in _decode_authors(raw_work_authors) if isinstance(a, str) and a]
+        if raw_work_authors is not None
+        else []
+    )
+    if not decoded_work_authors:
+        raw_book_authors = _row_get(row, "book_authors")
+        decoded_work_authors = (
+            [a for a in _decode_authors(raw_book_authors) if isinstance(a, str) and a]
+            if raw_book_authors is not None
+            else []
+        )
+
+    raw_work_genres = _row_get(row, "work_genres")
+    decoded_work_genres = _decode_genres(raw_work_genres) or []
+    if not decoded_work_genres:
+        raw_book_genres = _row_get(row, "book_genres")
+        decoded_work_genres = _decode_genres(raw_book_genres) or []
+
+    raw_work_id = _row_get(row, "work_id")
+    work_id = int(raw_work_id) if raw_work_id is not None else None
+    raw_pages = _row_get(row, "page_count")
+    raw_duration = _row_get(row, "duration_minutes")
+
+    return AnalyticsEntry(
+        record_id=int(row["user_book_id"]),
+        status=validate_reading_status(row["status"]),
+        rating=validate_rating(row["rating"]),
+        rereads=validate_rereads(row["rereads"]),
+        read_date=row["read_date"],
+        work_id=work_id,
+        work_title=str(_row_get(row, "work_title") or ""),
+        work_authors=decoded_work_authors,
+        work_genres=decoded_work_genres,
+        work_literary_form=_row_get(row, "work_literary_form"),
+        book_format=_row_get(row, "book_format"),
+        page_count=int(raw_pages) if raw_pages is not None else None,
+        duration_minutes=int(raw_duration) if raw_duration is not None else None,
+        language=_row_get(row, "language"),
     )
 
 
@@ -2297,6 +2364,14 @@ class SQLiteBookRepository:
             (fts_query,),
         ).fetchall()
         return [_book_from_row(row) for row in rows]
+
+    def list_user_analytics_entries(self, user_id: str) -> list[AnalyticsEntry]:
+        clean_user_id = _validate_user_id(user_id)
+        rows = self._connection.execute(
+            f"{_ANALYTICS_ENTRY_SELECT} WHERE user_books.user_id = ? ORDER BY user_books.id ASC",
+            (clean_user_id,),
+        ).fetchall()
+        return [_analytics_entry_from_row(row) for row in rows]
 
 
 class CachedBookProvider(BookProvider):

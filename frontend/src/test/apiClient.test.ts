@@ -300,5 +300,66 @@ describe("BookTrackerApiClient", () => {
     expect(second.created).toBe(false);
     expect(second.record.rating).toBe(8);
   });
+
+  it("serializes optional year and top_n params for analytics overview and advanced endpoints", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          available_years: [2025],
+          selected_year: 2025,
+          kpis: {
+            total_tracked_editions: 1,
+            distinct_works: 1,
+            completed_editions: 1,
+            completed_works: 1,
+            currently_reading: 0,
+            to_read: 0,
+            abandoned: 0,
+            total_rereads: 0,
+            total_reads_including_rereads: 1,
+            rated_count: 1,
+            average_rating: 9,
+            total_pages_read: 412,
+            total_audio_minutes: 0,
+          },
+          status_breakdown: [],
+          rating_distribution: [],
+          unrated_count: 0,
+          top_genres: [],
+          top_authors: [],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          available_years: [2025],
+          selected_year: null,
+          monthly_pace: [],
+          undated_completed_count: 0,
+          year_only_completed_count: 0,
+          yearly_pace: [],
+          format_breakdown: [],
+          literary_form_breakdown: [],
+          language_breakdown: [],
+          reread_highlights: [],
+          genre_rating_insights: [],
+        }),
+      );
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    const overview = await client.getAnalyticsOverview({ year: 2025, top_n: 5 });
+    expect(overview.selected_year).toBe(2025);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "http://localhost:8000/api/analytics/overview?year=2025&top_n=5",
+    );
+
+    const advanced = await client.getAnalyticsAdvanced();
+    expect(advanced.available_years).toEqual([2025]);
+    expect(fetchMock.mock.calls[1][0]).toBe("http://localhost:8000/api/analytics/advanced");
+  });
 });
 

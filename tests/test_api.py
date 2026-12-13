@@ -1577,3 +1577,162 @@ def test_api_works_endpoints_isolate_private_manual_editions() -> None:
             assert bob_rankings.json()["items"][0]["edition_count"] == 1
     finally:
         repository.close()
+
+
+def test_api_analytics_overview_advanced_year_filter_and_user_isolation() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    provider = StubBookProvider(
+        {
+            DUNE_ISBN13: Book(
+                isbn=DUNE_ISBN13,
+                title="Dune",
+                authors=["Frank Herbert"],
+                genres=["Science Fiction"],
+                publish_date="1965",
+                work_id="/works/OL893415W",
+                literary_form="novel",
+                format="paperback",
+                page_count=412,
+                language="en",
+                source="open_library",
+            )
+        }
+    )
+    active_user = {"id": "alice"}
+    app = create_app(ApiSecurityConfig(rate_limit_enabled=False))
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_external_provider] = lambda: provider
+    app.dependency_overrides[get_current_user_id] = lambda: active_user["id"]
+
+    try:
+        with TestClient(app) as client:
+            # Empty library returns clean zeroes
+            empty_overview = client.get("/api/analytics/overview")
+            assert empty_overview.status_code == 200
+            assert empty_overview.json()["kpis"]["total_tracked_editions"] == 0
+            assert empty_overview.json()["available_years"] == []
+
+            empty_advanced = client.get("/api/analytics/advanced")
+            assert empty_advanced.status_code == 200
+            assert empty_advanced.json()["monthly_pace"] == []
+            assert empty_advanced.json()["yearly_pace"] == []
+
+            # Alice tracks public Dune paperback + a private audiobook edition of Dune + 2024 zine
+            assert (
+                client.post(
+                    "/api/books",
+                    json={
+                        "isbn": DUNE_ISBN13,
+                        "status": "completed",
+                        "rating": 10,
+                        "rereads": 2,
+                        "read_date": "2025-03-14",
+                    },
+                ).status_code
+                == 201
+            )
+            assert (
+                client.post(
+                    "/api/books",
+                    json={
+                        "title": "Dune",
+                        "authors": ["Frank Herbert"],
+                        "genres": ["Science Fiction"],
+                        "literary_form": "novel",
+                        "format": "audiobook",
+                        "duration_minutes": 1260,
+                        "language": "en",
+                        "status": "completed",
+                        "rating": 8,
+                        "read_date": "2025",
+                    },
+                ).status_code
+                == 201
+            )
+            assert (
+                client.post(
+                    "/api/books",
+                    json={
+                        "title": "Indie Essay",
+                        "authors": ["Ada Lovelace"],
+                        "genres": ["Technology"],
+                        "literary_form": "essay",
+                        "format": "ebook",
+                        "page_count": 120,
+                        "language": "es",
+                        "status": "completed",
+                        "rating": 9,
+                        "read_date": "2024-11-05",
+                    },
+                ).status_code
+                == 201
+            )
+
+            # Bob tracks nothing -> must see zero analytics (strict user isolation)
+            active_user["id"] = "bob"
+            bob_overview = client.get("/api/analytics/overview")
+            assert bob_overview.status_code == 200
+            assert bob_overview.json()["kpis"]["total_tracked_editions"] == 0
+            bob_advanced = client.get("/api/analytics/advanced")
+            assert bob_advanced.status_code == 200
+            assert bob_advanced.json()["yearly_pace"] == []
+
+            # Alice All-Time Overview
+            active_user["id"] = "alice"
+            overview = client.get("/api/analytics/overview")
+            assert overview.status_code == 200
+            ov = overview.json()
+            assert ov["available_years"] == [2025, 2024]
+            assert ov["selected_year"] is None
+            assert ov["kpis"]["total_tracked_editions"] == 3
+            assert ov["kpis"]["distinct_works"] == 2
+            assert ov["kpis"]["completed_editions"] == 3
+            assert ov["kpis"]["completed_works"] == 2
+            assert ov["kpis"]["total_rereads"] == 2
+            assert ov["kpis"]["total_reads_including_rereads"] == 5
+            assert ov["kpis"]["total_pages_read"] == 532
+            assert ov["kpis"]["total_audio_minutes"] == 1260
+
+            # Alice 2025-filtered Advanced
+            advanced = client.get("/api/analytics/advanced", params={"year": 2025, "top_n": 5})
+            assert advanced.status_code == 200
+            adv = advanced.json()
+            assert adv["selected_year"] == 2025
+            assert adv["available_years"] == [2025, 2024]
+            assert len(adv["monthly_pace"]) == 12
+            assert adv["monthly_pace"][2] == {
+                "month": "2025-03",
+                "completed_editions": 1,
+                "pages_read": 412,
+                "audio_minutes": 0,
+            }
+            assert adv["year_only_completed_count"] == 1
+            assert adv["undated_completed_count"] == 0
+            assert [pt["year"] for pt in adv["yearly_pace"]] == [2024, 2025]
+            assert adv["reread_highlights"][0]["title"] == "Dune"
+            assert adv["reread_highlights"][0]["total_rereads"] == 2
+
+            # Invalid query parameters return 422
+            assert client.get("/api/analytics/overview", params={"year": 99}).status_code == 422
+            assert client.get("/api/analytics/advanced", params={"top_n": 0}).status_code == 422
+            assert client.get("/api/analytics/advanced", params={"top_n": 99}).status_code == 422
+    finally:
+        repository.close()
+
+
+def test_api_analytics_respects_read_rate_limit() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    app = create_app(
+        ApiSecurityConfig(
+            rate_limit_enabled=True,
+            rate_limit_default="1/minute",
+            rate_limit_write="5/minute",
+        )
+    )
+    app.dependency_overrides[get_repository] = lambda: repository
+    try:
+        with TestClient(app) as client:
+            assert client.get("/api/analytics/overview").status_code == 200
+            assert client.get("/api/analytics/advanced").status_code == 429
+    finally:
+        repository.close()

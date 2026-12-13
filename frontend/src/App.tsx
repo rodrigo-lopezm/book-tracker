@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, BookTrackerApiClient, apiClient as defaultApiClient } from "./api/client";
 import { AddBookModal } from "./components/AddBookModal";
+import { AnalyticsView } from "./components/AnalyticsView";
 import { AppShell, type NavSection } from "./components/AppShell";
 import { BookDetailDrawer } from "./components/BookDetailDrawer";
 import { BookGrid } from "./components/BookGrid";
@@ -45,7 +46,10 @@ const SORT_FIELDS: readonly UserBookSortField[] = [
   "created_at",
 ] as const;
 
-const SECTION_HEADINGS: Record<Exclude<NavSection, "works">, { title: string; subtitle: string }> =
+const SECTION_HEADINGS: Record<
+  Exclude<NavSection, "works" | "analytics">,
+  { title: string; subtitle: string }
+> =
   {
     library: {
       title: "My Library",
@@ -112,6 +116,7 @@ export function App({ client = defaultApiClient }: AppProps) {
   const [filters, setFilters] = useState<LibraryFilters>(EMPTY_LIBRARY_FILTERS);
   const [debouncedAuthor, setDebouncedAuthor] = useState("");
   const [addBookOpen, setAddBookOpen] = useState(false);
+  const [analyticsRefreshKey, setAnalyticsRefreshKey] = useState(0);
 
   const [healthy, setHealthy] = useState<boolean | null>(null);
   const [books, setBooks] = useState<UserBookResponse[]>([]);
@@ -257,7 +262,7 @@ export function App({ client = defaultApiClient }: AppProps) {
   );
 
   useEffect(() => {
-    if (activeSection === "works") {
+    if (activeSection === "works" || activeSection === "analytics") {
       libraryAbortRef.current?.abort();
       if (healthyRef.current === true) {
         return;
@@ -293,7 +298,7 @@ export function App({ client = defaultApiClient }: AppProps) {
   const handleSearchChange = useCallback(
     (value: string) => {
       setSearchQuery(value);
-      if (value.trim().length > 0 && activeSection === "works") {
+      if (value.trim().length > 0 && (activeSection === "works" || activeSection === "analytics")) {
         setActiveSection("library");
         setOffset(0);
       }
@@ -454,7 +459,9 @@ export function App({ client = defaultApiClient }: AppProps) {
           ? `Updated "${record.book.title}" in your library.`
           : `Added "${record.book.title}" to your library.`,
       );
-      if (activeSection === "works") {
+      if (activeSection === "analytics") {
+        setAnalyticsRefreshKey((prev) => prev + 1);
+      } else if (activeSection === "works") {
         setActiveSection("library");
         setOffset(0);
       } else if (offset !== 0) {
@@ -469,7 +476,9 @@ export function App({ client = defaultApiClient }: AppProps) {
   const hasPrev = offset > 0;
   const hasNext = totalBooks !== null && offset + books.length < totalBooks;
   const currentHeading =
-    activeSection === "works" ? null : SECTION_HEADINGS[activeSection];
+    activeSection === "works" || activeSection === "analytics"
+      ? null
+      : SECTION_HEADINGS[activeSection];
   const activeFilterCount = countActiveFilters(
     filters,
     activeSection === "library",
@@ -490,6 +499,12 @@ export function App({ client = defaultApiClient }: AppProps) {
     >
       {activeSection === "works" ? (
         <WorksView client={client} />
+      ) : activeSection === "analytics" ? (
+        <AnalyticsView
+          client={client}
+          refreshKey={analyticsRefreshKey}
+          onOpenAddBook={() => setAddBookOpen(true)}
+        />
       ) : (
         <div className="flex flex-col gap-gutter-lg">
           {/* Header & View Toolbar */}

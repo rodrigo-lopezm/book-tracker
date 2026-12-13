@@ -72,9 +72,17 @@ This document merges the original milestones from `context.md` with the long-ter
 
 ---
 
-## Milestone 7: Analytics, Security, Deployment & GDPR
-**Goal:** Publish the official hosted instance safely and sustainably alongside self-hosting docs.
-- [ ] **7.1 — User Authentication & Sessions:** Implement **Argon2** password hashing and JWT sessions in `HttpOnly` + `Secure` + `SameSite` cookies (and/or OAuth with GitHub/Google), scoping all API operations to the authenticated user.
-- [ ] **7.2 — Reading Analytics Dashboard:** Build work- and edition-level analytics (top authors, genre breakdown, monthly/yearly pace, rereads, and rankings).
-- [ ] **7.3 — Cloud Quotas & Legal/GDPR Compliance:** Add environment-driven quotas (active only when `OFFICIAL_CLOUD_MODE=true`; unrestricted for personal self-hosting), self-host frontend fonts/icons locally (removing Google Fonts CDN requests for EU GDPR and offline LAN self-hosting), and complete Spain/EU legal compliance (`docs/LEGAL_GDPR.md`, cookie consent banner, Privacy Policy, GDPR/ARCO export/erasure, Terms & Conditions, and non-commercial license).
-- [ ] **7.4 — Self-Hosting & Cloud Deployment:** Complete self-hosting guide (`Docker Compose`) and free-tier deployment setup (Supabase/Neon, Render/Fly.io, Vercel/Netlify + Cloudflare).
+## Milestone 7: Reading Analytics & Self-Hosting Polish
+**Goal:** Deliver a full work- and edition-level reading analytics dashboard (with a clean Core vs. Advanced contract ready for future cloud tiering) and polish the self-hosted experience.
+- [x] **7.1 — Analytics Backend Aggregations (`src/core/analytics.py`, `src/infrastructure/`, `src/api/routes/analytics.py`):** Implement `GET /api/analytics/overview` (Core KPIs, status breakdown, `0–10` half-star rating distribution, distinct-work top authors & genres) and `GET /api/analytics/advanced` (monthly/yearly reading pace with partial/undated `read_date` callouts, format/literary-form/language breakdowns, reread highlights, and genre rating insights), with optional `year` filtering and full SQLite/PostgreSQL parity. Both endpoints remain unrestricted for self-hosted instances.
+- [x] **7.2 — Analytics Dashboard UI (`frontend/`):** Add an **Analytics** tab in `AppShell` with an `All Time` / per-year selector and lightweight zero-dependency SVG + Tailwind chart components styled with Stitch light/dark tokens.
+- [ ] **7.3 — Self-Hosting Setup & Offline Polish:** Self-host frontend fonts/icons locally (eliminating Google Fonts CDN requests for offline LAN self-hosting and EU privacy), and publish a `Docker Compose` + self-hosting setup guide.
+
+---
+
+## Milestone 8: Hosted Cloud Launch (Auth, Premium Tiers, GDPR & Deployment)
+**Goal:** Publish the official hosted instance safely and sustainably while keeping self-hosted instances clean and unrestricted.
+- [ ] **8.1 — User Authentication & Sessions:** Implement **Argon2** password hashing and JWT sessions in `HttpOnly` + `Secure` + `SameSite` cookies (and/or OAuth with GitHub/Google), scoping all API operations to the authenticated user and adding role-based admin gating for catalog merges (`POST /api/works/merge`, `PUT /api/books/{isbn}/work`).
+- [ ] **8.2 — Cloud Quotas & Premium Tier Gating:** Add environment-driven quotas and feature gating active only when `OFFICIAL_CLOUD_MODE=true` (gating `/api/analytics/advanced` behind `pro`/`self_hosted` tiers while keeping `overview` free and personal self-hosting completely unrestricted).
+- [ ] **8.3 — Legal & GDPR Compliance (`docs/LEGAL_GDPR.md`):** Complete Spain/EU legal compliance including cookie consent banner (if any non-essential cookies are added), Privacy Policy, GDPR/ARCO data export and erasure endpoints, Terms & Conditions, and non-commercial licensing details.
+- [ ] **8.4 — Cloud Production Deployment:** Configure free-tier production hosting (Supabase/Neon PostgreSQL, Render/Fly.io API, Vercel/Netlify + Cloudflare frontend).

@@ -9,6 +9,7 @@ from typing import Any, Self
 import psycopg
 from psycopg.rows import dict_row
 
+from src.core.analytics import AnalyticsEntry
 from src.core.interfaces import DEFAULT_PAGE_LIMIT, UNSET, _UnsetType
 from src.core.models import Book, LiteraryForm, UserBook, Work, WorkRanking
 from src.core.normalizers import (
@@ -28,12 +29,14 @@ from src.core.validators import (
     validate_reading_status,
 )
 from src.infrastructure.database import (
+    _ANALYTICS_ENTRY_SELECT,
     _BOOK_FORMAT_SQL_VALUES,
     _BOOK_SELECT,
     _CATALOG_SOURCE_SQL_VALUES,
     _LITERARY_FORM_SQL_VALUES,
     _USER_BOOK_SELECT,
     _WORK_SELECT,
+    _analytics_entry_from_row,
     _book_from_row,
     _decode_authors,
     _decode_genres,
@@ -1545,3 +1548,11 @@ class PostgresBookRepository:
             (clean_user_id, clean_user_id, valid_limit, valid_offset),
         ).fetchall()
         return [self._work_ranking_from_row(row) for row in rows], total
+
+    def list_user_analytics_entries(self, user_id: str) -> list[AnalyticsEntry]:
+        clean_user_id = _validate_user_id(user_id)
+        rows = self._connection.execute(
+            f"{_ANALYTICS_ENTRY_SELECT} WHERE user_books.user_id = %s ORDER BY user_books.id ASC",
+            (clean_user_id,),
+        ).fetchall()
+        return [_analytics_entry_from_row(row) for row in rows]
