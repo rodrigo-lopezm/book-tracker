@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 from types import TracebackType
 from typing import Final, Literal, Protocol, Self
 
-from src.core.analytics import AnalyticsEntry
+from src.core.analytics import AnalyticsEntry, AnalyticsSession
 from src.core.models import Book, ReadingSession, UserBook, Work, WorkRanking
 
 DEFAULT_PAGE_LIMIT = 20
@@ -207,6 +207,8 @@ class BookRepository(Protocol):
     ) -> tuple[list[WorkRanking], int]: ...
 
     def list_user_analytics_entries(self, user_id: str) -> list[AnalyticsEntry]: ...
+
+    def list_user_analytics_sessions(self, user_id: str) -> list[AnalyticsSession]: ...
 
     def add_reading_session(
         self,

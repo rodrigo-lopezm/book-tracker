@@ -3,8 +3,15 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 
-from src.core.models import BookFormat, LiteraryForm, ReadingStatus
+from src.core.models import (
+    BookFormat,
+    LiteraryForm,
+    ReadingProgress,
+    ReadingStatus,
+    compute_reading_progress,
+)
 
 ANALYTICS_STATUS_ORDER: tuple[ReadingStatus, ...] = (
     "completed",
@@ -16,6 +23,7 @@ DEFAULT_TOP_N = 10
 MAX_TOP_N = 25
 MIN_ANALYTICS_YEAR = 1000
 MAX_ANALYTICS_YEAR = 9999
+ROLLING_WEEK_WINDOW = 12
 
 
 @dataclass(frozen=True)
@@ -36,6 +44,19 @@ class AnalyticsEntry:
     page_count: int | None = None
     duration_minutes: int | None = None
     language: str | None = None
+
+
+@dataclass(frozen=True)
+class AnalyticsSession:
+    """Lean per-user reading session row for analytics aggregations."""
+
+    session_id: int
+    user_book_id: int
+    session_date: str  # YYYY-MM-DD
+    pages_read: int | None = None
+    current_page: int | None = None
+    duration_minutes: int | None = None
+    current_chapter: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,6 +169,54 @@ class GenreRatingInsight:
 
 
 @dataclass(frozen=True)
+class SessionPacePoint:
+    period: str  # ISO week YYYY-Www or month YYYY-MM
+    period_start: str  # YYYY-MM-DD (Monday of ISO week or 1st of month)
+    sessions_count: int
+    pages_read: int
+    duration_minutes: int
+    audio_minutes: int
+
+
+@dataclass(frozen=True)
+class ReadingStreakStats:
+    current_streak_days: int
+    read_today: bool
+    longest_streak_days: int
+    active_reading_days: int
+    total_sessions: int
+    total_pages_logged: int
+    total_minutes_logged: int
+    average_pages_per_active_day: float | None
+    last_session_date: str | None
+
+
+def _empty_streak_stats() -> ReadingStreakStats:
+    return ReadingStreakStats(
+        current_streak_days=0,
+        read_today=False,
+        longest_streak_days=0,
+        active_reading_days=0,
+        total_sessions=0,
+        total_pages_logged=0,
+        total_minutes_logged=0,
+        average_pages_per_active_day=None,
+        last_session_date=None,
+    )
+
+
+@dataclass(frozen=True)
+class ActiveBookProgress:
+    record_id: int
+    title: str
+    authors: list[str]
+    book_format: BookFormat | None
+    page_count: int | None
+    duration_minutes: int | None
+    progress: ReadingProgress | None
+
+
+@dataclass(frozen=True)
 class AnalyticsAdvanced:
     available_years: list[int]
     selected_year: int | None
@@ -160,6 +229,10 @@ class AnalyticsAdvanced:
     language_breakdown: list[LanguageStat]
     reread_highlights: list[RereadHighlight]
     genre_rating_insights: list[GenreRatingInsight]
+    session_activity: ReadingStreakStats = field(default_factory=_empty_streak_stats)
+    weekly_session_pace: list[SessionPacePoint] = field(default_factory=list)
+    monthly_session_pace: list[SessionPacePoint] = field(default_factory=list)
+    active_books: list[ActiveBookProgress] = field(default_factory=list)
 
 
 @dataclass
@@ -272,12 +345,67 @@ def _group_by_work(entries: Sequence[AnalyticsEntry]) -> list[_WorkGroup]:
     return list(groups.values())
 
 
-def _extract_available_years(entries: Sequence[AnalyticsEntry]) -> list[int]:
+def _parse_iso_date(raw_date: str | None) -> date | None:
+    if not raw_date:
+        return None
+    cleaned = raw_date.strip()
+    if len(cleaned) != 10:
+        return None
+    try:
+        parsed = date.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if not (MIN_ANALYTICS_YEAR <= parsed.year <= MAX_ANALYTICS_YEAR):
+        return None
+    return parsed
+
+
+def _is_audio_entry(entry: AnalyticsEntry) -> bool:
+    return entry.book_format == "audiobook" or (
+        entry.book_format is None and entry.duration_minutes is not None
+    )
+
+
+def _prepare_valid_sessions(
+    entries_by_id: dict[int, AnalyticsEntry],
+    sessions: Sequence[AnalyticsSession],
+) -> tuple[list[tuple[AnalyticsSession, date, AnalyticsEntry]], set[int], set[int]]:
+    """Pair valid sessions with parsed dates & parent entries, plus hybrid fallback sets."""
+    parsed_sessions: list[tuple[AnalyticsSession, date, AnalyticsEntry]] = []
+    books_with_page_sessions: set[int] = set()
+    books_with_audio_sessions: set[int] = set()
+
+    for session in sessions:
+        entry = entries_by_id.get(session.user_book_id)
+        if entry is None:
+            continue
+        parsed_date = _parse_iso_date(session.session_date)
+        if parsed_date is None:
+            continue
+        parsed_sessions.append((session, parsed_date, entry))
+        if session.pages_read is not None and session.pages_read > 0:
+            books_with_page_sessions.add(session.user_book_id)
+        if (
+            session.duration_minutes is not None
+            and session.duration_minutes > 0
+            and _is_audio_entry(entry)
+        ):
+            books_with_audio_sessions.add(session.user_book_id)
+
+    return parsed_sessions, books_with_page_sessions, books_with_audio_sessions
+
+
+def _extract_available_years(
+    entries: Sequence[AnalyticsEntry],
+    parsed_sessions: Sequence[tuple[AnalyticsSession, date, AnalyticsEntry]] = (),
+) -> list[int]:
     years: set[int] = set()
     for entry in entries:
         parsed_year, _ = parse_read_date_parts(entry.read_date)
         if parsed_year is not None:
             years.add(parsed_year)
+    for _, session_date, _ in parsed_sessions:
+        years.add(session_date.year)
     return sorted(years, reverse=True)
 
 
@@ -328,8 +456,269 @@ def _build_ranked_entities(
     return stats[:top_n]
 
 
+def _longest_consecutive_days(sorted_dates: Sequence[date]) -> int:
+    if not sorted_dates:
+        return 0
+    longest = 1
+    current = 1
+    for idx in range(1, len(sorted_dates)):
+        if (sorted_dates[idx] - sorted_dates[idx - 1]).days == 1:
+            current += 1
+            if current > longest:
+                longest = current
+        else:
+            current = 1
+    return longest
+
+
+def _build_session_activity(
+    all_sessions: Sequence[tuple[AnalyticsSession, date, AnalyticsEntry]],
+    scoped_sessions: Sequence[tuple[AnalyticsSession, date, AnalyticsEntry]],
+    *,
+    ref_today: date,
+) -> ReadingStreakStats:
+    all_dates = {d for _, d, _ in all_sessions}
+    read_today = ref_today in all_dates
+    yesterday = ref_today - timedelta(days=1)
+
+    current_streak = 0
+    if read_today:
+        cursor = ref_today
+        while cursor in all_dates:
+            current_streak += 1
+            cursor -= timedelta(days=1)
+    elif yesterday in all_dates:
+        cursor = yesterday
+        while cursor in all_dates:
+            current_streak += 1
+            cursor -= timedelta(days=1)
+
+    scoped_dates = sorted({d for _, d, _ in scoped_sessions})
+    active_days = len(scoped_dates)
+    longest_streak = _longest_consecutive_days(scoped_dates)
+    total_pages = sum(
+        session.pages_read
+        for session, _, _ in scoped_sessions
+        if session.pages_read is not None and session.pages_read > 0
+    )
+    total_minutes = sum(
+        session.duration_minutes
+        for session, _, _ in scoped_sessions
+        if session.duration_minutes is not None and session.duration_minutes > 0
+    )
+    avg_pages_per_active_day = (
+        round(total_pages / active_days, 1) if active_days > 0 and total_pages > 0 else None
+    )
+
+    return ReadingStreakStats(
+        current_streak_days=current_streak,
+        read_today=read_today,
+        longest_streak_days=longest_streak,
+        active_reading_days=active_days,
+        total_sessions=len(scoped_sessions),
+        total_pages_logged=total_pages,
+        total_minutes_logged=total_minutes,
+        average_pages_per_active_day=avg_pages_per_active_day,
+        last_session_date=scoped_dates[-1].isoformat() if scoped_dates else None,
+    )
+
+
+def _build_weekly_session_pace(
+    scoped_sessions: Sequence[tuple[AnalyticsSession, date, AnalyticsEntry]],
+    *,
+    selected_year: int | None,
+    ref_today: date,
+) -> list[SessionPacePoint]:
+    if not scoped_sessions:
+        return []
+
+    # Keyed by Monday date of the ISO week so sorting & rolling windows are exact
+    week_buckets: dict[date, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
+    for session, session_date, entry in scoped_sessions:
+        iso_year, iso_week, _ = session_date.isocalendar()
+        week_start = date.fromisocalendar(iso_year, iso_week, 1)
+        bucket = week_buckets[week_start]
+        bucket[0] += 1
+        if session.pages_read is not None and session.pages_read > 0:
+            bucket[1] += session.pages_read
+        if session.duration_minutes is not None and session.duration_minutes > 0:
+            bucket[2] += session.duration_minutes
+            if _is_audio_entry(entry):
+                bucket[3] += session.duration_minutes
+
+    if selected_year is None:
+        # Rolling 12-week window anchored to today's ISO week if recent activity exists,
+        # otherwise anchored to the latest session's ISO week so historical data stays visible.
+        today_iso = ref_today.isocalendar()
+        today_monday = date.fromisocalendar(today_iso.year, today_iso.week, 1)
+        latest_monday = max(week_buckets)
+        earliest_window_start = today_monday - timedelta(weeks=ROLLING_WEEK_WINDOW - 1)
+        anchor_monday = (
+            max(today_monday, latest_monday)
+            if latest_monday >= earliest_window_start
+            else latest_monday
+        )
+        window_mondays = [
+            anchor_monday - timedelta(weeks=offset)
+            for offset in range(ROLLING_WEEK_WINDOW - 1, -1, -1)
+        ]
+        result: list[SessionPacePoint] = []
+        for monday in window_mondays:
+            iso = monday.isocalendar()
+            vals = week_buckets.get(monday, [0, 0, 0, 0])
+            result.append(
+                SessionPacePoint(
+                    period=f"{iso.year:04d}-W{iso.week:02d}",
+                    period_start=monday.isoformat(),
+                    sessions_count=vals[0],
+                    pages_read=vals[1],
+                    duration_minutes=vals[2],
+                    audio_minutes=vals[3],
+                )
+            )
+        return result
+
+    # Year-filtered view: chronological active ISO weeks within the selected year
+    result = []
+    for monday in sorted(week_buckets):
+        iso = monday.isocalendar()
+        vals = week_buckets[monday]
+        result.append(
+            SessionPacePoint(
+                period=f"{iso.year:04d}-W{iso.week:02d}",
+                period_start=monday.isoformat(),
+                sessions_count=vals[0],
+                pages_read=vals[1],
+                duration_minutes=vals[2],
+                audio_minutes=vals[3],
+            )
+        )
+    return result
+
+
+def _build_monthly_session_pace(
+    scoped_sessions: Sequence[tuple[AnalyticsSession, date, AnalyticsEntry]],
+    *,
+    selected_year: int | None,
+) -> list[SessionPacePoint]:
+    if not scoped_sessions:
+        return []
+
+    month_buckets: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
+    for session, session_date, entry in scoped_sessions:
+        key = f"{session_date.year:04d}-{session_date.month:02d}"
+        bucket = month_buckets[key]
+        bucket[0] += 1
+        if session.pages_read is not None and session.pages_read > 0:
+            bucket[1] += session.pages_read
+        if session.duration_minutes is not None and session.duration_minutes > 0:
+            bucket[2] += session.duration_minutes
+            if _is_audio_entry(entry):
+                bucket[3] += session.duration_minutes
+
+    if selected_year is not None:
+        return [
+            SessionPacePoint(
+                period=f"{selected_year:04d}-{month_num:02d}",
+                period_start=f"{selected_year:04d}-{month_num:02d}-01",
+                sessions_count=month_buckets[f"{selected_year:04d}-{month_num:02d}"][0],
+                pages_read=month_buckets[f"{selected_year:04d}-{month_num:02d}"][1],
+                duration_minutes=month_buckets[f"{selected_year:04d}-{month_num:02d}"][2],
+                audio_minutes=month_buckets[f"{selected_year:04d}-{month_num:02d}"][3],
+            )
+            for month_num in range(1, 13)
+        ]
+
+    return [
+        SessionPacePoint(
+            period=month_key,
+            period_start=f"{month_key}-01",
+            sessions_count=vals[0],
+            pages_read=vals[1],
+            duration_minutes=vals[2],
+            audio_minutes=vals[3],
+        )
+        for month_key, vals in sorted(month_buckets.items())
+    ]
+
+
+def _build_active_books(
+    entries: Sequence[AnalyticsEntry],
+    all_sessions: Sequence[tuple[AnalyticsSession, date, AnalyticsEntry]],
+) -> list[ActiveBookProgress]:
+    sessions_by_book: dict[int, list[tuple[AnalyticsSession, date]]] = defaultdict(list)
+    for session, session_date, entry in all_sessions:
+        if entry.status == "reading":
+            sessions_by_book[session.user_book_id].append((session, session_date))
+
+    active_books: list[ActiveBookProgress] = []
+    for entry in entries:
+        if entry.status != "reading":
+            continue
+        book_sessions = sessions_by_book.get(entry.record_id, [])
+        if book_sessions:
+            book_sessions.sort(key=lambda item: (item[1], item[0].session_id), reverse=True)
+            total_pages = sum(
+                s.pages_read
+                for s, _ in book_sessions
+                if s.pages_read is not None and s.pages_read > 0
+            )
+            total_minutes = sum(
+                s.duration_minutes
+                for s, _ in book_sessions
+                if s.duration_minutes is not None and s.duration_minutes > 0
+            )
+            latest_page = next(
+                (s.current_page for s, _ in book_sessions if s.current_page is not None),
+                None,
+            )
+            latest_chapter = next(
+                (s.current_chapter for s, _ in book_sessions if s.current_chapter),
+                None,
+            )
+            last_session_date = book_sessions[0][1].isoformat()
+            progress = compute_reading_progress(
+                session_count=len(book_sessions),
+                total_pages_logged=total_pages,
+                total_minutes_logged=total_minutes,
+                latest_page=latest_page,
+                latest_chapter=latest_chapter,
+                last_session_date=last_session_date,
+                book_format=entry.book_format,
+                page_count=entry.page_count,
+                duration_minutes=entry.duration_minutes,
+            )
+        else:
+            progress = None
+
+        active_books.append(
+            ActiveBookProgress(
+                record_id=entry.record_id,
+                title=entry.work_title,
+                authors=[a for a in entry.work_authors if a],
+                book_format=entry.book_format,
+                page_count=entry.page_count,
+                duration_minutes=entry.duration_minutes,
+                progress=progress,
+            )
+        )
+
+    # Sort most recently active first, then by title alphabetically
+    active_books.sort(key=lambda item: item.title.lower())
+    active_books.sort(
+        key=lambda item: (
+            item.progress.last_session_date
+            if item.progress is not None and item.progress.last_session_date is not None
+            else ""
+        ),
+        reverse=True,
+    )
+    return active_books
+
+
 def build_analytics_overview(
     entries: Sequence[AnalyticsEntry],
+    sessions: Sequence[AnalyticsSession] = (),
     *,
     year: int | None = None,
     top_n: int = DEFAULT_TOP_N,
@@ -337,7 +726,15 @@ def build_analytics_overview(
     valid_year = validate_analytics_year(year)
     valid_top_n = validate_top_n(top_n)
 
-    available_years = _extract_available_years(entries)
+    entries_by_id = {entry.record_id: entry for entry in entries}
+    parsed_sessions, books_with_page_sessions, books_with_audio_sessions = _prepare_valid_sessions(
+        entries_by_id, sessions
+    )
+    scoped_sessions = [
+        item for item in parsed_sessions if valid_year is None or item[1].year == valid_year
+    ]
+
+    available_years = _extract_available_years(entries, parsed_sessions)
     scoped = _filter_entries_by_year(entries, valid_year)
     work_groups = _group_by_work(scoped)
 
@@ -359,10 +756,24 @@ def build_analytics_overview(
             if 0 <= entry.rating <= 10:
                 rating_counts[entry.rating] += 1
         if entry.status == "completed":
-            if entry.page_count is not None:
+            if entry.record_id not in books_with_page_sessions and entry.page_count is not None:
                 total_pages_read += entry.page_count
-            if entry.duration_minutes is not None:
+            if (
+                entry.record_id not in books_with_audio_sessions
+                and entry.duration_minutes is not None
+            ):
                 total_audio_minutes += entry.duration_minutes
+
+    # Add session-attributed pages and audio minutes (no double-counting)
+    for session, _, entry in scoped_sessions:
+        if session.pages_read is not None and session.pages_read > 0:
+            total_pages_read += session.pages_read
+        if (
+            session.duration_minutes is not None
+            and session.duration_minutes > 0
+            and _is_audio_entry(entry)
+        ):
+            total_audio_minutes += session.duration_minutes
 
     completed_editions = status_counts["completed"]
     completed_works = sum(1 for group in work_groups if group.completed)
@@ -402,18 +813,29 @@ def build_analytics_overview(
 
 def build_analytics_advanced(
     entries: Sequence[AnalyticsEntry],
+    sessions: Sequence[AnalyticsSession] = (),
     *,
     year: int | None = None,
     top_n: int = DEFAULT_TOP_N,
+    today: date | None = None,
 ) -> AnalyticsAdvanced:
     valid_year = validate_analytics_year(year)
     valid_top_n = validate_top_n(top_n)
+    ref_today = today or date.today()
 
-    available_years = _extract_available_years(entries)
+    entries_by_id = {entry.record_id: entry for entry in entries}
+    parsed_sessions, books_with_page_sessions, books_with_audio_sessions = _prepare_valid_sessions(
+        entries_by_id, sessions
+    )
+    scoped_sessions = [
+        item for item in parsed_sessions if valid_year is None or item[1].year == valid_year
+    ]
+
+    available_years = _extract_available_years(entries, parsed_sessions)
     scoped = _filter_entries_by_year(entries, valid_year)
     work_groups = _group_by_work(scoped)
 
-    # 1. Monthly pace (scoped completed entries with YYYY-MM / YYYY-MM-DD)
+    # 1. Monthly pace (completed editions by read_date + hybrid pages/audio by session_date)
     monthly_totals: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
     undated_completed_count = 0
     year_only_completed_count = 0
@@ -430,10 +852,24 @@ def build_analytics_advanced(
             key = f"{parsed_year:04d}-{parsed_month:02d}"
             bucket = monthly_totals[key]
             bucket[0] += 1
-            if entry.page_count is not None:
+            if entry.record_id not in books_with_page_sessions and entry.page_count is not None:
                 bucket[1] += entry.page_count
-            if entry.duration_minutes is not None:
+            if (
+                entry.record_id not in books_with_audio_sessions
+                and entry.duration_minutes is not None
+            ):
                 bucket[2] += entry.duration_minutes
+
+    for session, session_date, entry in scoped_sessions:
+        key = f"{session_date.year:04d}-{session_date.month:02d}"
+        if session.pages_read is not None and session.pages_read > 0:
+            monthly_totals[key][1] += session.pages_read
+        if (
+            session.duration_minutes is not None
+            and session.duration_minutes > 0
+            and _is_audio_entry(entry)
+        ):
+            monthly_totals[key][2] += session.duration_minutes
 
     if valid_year is not None:
         monthly_pace = [
@@ -456,7 +892,8 @@ def build_analytics_advanced(
             for month_key, vals in sorted(monthly_totals.items())
         ]
 
-    # 2. Yearly pace (always across all dated completed entries so multi-year trend stays visible)
+    # 2. Yearly pace (always across all dated completed entries & sessions so
+    # multi-year trend stays visible)
     yearly_editions: dict[int, int] = defaultdict(int)
     yearly_works: dict[int, set[tuple[str, int]]] = defaultdict(set)
     yearly_pages: dict[int, int] = defaultdict(int)
@@ -471,13 +908,25 @@ def build_analytics_advanced(
             continue
         yearly_editions[parsed_year] += 1
         yearly_works[parsed_year].add(_work_group_key(entry))
-        if entry.page_count is not None:
+        if entry.record_id not in books_with_page_sessions and entry.page_count is not None:
             yearly_pages[parsed_year] += entry.page_count
-        if entry.duration_minutes is not None:
+        if entry.record_id not in books_with_audio_sessions and entry.duration_minutes is not None:
             yearly_audio[parsed_year] += entry.duration_minutes
         if entry.rating is not None:
             yearly_ratings[parsed_year].append(entry.rating)
 
+    for session, session_date, entry in parsed_sessions:
+        yr = session_date.year
+        if session.pages_read is not None and session.pages_read > 0:
+            yearly_pages[yr] += session.pages_read
+        if (
+            session.duration_minutes is not None
+            and session.duration_minutes > 0
+            and _is_audio_entry(entry)
+        ):
+            yearly_audio[yr] += session.duration_minutes
+
+    yearly_keys = sorted(set(yearly_editions) | set(yearly_pages) | set(yearly_audio))
     yearly_pace = [
         YearlyPacePoint(
             year=yr,
@@ -487,11 +936,11 @@ def build_analytics_advanced(
             audio_minutes=yearly_audio[yr],
             average_rating=_round_avg(yearly_ratings[yr]),
         )
-        for yr in sorted(yearly_editions)
+        for yr in yearly_keys
     ]
 
-    # 3. Format breakdown (edition-level)
-    format_editions: dict[str, int] = defaultdict(int)
+    # 3. Format breakdown (edition-level, including formats active via sessions in selected_year)
+    format_record_ids: dict[str, set[int]] = defaultdict(set)
     format_completed: dict[str, int] = defaultdict(int)
     format_ratings: dict[str, list[int]] = defaultdict(list)
     format_pages: dict[str, int] = defaultdict(int)
@@ -499,26 +948,41 @@ def build_analytics_advanced(
 
     for entry in scoped:
         fmt = entry.book_format or "unspecified"
-        format_editions[fmt] += 1
+        format_record_ids[fmt].add(entry.record_id)
         if entry.rating is not None:
             format_ratings[fmt].append(entry.rating)
         if entry.status == "completed":
             format_completed[fmt] += 1
-            if entry.page_count is not None:
+            if entry.record_id not in books_with_page_sessions and entry.page_count is not None:
                 format_pages[fmt] += entry.page_count
-            if entry.duration_minutes is not None:
+            if (
+                entry.record_id not in books_with_audio_sessions
+                and entry.duration_minutes is not None
+            ):
                 format_audio[fmt] += entry.duration_minutes
+
+    for session, _, entry in scoped_sessions:
+        fmt = entry.book_format or "unspecified"
+        format_record_ids[fmt].add(entry.record_id)
+        if session.pages_read is not None and session.pages_read > 0:
+            format_pages[fmt] += session.pages_read
+        if (
+            session.duration_minutes is not None
+            and session.duration_minutes > 0
+            and _is_audio_entry(entry)
+        ):
+            format_audio[fmt] += session.duration_minutes
 
     format_breakdown = [
         FormatStat(
             format=fmt,
-            edition_count=count,
+            edition_count=len(record_ids),
             completed_count=format_completed[fmt],
             average_rating=_round_avg(format_ratings[fmt]),
             pages_read=format_pages[fmt],
             audio_minutes=format_audio[fmt],
         )
-        for fmt, count in format_editions.items()
+        for fmt, record_ids in format_record_ids.items()
     ]
     format_breakdown.sort(key=lambda item: (-item.edition_count, item.format))
 
@@ -621,6 +1085,16 @@ def build_analytics_advanced(
     )
     genre_rating_insights = genre_rating_insights[:valid_top_n]
 
+    # 8. Session-sourced streaks, weekly/monthly pace, and active books progress
+    session_activity = _build_session_activity(
+        parsed_sessions, scoped_sessions, ref_today=ref_today
+    )
+    weekly_session_pace = _build_weekly_session_pace(
+        scoped_sessions, selected_year=valid_year, ref_today=ref_today
+    )
+    monthly_session_pace = _build_monthly_session_pace(scoped_sessions, selected_year=valid_year)
+    active_books = _build_active_books(entries, parsed_sessions)
+
     return AnalyticsAdvanced(
         available_years=available_years,
         selected_year=valid_year,
@@ -633,4 +1107,8 @@ def build_analytics_advanced(
         language_breakdown=language_breakdown,
         reread_highlights=reread_highlights,
         genre_rating_insights=genre_rating_insights,
+        session_activity=session_activity,
+        weekly_session_pace=weekly_session_pace,
+        monthly_session_pace=monthly_session_pace,
+        active_books=active_books,
     )

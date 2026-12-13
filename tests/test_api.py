@@ -2020,3 +2020,112 @@ def test_api_reading_sessions_crud_promotion_validation_and_user_isolation() -> 
             assert reloaded.json()["progress"] is None
     finally:
         repository.close()
+
+
+def test_api_session_analytics_hybrid_pace_streaks_and_active_books() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    active_user = {"id": "alice"}
+    app = create_app(ApiSecurityConfig(rate_limit_enabled=False))
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_external_provider] = lambda: StubBookProvider({})
+    app.dependency_overrides[get_current_user_id] = lambda: active_user["id"]
+
+    try:
+        with TestClient(app) as client:
+            # 1) Completed book without sessions -> falls back to edition page_count (300)
+            legacy = client.post(
+                "/api/books",
+                json={
+                    "title": "Legacy Finished",
+                    "authors": ["Author A"],
+                    "status": "completed",
+                    "read_date": "2025-04-10",
+                    "format": "paperback",
+                    "page_count": 300,
+                },
+            )
+            assert legacy.status_code == 201
+
+            # 2) Currently reading book with sessions logged in 2026 (no completed book in 2026 yet)
+            active = client.post(
+                "/api/books",
+                json={
+                    "title": "Active Novel",
+                    "authors": ["Author B"],
+                    "status": "reading",
+                    "format": "paperback",
+                    "page_count": 400,
+                },
+            )
+            assert active.status_code == 201
+            active_id = active.json()["id"]
+
+            assert (
+                client.post(
+                    f"/api/books/records/{active_id}/sessions",
+                    json={
+                        "session_date": "2026-05-12",
+                        "pages_read": 40,
+                        "current_page": 40,
+                        "duration_minutes": 35,
+                        "current_chapter": "Chapter 2",
+                    },
+                ).status_code
+                == 201
+            )
+            assert (
+                client.post(
+                    f"/api/books/records/{active_id}/sessions",
+                    json={
+                        "session_date": "2026-05-13",
+                        "pages_read": 60,
+                        "current_page": 100,
+                        "duration_minutes": 50,
+                        "current_chapter": "Chapter 5",
+                    },
+                ).status_code
+                == 201
+            )
+
+            # Overview all-time includes 300 fallback + 100 session pages = 400 (no double-count)
+            # and available_years includes both 2026 (from sessions) and 2025 (from read_date)
+            ov_all = client.get("/api/analytics/overview")
+            assert ov_all.status_code == 200
+            ov_data = ov_all.json()
+            assert ov_data["available_years"] == [2026, 2025]
+            assert ov_data["kpis"]["total_pages_read"] == 400
+
+            # Filtering to 2026 shows 100 session pages even though 0 books completed in 2026
+            ov_2026 = client.get("/api/analytics/overview", params={"year": 2026})
+            assert ov_2026.status_code == 200
+            assert ov_2026.json()["kpis"]["total_pages_read"] == 100
+            assert ov_2026.json()["kpis"]["completed_editions"] == 0
+
+            # Advanced analytics exposes streaks, weekly/monthly session pace, and active_books
+            adv_2026 = client.get("/api/analytics/advanced", params={"year": 2026})
+            assert adv_2026.status_code == 200
+            adv_data = adv_2026.json()
+            assert adv_data["available_years"] == [2026, 2025]
+            assert adv_data["session_activity"]["longest_streak_days"] == 2
+            assert adv_data["session_activity"]["active_reading_days"] == 2
+            assert adv_data["session_activity"]["total_sessions"] == 2
+            assert adv_data["session_activity"]["total_pages_logged"] == 100
+            assert adv_data["session_activity"]["total_minutes_logged"] == 85
+            assert adv_data["session_activity"]["average_pages_per_active_day"] == 50.0
+            assert len(adv_data["weekly_session_pace"]) == 1
+            assert adv_data["weekly_session_pace"][0]["pages_read"] == 100
+            assert len(adv_data["monthly_session_pace"]) == 12
+            assert adv_data["monthly_session_pace"][4]["period"] == "2026-05"
+            assert adv_data["monthly_session_pace"][4]["pages_read"] == 100
+            assert len(adv_data["active_books"]) == 1
+            assert adv_data["active_books"][0]["title"] == "Active Novel"
+            assert adv_data["active_books"][0]["progress"]["progress_percent"] == 25.0
+
+            # User isolation: Bob sees zero sessions / zero active books
+            active_user["id"] = "bob"
+            bob_adv = client.get("/api/analytics/advanced")
+            assert bob_adv.status_code == 200
+            assert bob_adv.json()["session_activity"]["total_sessions"] == 0
+            assert bob_adv.json()["active_books"] == []
+    finally:
+        repository.close()

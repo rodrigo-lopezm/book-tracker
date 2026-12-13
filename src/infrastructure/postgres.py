@@ -9,7 +9,7 @@ from typing import Any, Self
 import psycopg
 from psycopg.rows import dict_row
 
-from src.core.analytics import AnalyticsEntry
+from src.core.analytics import AnalyticsEntry, AnalyticsSession
 from src.core.interfaces import DEFAULT_PAGE_LIMIT, UNSET, _UnsetType
 from src.core.models import Book, LiteraryForm, ReadingSession, UserBook, Work, WorkRanking
 from src.core.normalizers import (
@@ -31,6 +31,7 @@ from src.core.validators import (
 )
 from src.infrastructure.database import (
     _ANALYTICS_ENTRY_SELECT,
+    _ANALYTICS_SESSION_SELECT,
     _BOOK_FORMAT_SQL_VALUES,
     _BOOK_SELECT,
     _CATALOG_SOURCE_SQL_VALUES,
@@ -39,6 +40,7 @@ from src.infrastructure.database import (
     _USER_BOOK_SELECT,
     _WORK_SELECT,
     _analytics_entry_from_row,
+    _analytics_session_from_row,
     _book_from_row,
     _decode_authors,
     _decode_genres,
@@ -1723,6 +1725,16 @@ class PostgresBookRepository:
             (clean_user_id,),
         ).fetchall()
         return [_analytics_entry_from_row(row) for row in rows]
+
+    def list_user_analytics_sessions(self, user_id: str) -> list[AnalyticsSession]:
+        clean_user_id = _validate_user_id(user_id)
+        rows = self._connection.execute(
+            f"{_ANALYTICS_SESSION_SELECT} "
+            "WHERE user_books.user_id = %s "
+            "ORDER BY reading_sessions.session_date DESC, reading_sessions.id DESC",
+            (clean_user_id,),
+        ).fetchall()
+        return [_analytics_session_from_row(row) for row in rows]
 
     def add_reading_session(
         self,

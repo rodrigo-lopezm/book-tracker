@@ -13,6 +13,8 @@ import {
   formatAuthors,
   formatAverageStars,
   formatDuration,
+  formatProgressSummary,
+  formatSessionDate,
   formatStarValue,
 } from "../utils/formatters";
 import {
@@ -26,9 +28,12 @@ export interface AnalyticsViewProps {
   client: BookTrackerApiClient;
   refreshKey?: number;
   onOpenAddBook: () => void;
+  onOpenLogSession?: () => void;
 }
 
 type PaceMetric = "books" | "pages" | "audio";
+type SessionPaceGranularity = "weekly" | "monthly";
+type SessionPaceMetric = "pages" | "minutes";
 
 const SHORT_MONTHS = [
   "Jan",
@@ -53,6 +58,23 @@ function formatMonthAxisLabel(monthKey: string, includeYear: boolean): string {
     return shortMonth;
   }
   return `${shortMonth} '${yearPart.slice(-2)}`;
+}
+
+function formatWeekAxisLabel(periodStart: string, fallbackPeriod: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(periodStart.trim());
+  if (!match) {
+    return fallbackPeriod;
+  }
+  const monthLabel = SHORT_MONTHS[Number(match[2]) - 1];
+  const day = Number(match[3]);
+  if (!monthLabel || day < 1 || day > 31) {
+    return fallbackPeriod;
+  }
+  return `${monthLabel} ${day}`;
+}
+
+function formatDayCount(days: number): string {
+  return `${days} ${days === 1 ? "day" : "days"}`;
 }
 
 function formatFormatLabel(raw: string): string {
@@ -121,9 +143,13 @@ export function AnalyticsView({
   client,
   refreshKey = 0,
   onOpenAddBook,
+  onOpenLogSession,
 }: AnalyticsViewProps) {
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
   const [paceMetric, setPaceMetric] = useState<PaceMetric>("books");
+  const [sessionPaceGranularity, setSessionPaceGranularity] =
+    useState<SessionPaceGranularity>("weekly");
+  const [sessionPaceMetric, setSessionPaceMetric] = useState<SessionPaceMetric>("pages");
   const [overview, setOverview] = useState<AnalyticsOverviewResponse | null>(null);
   const [advanced, setAdvanced] = useState<AnalyticsAdvancedResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -204,6 +230,34 @@ export function AnalyticsView({
         };
       })
     : [];
+
+  const sessionSourcePoints =
+    advanced === null
+      ? []
+      : sessionPaceGranularity === "weekly"
+        ? (advanced.weekly_session_pace ?? [])
+        : (advanced.monthly_session_pace ?? []);
+
+  const sessionPaceBars: VerticalBarDatum[] = sessionSourcePoints.map((pt) => {
+    const value = sessionPaceMetric === "pages" ? pt.pages_read : pt.duration_minutes;
+    const displayValue =
+      sessionPaceMetric === "pages"
+        ? pt.pages_read.toLocaleString()
+        : formatDuration(pt.duration_minutes);
+    const label =
+      sessionPaceGranularity === "weekly"
+        ? formatWeekAxisLabel(pt.period_start, pt.period)
+        : formatMonthAxisLabel(pt.period, selectedYear === null);
+    const audioSuffix =
+      pt.audio_minutes > 0 ? ` (${formatDuration(pt.audio_minutes)} audio)` : "";
+    return {
+      key: pt.period,
+      label,
+      value,
+      displayValue,
+      tooltip: `${pt.period}: ${pt.sessions_count} ${pt.sessions_count === 1 ? "session" : "sessions"}, ${pt.pages_read.toLocaleString()} pages, ${formatDuration(pt.duration_minutes)} logged${audioSuffix}`,
+    };
+  });
 
   const yearlyBars: VerticalBarDatum[] = advanced
     ? advanced.yearly_pace.map((pt) => ({
@@ -397,7 +451,7 @@ export function AnalyticsView({
             <KpiCard
               label="Pages Read"
               value={overview.kpis.total_pages_read.toLocaleString()}
-              subtitle="Across completed editions"
+              subtitle="Logged sessions & completed books"
               icon="menu_book"
             />
             <KpiCard
@@ -407,7 +461,7 @@ export function AnalyticsView({
                   ? formatDuration(overview.kpis.total_audio_minutes)
                   : "0m"
               }
-              subtitle="Across completed audiobooks"
+              subtitle="Audiobook sessions & completed"
               icon="headphones"
             />
           </section>
@@ -511,10 +565,299 @@ export function AnalyticsView({
                     Advanced Reading Insights
                   </h2>
                   <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    Monthly & yearly pace, edition formats, literary forms, languages, rereads, and highest-rated genres.
+                    Session streaks, weekly & monthly pace, active progress, formats, languages,
+                    rereads, and highest-rated genres.
                   </p>
                 </div>
               </div>
+
+              {/* Reading Activity, Streaks & Active Books Progress */}
+              {advanced.session_activity && (
+                <div
+                  aria-label="Reading activity and streaks"
+                  className="flex flex-col gap-gutter-md"
+                >
+                  {/* Streak & Session Summary Strip */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-gutter-md">
+                    <div className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
+                      <div className="flex items-center justify-between gap-gutter-xs">
+                        <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          Current Streak
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          className="material-symbols-outlined text-[18px] text-accent"
+                        >
+                          local_fire_department
+                        </span>
+                      </div>
+                      <span className="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                        {formatDayCount(advanced.session_activity.current_streak_days)}
+                      </span>
+                      {advanced.session_activity.current_streak_days > 0 &&
+                      !advanced.session_activity.read_today ? (
+                        <span className="inline-flex w-fit items-center px-2 py-0.5 rounded-full bg-light-secondary-container/40 dark:bg-dark-secondary-container/40 font-label text-label-sm text-light-secondary dark:text-dark-secondary">
+                          Read today to keep it going
+                        </span>
+                      ) : advanced.session_activity.read_today ? (
+                        <span className="inline-flex w-fit items-center px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant font-label text-label-sm text-light-primary dark:text-dark-primary">
+                          Logged today
+                        </span>
+                      ) : (
+                        <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          Log a session to start
+                        </span>
+                      )}
+                    </div>
+
+                    <KpiCard
+                      label="Longest Streak"
+                      value={formatDayCount(advanced.session_activity.longest_streak_days)}
+                      subtitle={
+                        selectedYear !== null ? `Best run in ${selectedYear}` : "Best all-time run"
+                      }
+                      icon="emoji_events"
+                    />
+
+                    <KpiCard
+                      label="Active Reading Days"
+                      value={String(advanced.session_activity.active_reading_days)}
+                      subtitle={`${advanced.session_activity.total_sessions} ${advanced.session_activity.total_sessions === 1 ? "session" : "sessions"} logged`}
+                      icon="calendar_month"
+                    />
+
+                    <KpiCard
+                      label="Daily Session Pace"
+                      value={
+                        advanced.session_activity.average_pages_per_active_day !== null
+                          ? `${advanced.session_activity.average_pages_per_active_day} pp/day`
+                          : advanced.session_activity.total_minutes_logged > 0
+                            ? formatDuration(advanced.session_activity.total_minutes_logged)
+                            : "—"
+                      }
+                      subtitle={
+                        advanced.session_activity.total_minutes_logged > 0
+                          ? `${advanced.session_activity.total_pages_logged.toLocaleString()} pp · ${formatDuration(advanced.session_activity.total_minutes_logged)}`
+                          : `${advanced.session_activity.total_pages_logged.toLocaleString()} pages from sessions`
+                      }
+                      icon="speed"
+                    />
+                  </div>
+
+                  {/* Session Pace Chart + Active Books Progress */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg">
+                    <div className="lg:col-span-7 rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+                      <div className="flex flex-wrap items-start justify-between gap-gutter-sm">
+                        <div>
+                          <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                            Session Activity & Pace
+                          </h3>
+                          <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            {sessionPaceGranularity === "weekly"
+                              ? selectedYear === null
+                                ? "Rolling 12-week reading pace from logged sessions."
+                                : `Active weeks in ${selectedYear} from logged sessions.`
+                              : selectedYear === null
+                                ? "Monthly pages & reading time across logged sessions."
+                                : `Monthly session pace across ${selectedYear}.`}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <div
+                            role="group"
+                            aria-label="Session pace granularity"
+                            className="inline-flex rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-0.5"
+                          >
+                            {(
+                              [
+                                { id: "weekly", label: "Weekly" },
+                                { id: "monthly", label: "Monthly" },
+                              ] as const
+                            ).map((option) => (
+                              <button
+                                key={option.id}
+                                type="button"
+                                aria-pressed={sessionPaceGranularity === option.id}
+                                onClick={() => setSessionPaceGranularity(option.id)}
+                                className={`px-gutter-sm py-1 rounded-full font-label text-label-sm transition-colors duration-state-change ${
+                                  sessionPaceGranularity === option.id
+                                    ? "bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary"
+                                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                                }`}
+                              >
+                                {option.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div
+                            role="group"
+                            aria-label="Session pace metric"
+                            className="inline-flex rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-0.5"
+                          >
+                            {(
+                              [
+                                { id: "pages", label: "Pages" },
+                                { id: "minutes", label: "Time" },
+                              ] as const
+                            ).map((option) => (
+                              <button
+                                key={option.id}
+                                type="button"
+                                aria-pressed={sessionPaceMetric === option.id}
+                                onClick={() => setSessionPaceMetric(option.id)}
+                                className={`px-gutter-sm py-1 rounded-full font-label text-label-sm transition-colors duration-state-change ${
+                                  sessionPaceMetric === option.id
+                                    ? "bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary"
+                                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                                }`}
+                              >
+                                {option.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {sessionPaceBars.length > 0 ? (
+                        <VerticalBarChart
+                          ariaLabel={`Session ${sessionPaceGranularity} pace by ${sessionPaceMetric}`}
+                          data={sessionPaceBars}
+                          tone={sessionPaceMetric === "pages" ? "primary" : "secondary"}
+                        />
+                      ) : (
+                        <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/60 dark:border-dark-outline-variant/60 p-gutter-lg text-center flex flex-col items-center gap-gutter-sm">
+                          <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            {selectedYear !== null
+                              ? `No reading sessions logged in ${selectedYear} yet.`
+                              : "Log your first reading session to unlock weekly pace and reading streaks."}
+                          </p>
+                          {onOpenLogSession && (
+                            <button
+                              type="button"
+                              onClick={onOpenLogSession}
+                              className="inline-flex items-center gap-1 px-gutter-md py-1.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-md transition-colors duration-state-change"
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="material-symbols-outlined text-[16px]"
+                              >
+                                edit_calendar
+                              </span>
+                              <span>Log Session</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Currently Reading Progress Card */}
+                    <div className="lg:col-span-5 rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+                      <div className="flex items-center justify-between gap-gutter-sm">
+                        <div>
+                          <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                            Currently Reading
+                          </h3>
+                          <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            Live progress across active books.
+                          </p>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                          {(advanced.active_books ?? []).length}
+                        </span>
+                      </div>
+
+                      {(advanced.active_books ?? []).length === 0 ? (
+                        <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant py-gutter-md">
+                          No books currently in progress.
+                        </p>
+                      ) : (
+                        <ul className="flex flex-col gap-gutter-sm max-h-72 overflow-y-auto pr-0.5">
+                          {(advanced.active_books ?? []).map((item) => {
+                            const summary = item.progress
+                              ? formatProgressSummary(
+                                  {
+                                    format: item.format,
+                                    page_count: item.page_count,
+                                    duration_minutes: item.duration_minutes,
+                                  },
+                                  item.progress,
+                                )
+                              : null;
+
+                            return (
+                              <li
+                                key={item.record_id}
+                                className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/60 dark:border-dark-outline-variant/60 px-3 py-2.5 flex flex-col gap-1.5"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="font-label text-label-md font-medium text-light-on-surface dark:text-dark-on-surface truncate">
+                                      {item.title}
+                                    </p>
+                                    {item.authors.length > 0 && (
+                                      <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                        {formatAuthors(item.authors)}
+                                      </p>
+                                    )}
+                                  </div>
+                                  {item.format && (
+                                    <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                      {formatFormatLabel(item.format)}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {item.progress ? (
+                                  <>
+                                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-label-sm tabular-nums">
+                                      <span className="text-light-primary dark:text-dark-primary font-medium">
+                                        {summary}
+                                      </span>
+                                      {item.progress.last_session_date && (
+                                        <span className="font-label text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                          {formatSessionDate(item.progress.last_session_date)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {item.progress.progress_percent !== null && (
+                                      <div
+                                        role="progressbar"
+                                        aria-label={`Progress for ${item.title}`}
+                                        aria-valuenow={Math.round(item.progress.progress_percent)}
+                                        aria-valuemin={0}
+                                        aria-valuemax={100}
+                                        className="h-1.5 w-full rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden"
+                                      >
+                                        <div
+                                          className="h-full rounded-full bg-light-primary dark:bg-dark-primary transition-all"
+                                          style={{
+                                            width: `${Math.min(100, Math.max(0, item.progress.progress_percent))}%`,
+                                          }}
+                                        />
+                                      </div>
+                                    )}
+                                    {item.progress.latest_chapter && (
+                                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                        {item.progress.latest_chapter}
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                    No sessions logged yet
+                                  </span>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Monthly & Yearly Pace */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-gutter-lg">

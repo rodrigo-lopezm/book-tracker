@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.core.analytics import (
+    ActiveBookProgress,
     AnalyticsAdvanced,
     AnalyticsKpis,
     AnalyticsOverview,
@@ -16,7 +17,9 @@ from src.core.analytics import (
     MonthlyPacePoint,
     RankedEntityStat,
     RatingBucket,
+    ReadingStreakStats,
     RereadHighlight,
+    SessionPacePoint,
     StatusCount,
     YearlyPacePoint,
 )
@@ -775,6 +778,78 @@ class GenreRatingInsightResponse(BaseModel):
         )
 
 
+class SessionPacePointResponse(BaseModel):
+    period: str
+    period_start: str
+    sessions_count: int
+    pages_read: int
+    duration_minutes: int
+    audio_minutes: int
+
+    @classmethod
+    def from_domain(cls, item: SessionPacePoint) -> SessionPacePointResponse:
+        return cls(
+            period=item.period,
+            period_start=item.period_start,
+            sessions_count=item.sessions_count,
+            pages_read=item.pages_read,
+            duration_minutes=item.duration_minutes,
+            audio_minutes=item.audio_minutes,
+        )
+
+
+class ReadingStreakStatsResponse(BaseModel):
+    current_streak_days: int
+    read_today: bool
+    longest_streak_days: int
+    active_reading_days: int
+    total_sessions: int
+    total_pages_logged: int
+    total_minutes_logged: int
+    average_pages_per_active_day: float | None = None
+    last_session_date: str | None = None
+
+    @classmethod
+    def from_domain(cls, stats: ReadingStreakStats) -> ReadingStreakStatsResponse:
+        return cls(
+            current_streak_days=stats.current_streak_days,
+            read_today=stats.read_today,
+            longest_streak_days=stats.longest_streak_days,
+            active_reading_days=stats.active_reading_days,
+            total_sessions=stats.total_sessions,
+            total_pages_logged=stats.total_pages_logged,
+            total_minutes_logged=stats.total_minutes_logged,
+            average_pages_per_active_day=stats.average_pages_per_active_day,
+            last_session_date=stats.last_session_date,
+        )
+
+
+class ActiveBookProgressResponse(BaseModel):
+    record_id: int
+    title: str
+    authors: list[str] = Field(default_factory=list)
+    format: BookFormat | None = None
+    page_count: int | None = None
+    duration_minutes: int | None = None
+    progress: ReadingProgressResponse | None = None
+
+    @classmethod
+    def from_domain(cls, item: ActiveBookProgress) -> ActiveBookProgressResponse:
+        return cls(
+            record_id=item.record_id,
+            title=item.title,
+            authors=item.authors,
+            format=item.book_format,
+            page_count=item.page_count,
+            duration_minutes=item.duration_minutes,
+            progress=(
+                ReadingProgressResponse.from_domain(item.progress)
+                if item.progress is not None
+                else None
+            ),
+        )
+
+
 class AnalyticsAdvancedResponse(BaseModel):
     available_years: list[int] = Field(default_factory=list)
     selected_year: int | None = None
@@ -787,6 +862,10 @@ class AnalyticsAdvancedResponse(BaseModel):
     language_breakdown: list[LanguageStatResponse] = Field(default_factory=list)
     reread_highlights: list[RereadHighlightResponse] = Field(default_factory=list)
     genre_rating_insights: list[GenreRatingInsightResponse] = Field(default_factory=list)
+    session_activity: ReadingStreakStatsResponse
+    weekly_session_pace: list[SessionPacePointResponse] = Field(default_factory=list)
+    monthly_session_pace: list[SessionPacePointResponse] = Field(default_factory=list)
+    active_books: list[ActiveBookProgressResponse] = Field(default_factory=list)
 
     @classmethod
     def from_domain(cls, advanced: AnalyticsAdvanced) -> AnalyticsAdvancedResponse:
@@ -817,5 +896,15 @@ class AnalyticsAdvancedResponse(BaseModel):
             genre_rating_insights=[
                 GenreRatingInsightResponse.from_domain(item)
                 for item in advanced.genre_rating_insights
+            ],
+            session_activity=ReadingStreakStatsResponse.from_domain(advanced.session_activity),
+            weekly_session_pace=[
+                SessionPacePointResponse.from_domain(item) for item in advanced.weekly_session_pace
+            ],
+            monthly_session_pace=[
+                SessionPacePointResponse.from_domain(item) for item in advanced.monthly_session_pace
+            ],
+            active_books=[
+                ActiveBookProgressResponse.from_domain(item) for item in advanced.active_books
             ],
         )

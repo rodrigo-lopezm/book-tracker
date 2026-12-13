@@ -83,6 +83,7 @@ export function LogSessionModal({
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [pickerSearch, setPickerSearch] = useState("");
+  const [debouncedPickerSearch, setDebouncedPickerSearch] = useState("");
   const [changingBook, setChangingBook] = useState(false);
 
   const [sessionDate, setSessionDate] = useState<string>(getTodayIsoDate);
@@ -109,6 +110,7 @@ export function LogSessionModal({
     setSelectedBook(initialBook);
     setChangingBook(initialBook === null);
     setPickerSearch("");
+    setDebouncedPickerSearch("");
     setPickerError(null);
     setSessionDate(getTodayIsoDate());
     setCurrentPage("");
@@ -127,11 +129,34 @@ export function LogSessionModal({
     if (!open || !changingBook) {
       return;
     }
+    const trimmed = pickerSearch.trim();
+    if (!trimmed) {
+      setDebouncedPickerSearch("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedPickerSearch(trimmed);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [open, changingBook, pickerSearch]);
+
+  useEffect(() => {
+    if (!open || !changingBook) {
+      return;
+    }
     const controller = new AbortController();
     setPickerLoading(true);
     setPickerError(null);
     client
-      .listBooks({ limit: 100, sort_by: "title", sort_dir: "asc" }, controller.signal)
+      .listBooks(
+        {
+          q: debouncedPickerSearch || undefined,
+          limit: 100,
+          sort_by: "title",
+          sort_dir: "asc",
+        },
+        controller.signal,
+      )
       .then((res) => {
         if (controller.signal.aborted) {
           return;
@@ -154,7 +179,7 @@ export function LogSessionModal({
         setPickerLoading(false);
       });
     return () => controller.abort();
-  }, [open, changingBook, client]);
+  }, [open, changingBook, client, debouncedPickerSearch]);
 
   useEffect(() => {
     if (!open) {

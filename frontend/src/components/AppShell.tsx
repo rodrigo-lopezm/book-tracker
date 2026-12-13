@@ -177,7 +177,7 @@ export function AppShell({
       {/* Shell Body */}
       <div className="flex flex-1">
         {/* Persistent Desktop Left Navigation Rail */}
-        <aside className="hidden md:flex w-60 shrink-0 bg-light-surface-container-low dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex-col justify-between gap-gutter-xl">
+        <aside className="hidden md:flex md:sticky md:top-16 md:h-[calc(100vh-4rem)] md:overflow-y-auto w-60 shrink-0 bg-light-surface-container-low dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex-col justify-between gap-gutter-xl">
           <nav aria-label="Primary navigation" className="flex flex-col gap-gutter-xs">
             {NAV_ITEMS.map((item) => {
               const isActive = item.id === activeSection;

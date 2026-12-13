@@ -218,7 +218,7 @@ def test_validate_page_count_accepts_positive_or_none(pages):
     assert validate_page_count(pages) == pages
 
 
-@pytest.mark.parametrize("pages", [0, -10, True, False, 12.5, "300"])
+@pytest.mark.parametrize("pages", [0, -10, 100_001, 2_147_483_648, True, False, 12.5, "300"])
 def test_validate_page_count_rejects_invalid_values(pages):
     with pytest.raises(ValueError):
         validate_page_count(pages)
@@ -229,7 +229,7 @@ def test_validate_duration_minutes_accepts_positive_or_none(minutes):
     assert validate_duration_minutes(minutes) == minutes
 
 
-@pytest.mark.parametrize("minutes", [0, -5, True, False, 60.5, "120"])
+@pytest.mark.parametrize("minutes", [0, -5, 1_000_001, 2_147_483_648, True, False, 60.5, "120"])
 def test_validate_duration_minutes_rejects_invalid_values(minutes):
     with pytest.raises(ValueError):
         validate_duration_minutes(minutes)
@@ -292,14 +292,14 @@ def test_reading_session_validators_and_progress_computation():
 
     assert validate_pages_read(None) is None
     assert validate_pages_read(25) == 25
-    for bad_pages in (0, -5, True, False, 12.5, "10"):
+    for bad_pages in (0, -5, 100_001, 2_147_483_648, True, False, 12.5, "10"):
         with pytest.raises(ValueError):
             validate_pages_read(bad_pages)  # type: ignore[arg-type]
 
     assert validate_current_page(None) is None
     assert validate_current_page(0) == 0
     assert validate_current_page(142) == 142
-    for bad_page in (-1, True, False, 10.5, "10"):
+    for bad_page in (-1, 100_001, 2_147_483_648, True, False, 10.5, "10"):
         with pytest.raises(ValueError):
             validate_current_page(bad_page)  # type: ignore[arg-type]
 

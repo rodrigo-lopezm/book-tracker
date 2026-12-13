@@ -152,7 +152,7 @@ export function formatAverageStars(averageRating: number): string {
 }
 
 export function formatProgressSummary(
-  book: BookResponse,
+  book: Pick<BookResponse, "format" | "page_count" | "duration_minutes">,
   progress: {
     session_count: number;
     latest_page: number | null;

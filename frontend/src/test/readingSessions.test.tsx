@@ -392,4 +392,63 @@ describe("Milestone 8.1 — Reading Sessions Log UI", () => {
     await user.click(within(drawer).getByRole("button", { name: /delete session on 2026-05-12/i }));
     expect(await within(drawer).findByText(/no reading sessions logged yet/i)).toBeInTheDocument();
   });
+
+  it("queries backend search (q) from the LogSessionModal book picker so libraries over 100 books stay searchable", async () => {
+    const user = userEvent.setup();
+    const initialBook = makeBook();
+    const beyondHundredBook: UserBookResponse = {
+      ...makeBook({ id: 150, status: "reading", progress: null }),
+      book: {
+        ...makeBook().book,
+        isbn: "9780765326355",
+        title: "Way of Kings",
+        authors: ["Brandon Sanderson"],
+      },
+    };
+    const pickerQueries: string[] = [];
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+
+      if (url.pathname === "/health") {
+        return jsonResponse({ status: "ok" });
+      }
+      if (url.pathname === "/api/books" && method === "GET") {
+        const q = url.searchParams.get("q");
+        if (q) {
+          pickerQueries.push(q);
+          return jsonResponse({
+            items: [beyondHundredBook],
+            total: 1,
+            limit: 100,
+            offset: 0,
+          });
+        }
+        return jsonResponse({ items: [initialBook], total: 150, limit: 100, offset: 0 });
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+    render(<App client={client} />);
+
+    await screen.findByRole("heading", { name: "Dune" });
+
+    // Open top-bar "+ Log Session" picker
+    await user.click(screen.getByRole("button", { name: /log reading session/i }));
+    const dialog = await screen.findByRole("dialog", { name: /log reading session/i });
+
+    // Type a book title that wasn't in the initial 100-item batch
+    const searchInput = within(dialog).getByLabelText(/choose a book/i);
+    await user.type(searchInput, "Way of Kings");
+
+    await waitFor(() => {
+      expect(pickerQueries).toContain("Way of Kings");
+    });
+    expect(await within(dialog).findByText("Way of Kings")).toBeInTheDocument();
+  });
 });

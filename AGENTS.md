@@ -53,15 +53,15 @@ book-tracker/
 │   ├── guides/                 # Feature & deployment guides (cli-interaction.md, self-hosting.md, ...)
 │   ├── design/                 # Local-only Stitch mock-ups (gitignored; never commit)
 │   └── LEGAL_GDPR.md           # Planned legal/licensing checklist (Milestone 9.3)
-├── frontend/                   # Decoupled React 19 + Vite + TypeScript + Tailwind web UI (Milestones 6–7)
+├── frontend/                   # Decoupled React 19 + Vite + TypeScript + Tailwind web UI (Milestones 6–8)
 │   ├── .env.example            # VITE_API_BASE_URL (backend origin or '/' for same-origin proxy)
 │   ├── Dockerfile              # Multi-stage Node 22 build + unprivileged Nginx container
 │   ├── nginx.conf              # Same-origin /api/ & /health reverse proxy + static security headers
 │   ├── tailwind.config.ts      # Stitch design tokens
 │   └── src/
-│       ├── api/client.ts       # Typed BookTrackerApiClient (books, works & analytics endpoints)
+│       ├── api/client.ts       # Typed BookTrackerApiClient (books, sessions, works & analytics endpoints)
 │       ├── config.ts           # API base URL resolver (origin or same-origin '/') & cover URL sanitizer
-│       ├── components/         # AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, StarRating, Toast, WorksView
+│       ├── components/         # AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, LogSessionModal, StarRating, Toast, WorksView
 │       ├── hooks/              # useTheme (light/dark)
 │       ├── types/api.ts        # API contract types
 │       ├── utils/              # filters.ts, formatters.ts, isbn.ts
@@ -82,16 +82,16 @@ book-tracker/
 │   │   ├── dependencies.py     # Per-request repo, provider chain & user scoping
 │   │   ├── schemas.py          # Pydantic request/response contracts
 │   │   ├── security.py         # Strict CORS, slowapi rate limiting & security headers
-│   │   └── routes/             # /api/books, /api/works, and /api/analytics routers
+│   │   └── routes/             # /api/books (incl. /sessions), /api/works, and /api/analytics routers
 │   ├── core/
-│   │   ├── analytics.py        # Pure Core & Advanced reading analytics aggregations
+│   │   ├── analytics.py        # Pure Core & Advanced reading/session analytics & streak aggregations
 │   │   ├── errors.py           # Domain exceptions (e.g., ConfigurationError)
 │   │   ├── interfaces.py       # Abstract contracts (BookProvider, BookRepository)
-│   │   ├── models.py           # Domain dataclasses (Book, UserBook, Work, WorkRanking)
+│   │   ├── models.py           # Domain dataclasses (Book, UserBook, Work, WorkRanking, ReadingSession, ReadingProgress)
 │   │   ├── normalizers.py      # Cross-provider metadata & work-key normalizers
 │   │   ├── providers.py        # Pure provider combinators (FallbackBookProvider)
 │   │   ├── utils.py            # ISBN cleaning, modulo 10/11 validation & ISBN-13 conversion
-│   │   └── validators.py       # Reading status, rating (0-10 half-stars), rereads & read_date validators
+│   │   └── validators.py       # Reading status, rating (0-10 half-stars), rereads, read_date & reading session validators
 │   └── infrastructure/
 │       ├── database.py         # SQLiteBookRepository & CachedBookProvider
 │       ├── factory.py          # DATABASE_URL parser & SQLite/PostgreSQL repository factory

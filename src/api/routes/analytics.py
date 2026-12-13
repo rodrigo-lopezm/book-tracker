@@ -30,7 +30,8 @@ def get_analytics_overview(
     top_n: Annotated[int, Query(ge=1, le=MAX_TOP_N)] = DEFAULT_TOP_N,
 ) -> AnalyticsOverviewResponse:
     entries = repository.list_user_analytics_entries(user_id)
-    overview = build_analytics_overview(entries, year=year, top_n=top_n)
+    sessions = repository.list_user_analytics_sessions(user_id)
+    overview = build_analytics_overview(entries, sessions, year=year, top_n=top_n)
     return AnalyticsOverviewResponse.from_domain(overview)
 
 
@@ -42,5 +43,6 @@ def get_analytics_advanced(
     top_n: Annotated[int, Query(ge=1, le=MAX_TOP_N)] = DEFAULT_TOP_N,
 ) -> AnalyticsAdvancedResponse:
     entries = repository.list_user_analytics_entries(user_id)
-    advanced = build_analytics_advanced(entries, year=year, top_n=top_n)
+    sessions = repository.list_user_analytics_sessions(user_id)
+    advanced = build_analytics_advanced(entries, sessions, year=year, top_n=top_n)
     return AnalyticsAdvancedResponse.from_domain(advanced)
