@@ -651,6 +651,21 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
       name: /edit edition attributes/i,
     });
 
+    // Paperback (initial Dune format) shows Pages only, hiding Audio duration
+    expect(within(editionForm).getByLabelText(/^pages$/i)).toBeInTheDocument();
+    expect(within(editionForm).queryByLabelText(/audio duration/i)).not.toBeInTheDocument();
+
+    // Switching to Audiobook shows Audio duration only, hiding Pages
+    const formatSelect = within(editionForm).getByLabelText(/^format$/i);
+    await user.selectOptions(formatSelect, "audiobook");
+    expect(within(editionForm).queryByLabelText(/^pages$/i)).not.toBeInTheDocument();
+    expect(within(editionForm).getByLabelText(/audio duration/i)).toBeInTheDocument();
+
+    // Switching to Unspecified keeps both Pages and Audio duration visible
+    await user.selectOptions(formatSelect, "");
+    expect(within(editionForm).getByLabelText(/^pages$/i)).toBeInTheDocument();
+    expect(within(editionForm).getByLabelText(/audio duration/i)).toBeInTheDocument();
+
     // Reject javascript: cover URL on the client without hitting the API
     const coverInput = within(editionForm).getByLabelText(/cover url/i);
     await user.clear(coverInput);
@@ -662,7 +677,8 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
     expect(editionPatches).toHaveLength(0);
 
     // Fill valid Spanish hardcover edition attributes & cover URL
-    await user.selectOptions(within(editionForm).getByLabelText(/^format$/i), "hardcover");
+    await user.selectOptions(formatSelect, "hardcover");
+    expect(within(editionForm).queryByLabelText(/audio duration/i)).not.toBeInTheDocument();
     const langInput = within(editionForm).getByLabelText(/^language$/i);
     await user.clear(langInput);
     await user.type(langInput, "Spanish");

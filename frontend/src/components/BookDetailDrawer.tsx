@@ -118,6 +118,8 @@ export function BookDetailDrawer({
 
   const recordId = book.id;
   const isBusy = saving || savingEdition || deleting;
+  const showPagesInput = editionFormat !== "audiobook";
+  const showDurationInput = editionFormat === "" || editionFormat === "audiobook";
 
   const toggleEditionGenre = (genre: string) => {
     setEditionGenres((prev) =>
@@ -131,24 +133,28 @@ export function BookDetailDrawer({
       return;
     }
 
-    const trimmedPages = editionPageCount.trim();
     let parsedPages: number | null = null;
-    if (trimmedPages !== "") {
-      if (!/^[1-9]\d*$/.test(trimmedPages)) {
-        setEditionError("Page count must be a positive integer.");
-        return;
+    if (showPagesInput) {
+      const trimmedPages = editionPageCount.trim();
+      if (trimmedPages !== "") {
+        if (!/^[1-9]\d*$/.test(trimmedPages)) {
+          setEditionError("Page count must be a positive integer.");
+          return;
+        }
+        parsedPages = Number.parseInt(trimmedPages, 10);
       }
-      parsedPages = Number.parseInt(trimmedPages, 10);
     }
 
-    const trimmedDuration = editionDurationMinutes.trim();
     let parsedDuration: number | null = null;
-    if (trimmedDuration !== "") {
-      if (!/^[1-9]\d*$/.test(trimmedDuration)) {
-        setEditionError("Audio duration (minutes) must be a positive integer.");
-        return;
+    if (showDurationInput) {
+      const trimmedDuration = editionDurationMinutes.trim();
+      if (trimmedDuration !== "") {
+        if (!/^[1-9]\d*$/.test(trimmedDuration)) {
+          setEditionError("Audio duration (minutes) must be a positive integer.");
+          return;
+        }
+        parsedDuration = Number.parseInt(trimmedDuration, 10);
       }
-      parsedDuration = Number.parseInt(trimmedDuration, 10);
     }
 
     const trimmedCover = editionCoverUrl.trim();
@@ -445,46 +451,54 @@ export function BookDetailDrawer({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="edition-pages"
-                      className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                    >
-                      Pages
-                    </label>
-                    <input
-                      id="edition-pages"
-                      type="number"
-                      min={1}
-                      step={1}
-                      placeholder="e.g. 256"
-                      value={editionPageCount}
-                      disabled={savingEdition}
-                      onChange={(event) => setEditionPageCount(event.target.value)}
-                      className={`${EDITION_INPUT_CLASSES} font-mono text-mono-sm tabular-nums`}
-                    />
-                  </div>
+                <div
+                  className={`grid grid-cols-1 ${
+                    showPagesInput && showDurationInput ? "sm:grid-cols-2" : ""
+                  } gap-gutter-sm`}
+                >
+                  {showPagesInput && (
+                    <div className="flex flex-col gap-1">
+                      <label
+                        htmlFor="edition-pages"
+                        className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      >
+                        Pages
+                      </label>
+                      <input
+                        id="edition-pages"
+                        type="number"
+                        min={1}
+                        step={1}
+                        placeholder="e.g. 256"
+                        value={editionPageCount}
+                        disabled={savingEdition}
+                        onChange={(event) => setEditionPageCount(event.target.value)}
+                        className={`${EDITION_INPUT_CLASSES} font-mono text-mono-sm tabular-nums`}
+                      />
+                    </div>
+                  )}
 
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="edition-duration"
-                      className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                    >
-                      Audio duration (min)
-                    </label>
-                    <input
-                      id="edition-duration"
-                      type="number"
-                      min={1}
-                      step={1}
-                      placeholder="e.g. 540"
-                      value={editionDurationMinutes}
-                      disabled={savingEdition}
-                      onChange={(event) => setEditionDurationMinutes(event.target.value)}
-                      className={`${EDITION_INPUT_CLASSES} font-mono text-mono-sm tabular-nums`}
-                    />
-                  </div>
+                  {showDurationInput && (
+                    <div className="flex flex-col gap-1">
+                      <label
+                        htmlFor="edition-duration"
+                        className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      >
+                        Audio duration (min)
+                      </label>
+                      <input
+                        id="edition-duration"
+                        type="number"
+                        min={1}
+                        step={1}
+                        placeholder="e.g. 540"
+                        value={editionDurationMinutes}
+                        disabled={savingEdition}
+                        onChange={(event) => setEditionDurationMinutes(event.target.value)}
+                        className={`${EDITION_INPUT_CLASSES} font-mono text-mono-sm tabular-nums`}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">

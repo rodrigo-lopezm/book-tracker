@@ -239,15 +239,17 @@ export function AddBookModal({
 
     let pageCount: number | null = null;
     let durationMinutes: number | null = null;
-    if (manualFormat === "audiobook") {
-      if (manualDurationMinutes.trim()) {
-        if (!/^[1-9]\d*$/.test(manualDurationMinutes.trim())) {
-          setErrorMessage("Duration must be a positive whole number of minutes.");
-          return;
-        }
-        durationMinutes = Number.parseInt(manualDurationMinutes.trim(), 10);
+    const showManualPages = manualFormat !== "audiobook";
+    const showManualDuration = manualFormat === "" || manualFormat === "audiobook";
+
+    if (showManualDuration && manualDurationMinutes.trim()) {
+      if (!/^[1-9]\d*$/.test(manualDurationMinutes.trim())) {
+        setErrorMessage("Duration must be a positive whole number of minutes.");
+        return;
       }
-    } else if (manualPageCount.trim()) {
+      durationMinutes = Number.parseInt(manualDurationMinutes.trim(), 10);
+    }
+    if (showManualPages && manualPageCount.trim()) {
       if (!/^[1-9]\d*$/.test(manualPageCount.trim())) {
         setErrorMessage("Page count must be a positive whole number.");
         return;
@@ -857,27 +859,7 @@ export function AddBookModal({
                       />
                     </div>
 
-                    {manualFormat === "audiobook" ? (
-                      <div className="flex flex-col gap-gutter-xs">
-                        <label
-                          htmlFor="manual-duration"
-                          className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                        >
-                          Duration (minutes)
-                        </label>
-                        <input
-                          id="manual-duration"
-                          type="number"
-                          min={1}
-                          step={1}
-                          placeholder="e.g. 540"
-                          value={manualDurationMinutes}
-                          disabled={submitting}
-                          onChange={(event) => setManualDurationMinutes(event.target.value)}
-                          className={`${INPUT_CLASSES} font-mono text-mono-sm`}
-                        />
-                      </div>
-                    ) : (
+                    {manualFormat !== "audiobook" && (
                       <div className="flex flex-col gap-gutter-xs">
                         <label
                           htmlFor="manual-pages"
@@ -894,6 +876,28 @@ export function AddBookModal({
                           value={manualPageCount}
                           disabled={submitting}
                           onChange={(event) => setManualPageCount(event.target.value)}
+                          className={`${INPUT_CLASSES} font-mono text-mono-sm`}
+                        />
+                      </div>
+                    )}
+
+                    {(manualFormat === "" || manualFormat === "audiobook") && (
+                      <div className="flex flex-col gap-gutter-xs">
+                        <label
+                          htmlFor="manual-duration"
+                          className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                        >
+                          Duration (minutes)
+                        </label>
+                        <input
+                          id="manual-duration"
+                          type="number"
+                          min={1}
+                          step={1}
+                          placeholder="e.g. 540"
+                          value={manualDurationMinutes}
+                          disabled={submitting}
+                          onChange={(event) => setManualDurationMinutes(event.target.value)}
                           className={`${INPUT_CLASSES} font-mono text-mono-sm`}
                         />
                       </div>
