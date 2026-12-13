@@ -46,7 +46,7 @@ book-tracker/
 ├── main.py                     # Thin CLI entry point
 ├── .env / .env.example         # Local secrets & config (USER_AGENT, DATABASE_URL, CORS/rate limits)
 ├── .aiignore / .gitignore      # Privacy & Git exclusions
-├── .github/workflows/CI.yml    # CI: runs the full agent_check.py gate on PRs and pushes to main
+├── .github/workflows/CI.yml    # CI: runs agent_check.py + Docker Compose smoke checks on PRs and main
 ├── data/                       # Local SQLite DBs & sample fixtures (DBs ignored by Git)
 ├── docs/
 │   ├── PLAN.md                 # Phased roadmap & live progress tracker
