@@ -21,10 +21,13 @@ from src.core.models import (
     BookFormat,
     CatalogSource,
     LiteraryForm,
+    ReadingProgress,
+    ReadingSession,
     ReadingStatus,
     UserBook,
     Work,
     WorkRanking,
+    compute_reading_progress,
 )
 from src.core.normalizers import (
     build_work_match_key,
@@ -50,6 +53,7 @@ from src.core.validators import (
     validate_page_count,
     validate_rating,
     validate_read_date,
+    validate_reading_session_fields,
     validate_reading_status,
     validate_rereads,
 )
@@ -257,6 +261,23 @@ CREATE INDEX IF NOT EXISTS idx_user_books_user_id ON user_books(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_books_book_id ON user_books(book_id);
 CREATE INDEX IF NOT EXISTS idx_user_books_rating ON user_books(rating);
 
+CREATE TABLE IF NOT EXISTS reading_sessions (
+    id INTEGER PRIMARY KEY,
+    user_book_id INTEGER NOT NULL REFERENCES user_books(id) ON DELETE CASCADE,
+    session_date TEXT NOT NULL CHECK (LENGTH(TRIM(session_date)) = 10),
+    pages_read INTEGER CHECK (pages_read IS NULL OR pages_read > 0),
+    current_page INTEGER CHECK (current_page IS NULL OR current_page >= 0),
+    duration_minutes INTEGER CHECK (duration_minutes IS NULL OR duration_minutes > 0),
+    current_chapter TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_sessions_user_book_date
+    ON reading_sessions(user_book_id, session_date DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reading_sessions_date
+    ON reading_sessions(session_date);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS books_catalog_fts
 USING fts5(title, content='books_catalog', content_rowid='id');
 
@@ -305,10 +326,59 @@ SELECT user_books.id AS user_book_id,
        books_catalog.cover_url,
        books_catalog.source,
        books_catalog.created_by_user_id,
-       works.external_key AS work_external_key
+       works.external_key AS work_external_key,
+       (
+           SELECT COUNT(*)
+           FROM reading_sessions rs
+           WHERE rs.user_book_id = user_books.id
+       ) AS session_count,
+       (
+           SELECT COALESCE(SUM(rs.pages_read), 0)
+           FROM reading_sessions rs
+           WHERE rs.user_book_id = user_books.id
+       ) AS total_pages_logged,
+       (
+           SELECT COALESCE(SUM(rs.duration_minutes), 0)
+           FROM reading_sessions rs
+           WHERE rs.user_book_id = user_books.id
+       ) AS total_minutes_logged,
+       (
+           SELECT rs.current_page
+           FROM reading_sessions rs
+           WHERE rs.user_book_id = user_books.id AND rs.current_page IS NOT NULL
+           ORDER BY rs.session_date DESC, rs.id DESC
+           LIMIT 1
+       ) AS latest_page,
+       (
+           SELECT rs.current_chapter
+           FROM reading_sessions rs
+           WHERE rs.user_book_id = user_books.id AND rs.current_chapter IS NOT NULL
+           ORDER BY rs.session_date DESC, rs.id DESC
+           LIMIT 1
+       ) AS latest_chapter,
+       (
+           SELECT rs.session_date
+           FROM reading_sessions rs
+           WHERE rs.user_book_id = user_books.id
+           ORDER BY rs.session_date DESC, rs.id DESC
+           LIMIT 1
+       ) AS last_session_date
 FROM user_books
 JOIN books_catalog ON books_catalog.id = user_books.book_id
 LEFT JOIN works ON works.id = books_catalog.work_id
+"""
+
+_READING_SESSION_SELECT = """
+SELECT id,
+       user_book_id,
+       session_date,
+       pages_read,
+       current_page,
+       duration_minutes,
+       current_chapter,
+       notes,
+       created_at
+FROM reading_sessions
 """
 
 _WORK_SELECT = """
@@ -402,15 +472,59 @@ def _work_from_row(row: sqlite3.Row | Mapping[str, Any], *, id_column: str = "id
 
 
 def _user_book_from_row(row: sqlite3.Row | Mapping[str, Any]) -> UserBook:
+    book = _book_from_row(row)
+    raw_session_count = _row_get(row, "session_count")
+    session_count = int(raw_session_count) if raw_session_count is not None else 0
+    progress: ReadingProgress | None = None
+    if session_count > 0:
+        raw_latest_page = _row_get(row, "latest_page")
+        raw_total_pages = _row_get(row, "total_pages_logged")
+        raw_total_minutes = _row_get(row, "total_minutes_logged")
+        progress = compute_reading_progress(
+            session_count=session_count,
+            latest_page=int(raw_latest_page) if raw_latest_page is not None else None,
+            latest_chapter=_row_get(row, "latest_chapter"),
+            total_pages_logged=int(raw_total_pages) if raw_total_pages is not None else 0,
+            total_minutes_logged=int(raw_total_minutes) if raw_total_minutes is not None else 0,
+            last_session_date=_row_get(row, "last_session_date"),
+            book_format=book.format,
+            page_count=book.page_count,
+            duration_minutes=book.duration_minutes,
+        )
+
     return UserBook(
         id=int(row["user_book_id"]),
         user_id=row["user_id"],
-        book=_book_from_row(row),
+        book=book,
         status=validate_reading_status(row["status"]),
         rating=validate_rating(row["rating"]),
         rereads=validate_rereads(row["rereads"]),
         notes=row["notes"],
         read_date=row["read_date"],
+        progress=progress,
+    )
+
+
+def _reading_session_from_row(row: sqlite3.Row | Mapping[str, Any]) -> ReadingSession:
+    raw_pages = _row_get(row, "pages_read")
+    raw_current_page = _row_get(row, "current_page")
+    raw_duration = _row_get(row, "duration_minutes")
+    raw_created_at = _row_get(row, "created_at")
+    created_at = (
+        raw_created_at.isoformat()
+        if hasattr(raw_created_at, "isoformat")
+        else (str(raw_created_at) if raw_created_at is not None else None)
+    )
+    return ReadingSession(
+        id=int(row["id"]),
+        user_book_id=int(row["user_book_id"]),
+        session_date=str(row["session_date"]),
+        pages_read=int(raw_pages) if raw_pages is not None else None,
+        current_page=int(raw_current_page) if raw_current_page is not None else None,
+        duration_minutes=int(raw_duration) if raw_duration is not None else None,
+        current_chapter=_row_get(row, "current_chapter"),
+        notes=_row_get(row, "notes"),
+        created_at=created_at,
     )
 
 
@@ -2591,6 +2705,128 @@ class SQLiteBookRepository:
             (clean_user_id,),
         ).fetchall()
         return [_analytics_entry_from_row(row) for row in rows]
+
+    def add_reading_session(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        session_date: str,
+        pages_read: int | None = None,
+        current_page: int | None = None,
+        duration_minutes: int | None = None,
+        current_chapter: str | None = None,
+        notes: str | None = None,
+    ) -> tuple[ReadingSession, UserBook] | None:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id):
+            return None
+        (
+            valid_date,
+            valid_pages,
+            valid_current_page,
+            valid_duration,
+            valid_chapter,
+            valid_notes,
+        ) = validate_reading_session_fields(
+            session_date=session_date,
+            pages_read=pages_read,
+            current_page=current_page,
+            duration_minutes=duration_minutes,
+            current_chapter=current_chapter,
+            notes=notes,
+        )
+
+        with self._connection:
+            existing = self._connection.execute(
+                "SELECT id, status FROM user_books WHERE id = ? AND user_id = ?",
+                (record_id, clean_user_id),
+            ).fetchone()
+            if existing is None:
+                return None
+
+            cursor = self._connection.execute(
+                """
+                INSERT INTO reading_sessions (
+                    user_book_id, session_date, pages_read, current_page,
+                    duration_minutes, current_chapter, notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    valid_date,
+                    valid_pages,
+                    valid_current_page,
+                    valid_duration,
+                    valid_chapter,
+                    valid_notes,
+                ),
+            )
+            session_id = cursor.lastrowid
+            if session_id is None:
+                raise RuntimeError("Failed to persist reading session.")
+
+            if str(existing["status"]) == "to_read":
+                self._connection.execute(
+                    "UPDATE user_books SET status = 'reading' WHERE id = ? AND user_id = ?",
+                    (record_id, clean_user_id),
+                )
+
+            session_row = self._connection.execute(
+                f"{_READING_SESSION_SELECT} WHERE id = ?",
+                (int(session_id),),
+            ).fetchone()
+
+        if session_row is None:
+            raise RuntimeError("Saved reading session could not be read back.")
+        updated_record = self.get_user_book_by_id(clean_user_id, record_id)
+        if updated_record is None:
+            raise RuntimeError("Parent reading record disappeared after session save.")
+        return _reading_session_from_row(session_row), updated_record
+
+    def list_reading_sessions(
+        self,
+        user_id: str,
+        record_id: int,
+    ) -> tuple[list[ReadingSession], UserBook] | None:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id):
+            return None
+        record = self.get_user_book_by_id(clean_user_id, record_id)
+        if record is None:
+            return None
+        rows = self._connection.execute(
+            f"{_READING_SESSION_SELECT} WHERE user_book_id = ? ORDER BY session_date DESC, id DESC",
+            (record_id,),
+        ).fetchall()
+        return [_reading_session_from_row(row) for row in rows], record
+
+    def delete_reading_session(
+        self,
+        user_id: str,
+        record_id: int,
+        session_id: int,
+    ) -> bool:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id) or not _is_positive_id(session_id):
+            return False
+        with self._connection:
+            cursor = self._connection.execute(
+                """
+                DELETE FROM reading_sessions
+                WHERE id = ?
+                  AND user_book_id = ?
+                  AND EXISTS (
+                      SELECT 1
+                      FROM user_books
+                      WHERE user_books.id = reading_sessions.user_book_id
+                        AND user_books.user_id = ?
+                  )
+                """,
+                (session_id, record_id, clean_user_id),
+            )
+            return cursor.rowcount > 0
 
 
 class CachedBookProvider(BookProvider):

@@ -270,3 +270,102 @@ def test_validate_user_tier_accepts_valid_values(raw_tier, expected):
 def test_validate_user_tier_rejects_invalid_values(raw_tier):
     with pytest.raises(ValueError):
         validate_user_tier(raw_tier)
+
+
+def test_reading_session_validators_and_progress_computation():
+    from src.core.models import compute_reading_progress
+    from src.core.validators import (
+        MAX_SESSION_CHAPTER_LENGTH,
+        MAX_SESSION_NOTES_LENGTH,
+        validate_current_page,
+        validate_pages_read,
+        validate_reading_session_fields,
+        validate_session_chapter,
+        validate_session_date,
+        validate_session_notes,
+    )
+
+    assert validate_session_date(" 2026-05-14 ") == "2026-05-14"
+    for bad_date in ("2026", "2026-05", "2026-02-30", "2025-02-29", "May 14, 2026", "", 20260514):
+        with pytest.raises(ValueError):
+            validate_session_date(bad_date)  # type: ignore[arg-type]
+
+    assert validate_pages_read(None) is None
+    assert validate_pages_read(25) == 25
+    for bad_pages in (0, -5, True, False, 12.5, "10"):
+        with pytest.raises(ValueError):
+            validate_pages_read(bad_pages)  # type: ignore[arg-type]
+
+    assert validate_current_page(None) is None
+    assert validate_current_page(0) == 0
+    assert validate_current_page(142) == 142
+    for bad_page in (-1, True, False, 10.5, "10"):
+        with pytest.raises(ValueError):
+            validate_current_page(bad_page)  # type: ignore[arg-type]
+
+    assert validate_session_chapter("  Chapter 4  ") == "Chapter 4"
+    assert validate_session_chapter("   ") is None
+    with pytest.raises(ValueError):
+        validate_session_chapter("x" * (MAX_SESSION_CHAPTER_LENGTH + 1))
+
+    assert validate_session_notes("  Great pacing  ") == "Great pacing"
+    assert validate_session_notes("  ") is None
+    with pytest.raises(ValueError):
+        validate_session_notes("x" * (MAX_SESSION_NOTES_LENGTH + 1))
+
+    # Reject completely empty session (only session_date provided)
+    with pytest.raises(ValueError, match="at least one"):
+        validate_reading_session_fields(session_date="2026-05-14")
+
+    # Accepts valid session with any single detail
+    validated = validate_reading_session_fields(
+        session_date="2026-05-14",
+        pages_read=30,
+        current_page=150,
+        duration_minutes=45,
+        current_chapter="  Ch. 5 ",
+        notes="  Good twist ",
+    )
+    assert validated == ("2026-05-14", 30, 150, 45, "Ch. 5", "Good twist")
+
+    # Progress calculation: print uses latest_page when present, capped at 100.0
+    print_progress = compute_reading_progress(
+        session_count=2,
+        latest_page=206,
+        latest_chapter="Ch. 6",
+        total_pages_logged=100,
+        total_minutes_logged=90,
+        last_session_date="2026-05-14",
+        book_format="paperback",
+        page_count=412,
+        duration_minutes=None,
+    )
+    assert print_progress.progress_percent == 50.0
+
+    # Fallback to total_pages_logged when latest_page is None, capped at 100%
+    fallback_progress = compute_reading_progress(
+        session_count=3,
+        latest_page=None,
+        latest_chapter=None,
+        total_pages_logged=500,
+        total_minutes_logged=0,
+        last_session_date="2026-05-14",
+        book_format="ebook",
+        page_count=400,
+        duration_minutes=None,
+    )
+    assert fallback_progress.progress_percent == 100.0
+
+    # Audiobook uses total_minutes_logged / duration_minutes
+    audio_progress = compute_reading_progress(
+        session_count=2,
+        latest_page=None,
+        latest_chapter="Part 2",
+        total_pages_logged=0,
+        total_minutes_logged=150,
+        last_session_date="2026-05-14",
+        book_format="audiobook",
+        page_count=None,
+        duration_minutes=600,
+    )
+    assert audio_progress.progress_percent == 25.0

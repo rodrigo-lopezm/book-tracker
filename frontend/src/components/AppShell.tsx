@@ -25,6 +25,7 @@ export interface AppShellProps {
   searchQuery: string;
   onSearchChange: (value: string) => void;
   onOpenAddBook: () => void;
+  onOpenLogSession?: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
   apiHealthy: boolean | null;
@@ -38,6 +39,7 @@ export function AppShell({
   searchQuery,
   onSearchChange,
   onOpenAddBook,
+  onOpenLogSession,
   isDark,
   onToggleTheme,
   apiHealthy,
@@ -98,6 +100,20 @@ export function AppShell({
 
         {/* Global Actions */}
         <div className="flex items-center gap-gutter-sm shrink-0">
+          {onOpenLogSession && (
+            <button
+              type="button"
+              onClick={onOpenLogSession}
+              aria-label="Log reading session"
+              className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary transition-colors duration-state-change ease-state-change shrink-0"
+            >
+              <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                edit_calendar
+              </span>
+              <span className="hidden sm:inline font-label text-label-md">Log Session</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenAddBook}

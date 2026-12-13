@@ -29,6 +29,7 @@ export interface AddBookModalProps {
   open: boolean;
   client: BookTrackerApiClient;
   defaultStatus?: ReadingStatus;
+  contextNotice?: string | null;
   onClose: () => void;
   onBookAdded: (record: UserBookResponse, wasAlreadyTracked: boolean) => void;
 }
@@ -49,6 +50,7 @@ export function AddBookModal({
   open,
   client,
   defaultStatus = "to_read",
+  contextNotice = null,
   onClose,
   onBookAdded,
 }: AddBookModalProps) {
@@ -333,6 +335,22 @@ export function AddBookModal({
             </span>
           </button>
         </div>
+
+        {/* Context Notice (e.g. returning to Log Session) */}
+        {contextNotice && (
+          <div
+            role="status"
+            className="mx-gutter-lg mt-gutter-md rounded-md bg-light-surface-variant/70 dark:bg-dark-surface-variant/70 border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm flex items-center gap-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface"
+          >
+            <span
+              aria-hidden="true"
+              className="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary shrink-0"
+            >
+              info
+            </span>
+            <span>{contextNotice}</span>
+          </div>
+        )}
 
         {/* Mode Switch Tabs */}
         <div className="px-gutter-lg pt-gutter-md">

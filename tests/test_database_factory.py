@@ -164,6 +164,9 @@ def test_postgres_repository_initializes_schema_and_uses_parameterized_queries()
         assert "user_books_user_id_fkey" in ddl
         assert "user_books_book_id_fkey" in ddl
         assert "user_books_rating_check" in ddl
+        assert "CREATE TABLE IF NOT EXISTS reading_sessions" in ddl
+        assert "idx_reading_sessions_user_book_date" in ddl
+        assert "idx_reading_sessions_date" in ddl
         assert "JSONB" in ddl
         assert repo is not None
     assert conn.closed is True
@@ -1056,3 +1059,93 @@ def test_postgres_patch_book_edition_by_record_id_contract() -> None:
     assert any("UPDATE books_catalog" in sql and "%s::jsonb" in sql for sql, _ in conn.executed)
     assert any("SET literary_form = %s" in sql for sql, _ in conn.executed)
     assert any("SET genres = %s::jsonb" in sql for sql, _ in conn.executed)
+
+
+def test_postgres_reading_sessions_crud_contract() -> None:
+    session_row = {
+        "id": 15,
+        "user_book_id": 7,
+        "session_date": "2026-05-14",
+        "pages_read": 45,
+        "current_page": 145,
+        "duration_minutes": 40,
+        "current_chapter": "Chapter 6",
+        "notes": "Steady progress",
+        "created_at": "2026-05-14T20:00:00+00:00",
+    }
+    updated_user_book_row = {
+        "user_book_id": 7,
+        "user_id": "alice",
+        "status": "reading",
+        "rating": None,
+        "rereads": 0,
+        "notes": None,
+        "read_date": None,
+        "isbn": DUNE_ISBN13,
+        "title": "Dune",
+        "authors": ["Frank Herbert"],
+        "genres": ["Science Fiction"],
+        "publish_date": "1965",
+        "literary_form": "novel",
+        "format": "paperback",
+        "page_count": 400,
+        "duration_minutes": None,
+        "language": "en",
+        "publisher": "Ace Books",
+        "cover_url": None,
+        "source": "open_library",
+        "created_by_user_id": None,
+        "work_external_key": "openlibrary:/works/OL893415W",
+        "session_count": 1,
+        "total_pages_logged": 45,
+        "total_minutes_logged": 40,
+        "latest_page": 145,
+        "latest_chapter": "Chapter 6",
+        "last_session_date": "2026-05-14",
+    }
+    conn = FakePostgresConnection(
+        responses=[
+            FakePostgresCursor(fetchone_result={"id": 7, "status": "to_read"}),  # owner check
+            FakePostgresCursor(fetchone_result=session_row),  # INSERT reading_sessions RETURNING
+            FakePostgresCursor(),  # UPDATE user_books status -> reading
+            FakePostgresCursor(fetchone_result=updated_user_book_row),  # get_user_book_by_id
+            FakePostgresCursor(fetchone_result=updated_user_book_row),  # list -> get_user_book
+            FakePostgresCursor(fetchall_result=[session_row]),  # list -> SELECT sessions
+            FakePostgresCursor(rowcount=1),  # DELETE reading_sessions
+        ]
+    )
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    created = repo.add_reading_session(
+        "alice",
+        7,
+        session_date="2026-05-14",
+        pages_read=45,
+        current_page=145,
+        duration_minutes=40,
+        current_chapter="Chapter 6",
+        notes="Steady progress",
+    )
+    assert created is not None
+    session, record = created
+    assert session.id == 15
+    assert session.pages_read == 45
+    assert record.status == "reading"
+    assert record.progress is not None
+    assert record.progress.latest_page == 145
+    assert record.progress.progress_percent == 36.2
+    assert any(
+        "INSERT INTO reading_sessions" in sql and "RETURNING" in sql for sql, _ in conn.executed
+    )
+    assert any("SET status = 'reading'" in sql for sql, _ in conn.executed)
+
+    listed = repo.list_reading_sessions("alice", 7)
+    assert listed is not None
+    sessions, listed_record = listed
+    assert len(sessions) == 1
+    assert listed_record.id == 7
+
+    assert repo.delete_reading_session("alice", 7, 15) is True
+    delete_sql, delete_params = conn.executed[-1]
+    assert "DELETE FROM reading_sessions" in delete_sql
+    assert delete_params == (15, 7, "alice")

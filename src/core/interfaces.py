@@ -3,7 +3,7 @@ from types import TracebackType
 from typing import Final, Literal, Protocol, Self
 
 from src.core.analytics import AnalyticsEntry
-from src.core.models import Book, UserBook, Work, WorkRanking
+from src.core.models import Book, ReadingSession, UserBook, Work, WorkRanking
 
 DEFAULT_PAGE_LIMIT = 20
 MAX_PAGE_LIMIT = 100
@@ -207,3 +207,29 @@ class BookRepository(Protocol):
     ) -> tuple[list[WorkRanking], int]: ...
 
     def list_user_analytics_entries(self, user_id: str) -> list[AnalyticsEntry]: ...
+
+    def add_reading_session(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        session_date: str,
+        pages_read: int | None = None,
+        current_page: int | None = None,
+        duration_minutes: int | None = None,
+        current_chapter: str | None = None,
+        notes: str | None = None,
+    ) -> tuple[ReadingSession, UserBook] | None: ...
+
+    def list_reading_sessions(
+        self,
+        user_id: str,
+        record_id: int,
+    ) -> tuple[list[ReadingSession], UserBook] | None: ...
+
+    def delete_reading_session(
+        self,
+        user_id: str,
+        record_id: int,
+        session_id: int,
+    ) -> bool: ...

@@ -2029,3 +2029,118 @@ def test_sqlite_get_work_editions_tracked_only() -> None:
 
         with pytest.raises(ValueError, match="tracked_only requires user_id"):
             repo.get_work_editions(work.id, tracked_only=True)
+
+
+def test_sqlite_reading_sessions_crud_promotion_progress_cascade_and_isolation() -> None:
+    with SQLiteBookRepository(":memory:") as repo:
+        book_id = repo.save_book(
+            Book(
+                isbn="9780441172719",
+                title="Dune",
+                authors=["Frank Herbert"],
+                format="paperback",
+                page_count=400,
+                source="manual",
+            )
+        )
+        alice_record_id = repo.save_user_book("alice", book_id, status="to_read")
+        bob_record_id = repo.save_user_book("bob", book_id, status="reading")
+
+        # No sessions yet -> progress is None
+        initial = repo.get_user_book_by_id("alice", alice_record_id)
+        assert initial is not None
+        assert initial.status == "to_read"
+        assert initial.progress is None
+
+        # First session auto-promotes to_read -> reading and computes progress
+        first_res = repo.add_reading_session(
+            "alice",
+            alice_record_id,
+            session_date="2026-05-10",
+            pages_read=80,
+            current_page=80,
+            duration_minutes=60,
+            current_chapter="Chapter 3",
+            notes="Strong opening",
+        )
+        assert first_res is not None
+        session1, updated1 = first_res
+        assert session1.user_book_id == alice_record_id
+        assert session1.session_date == "2026-05-10"
+        assert session1.pages_read == 80
+        assert session1.current_page == 80
+        assert session1.duration_minutes == 60
+        assert session1.current_chapter == "Chapter 3"
+        assert session1.notes == "Strong opening"
+        assert updated1.status == "reading"
+        assert updated1.progress is not None
+        assert updated1.progress.session_count == 1
+        assert updated1.progress.latest_page == 80
+        assert updated1.progress.latest_chapter == "Chapter 3"
+        assert updated1.progress.total_pages_logged == 80
+        assert updated1.progress.total_minutes_logged == 60
+        assert updated1.progress.last_session_date == "2026-05-10"
+        assert updated1.progress.progress_percent == 20.0
+
+        # Second session on a later date updates progress totals and latest markers
+        second_res = repo.add_reading_session(
+            "alice",
+            alice_record_id,
+            session_date="2026-05-12",
+            pages_read=120,
+            current_page=200,
+            duration_minutes=90,
+            current_chapter="Chapter 8",
+        )
+        assert second_res is not None
+        session2, updated2 = second_res
+        assert updated2.progress is not None
+        assert updated2.progress.session_count == 2
+        assert updated2.progress.latest_page == 200
+        assert updated2.progress.latest_chapter == "Chapter 8"
+        assert updated2.progress.total_pages_logged == 200
+        assert updated2.progress.total_minutes_logged == 150
+        assert updated2.progress.last_session_date == "2026-05-12"
+        assert updated2.progress.progress_percent == 50.0
+
+        # List returns newest date first (session_date DESC, id DESC)
+        listed = repo.list_reading_sessions("alice", alice_record_id)
+        assert listed is not None
+        sessions, record = listed
+        assert [s.id for s in sessions] == [session2.id, session1.id]
+        assert record.progress == updated2.progress
+
+        # query_user_books also populates progress in the single query
+        queried, total = repo.query_user_books("alice", status="reading")
+        assert total == 1
+        assert queried[0].progress is not None
+        assert queried[0].progress.progress_percent == 50.0
+
+        # Multi-user isolation: bob cannot view, add to, or delete alice's sessions
+        assert repo.list_reading_sessions("bob", alice_record_id) is None
+        assert (
+            repo.add_reading_session(
+                "bob", alice_record_id, session_date="2026-05-13", pages_read=10
+            )
+            is None
+        )
+        assert repo.delete_reading_session("bob", alice_record_id, session2.id) is False
+        assert repo.delete_reading_session("alice", bob_record_id, session2.id) is False
+
+        # Delete session2 -> progress falls back to session1
+        assert repo.delete_reading_session("alice", alice_record_id, session2.id) is True
+        assert repo.delete_reading_session("alice", alice_record_id, session2.id) is False
+        after_delete = repo.get_user_book_by_id("alice", alice_record_id)
+        assert after_delete is not None
+        assert after_delete.progress is not None
+        assert after_delete.progress.session_count == 1
+        assert after_delete.progress.latest_page == 80
+        assert after_delete.progress.progress_percent == 20.0
+
+        # Deleting parent user_books row cascades and removes reading_sessions
+        assert repo.delete_user_book_by_id("alice", alice_record_id) is True
+        remaining_rows = repo._connection.execute(
+            "SELECT COUNT(*) AS cnt FROM reading_sessions WHERE user_book_id = ?",
+            (alice_record_id,),
+        ).fetchone()
+        assert int(remaining_rows["cnt"]) == 0

@@ -435,5 +435,70 @@ describe("BookTrackerApiClient", () => {
     expect(advanced.available_years).toEqual([2025]);
     expect(fetchMock.mock.calls[1][0]).toBe("http://localhost:8000/api/analytics/advanced");
   });
-});
 
+  it("supports listing, creating, and deleting reading sessions for a tracked record", async () => {
+    const sampleSession = {
+      id: 10,
+      user_book_id: 1,
+      session_date: "2026-05-14",
+      pages_read: 40,
+      current_page: 120,
+      duration_minutes: 35,
+      current_chapter: "Chapter 5",
+      notes: "Great chapter",
+      created_at: "2026-05-14T20:00:00Z",
+    };
+    const sampleProgress = {
+      session_count: 1,
+      latest_page: 120,
+      latest_chapter: "Chapter 5",
+      total_pages_logged: 40,
+      total_minutes_logged: 35,
+      last_session_date: "2026-05-14",
+      progress_percent: 29.1,
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ items: [sampleSession], progress: sampleProgress }))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            session: sampleSession,
+            record: { ...SAMPLE_USER_BOOK, status: "reading", progress: sampleProgress },
+          },
+          201,
+          "Created",
+        ),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204, statusText: "No Content" }));
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    const listed = await client.listReadingSessions(1);
+    expect(listed.items).toHaveLength(1);
+    expect(listed.progress.latest_page).toBe(120);
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:8000/api/books/records/1/sessions");
+
+    const created = await client.createReadingSession(1, {
+      session_date: "2026-05-14",
+      pages_read: 40,
+      current_page: 120,
+      duration_minutes: 35,
+      current_chapter: "Chapter 5",
+      notes: "Great chapter",
+    });
+    expect(created.session.id).toBe(10);
+    expect(created.record.progress?.progress_percent).toBe(29.1);
+    expect(fetchMock.mock.calls[1][1]?.method).toBe("POST");
+
+    await expect(client.deleteReadingSession(1, 10)).resolves.toBeUndefined();
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      "http://localhost:8000/api/books/records/1/sessions/10",
+    );
+    expect(fetchMock.mock.calls[2][1]?.method).toBe("DELETE");
+  });
+});
