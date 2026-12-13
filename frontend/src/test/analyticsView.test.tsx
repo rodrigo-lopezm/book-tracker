@@ -122,6 +122,72 @@ const ADVANCED_ALL_TIME: AnalyticsAdvancedResponse = {
   genre_rating_insights: [
     { genre: "Science Fiction", work_count: 2, rated_work_count: 2, average_rating: 9.0 },
   ],
+  session_activity: {
+    current_streak_days: 4,
+    read_today: false,
+    longest_streak_days: 9,
+    active_reading_days: 12,
+    total_sessions: 16,
+    total_pages_logged: 340,
+    total_minutes_logged: 210,
+    average_pages_per_active_day: 28.3,
+    last_session_date: "2025-03-14",
+  },
+  weekly_session_pace: [
+    {
+      period: "2025-W10",
+      period_start: "2025-03-03",
+      sessions_count: 3,
+      pages_read: 120,
+      duration_minutes: 75,
+      audio_minutes: 0,
+    },
+    {
+      period: "2025-W11",
+      period_start: "2025-03-10",
+      sessions_count: 4,
+      pages_read: 220,
+      duration_minutes: 135,
+      audio_minutes: 0,
+    },
+  ],
+  monthly_session_pace: [
+    {
+      period: "2025-02",
+      period_start: "2025-02-01",
+      sessions_count: 6,
+      pages_read: 140,
+      duration_minutes: 90,
+      audio_minutes: 0,
+    },
+    {
+      period: "2025-03",
+      period_start: "2025-03-01",
+      sessions_count: 10,
+      pages_read: 200,
+      duration_minutes: 120,
+      audio_minutes: 0,
+    },
+  ],
+  active_books: [
+    {
+      record_id: 7,
+      title: "Dune Messiah",
+      authors: ["Frank Herbert"],
+      format: "paperback",
+      page_count: 320,
+      duration_minutes: null,
+      progress: {
+        session_count: 3,
+        latest_page: 160,
+        latest_chapter: "Chapter 9",
+        total_pages_logged: 160,
+        total_minutes_logged: 95,
+        last_session_date: "2025-03-14",
+        progress_percent: 50.0,
+      },
+    },
+  ],
 };
 
 const EMPTY_OVERVIEW: AnalyticsOverviewResponse = {
@@ -166,6 +232,20 @@ const EMPTY_ADVANCED: AnalyticsAdvancedResponse = {
   language_breakdown: [],
   reread_highlights: [],
   genre_rating_insights: [],
+  session_activity: {
+    current_streak_days: 0,
+    read_today: false,
+    longest_streak_days: 0,
+    active_reading_days: 0,
+    total_sessions: 0,
+    total_pages_logged: 0,
+    total_minutes_logged: 0,
+    average_pages_per_active_day: null,
+    last_session_date: null,
+  },
+  weekly_session_pace: [],
+  monthly_session_pace: [],
+  active_books: [],
 };
 
 beforeEach(() => {
@@ -241,8 +321,36 @@ describe("Increment 7.2 — Reading Analytics Dashboard UI", () => {
     expect(screen.getAllByText("Science Fiction").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Frank Herbert").length).toBeGreaterThan(0);
 
-    // Advanced insights & partial-date callout rendered
+    // Advanced insights, session streaks, active books & partial-date callout rendered
     expect(screen.getByRole("heading", { name: "Advanced Reading Insights" })).toBeInTheDocument();
+    const activitySection = screen.getByLabelText("Reading activity and streaks");
+    expect(within(activitySection).getByText("4 days")).toBeInTheDocument();
+    expect(within(activitySection).getByText("Read today to keep it going")).toBeInTheDocument();
+    expect(within(activitySection).getByText("9 days")).toBeInTheDocument();
+    expect(within(activitySection).getByText("12")).toBeInTheDocument();
+    expect(within(activitySection).getByText("28.3 pp/day")).toBeInTheDocument();
+    expect(within(activitySection).getByText("Dune Messiah")).toBeInTheDocument();
+    expect(
+      within(activitySection).getByRole("progressbar", { name: /progress for dune messiah/i }),
+    ).toHaveAttribute("aria-valuenow", "50");
+
+    // Toggle session pace granularity (Weekly -> Monthly) and metric (Pages -> Time)
+    const sessionGranularityGroup = screen.getByRole("group", {
+      name: /session pace granularity/i,
+    });
+    const monthlySessionButton = within(sessionGranularityGroup).getByRole("button", {
+      name: /^monthly$/i,
+    });
+    await user.click(monthlySessionButton);
+    expect(monthlySessionButton).toHaveAttribute("aria-pressed", "true");
+
+    const sessionMetricGroup = screen.getByRole("group", { name: /session pace metric/i });
+    const timeSessionButton = within(sessionMetricGroup).getByRole("button", {
+      name: /^time$/i,
+    });
+    await user.click(timeSessionButton);
+    expect(timeSessionButton).toHaveAttribute("aria-pressed", "true");
+
     expect(screen.getByRole("note")).toHaveTextContent(
       /1 undated completed book and 1 year-only date/i,
     );
@@ -250,16 +358,17 @@ describe("Increment 7.2 — Reading Analytics Dashboard UI", () => {
     expect(screen.getByText("2×")).toBeInTheDocument();
 
     // Toggle monthly pace metric: Books -> Pages -> Audio
-    await user.click(screen.getByRole("button", { name: /^pages$/i }));
-    expect(screen.getByRole("button", { name: /^pages$/i })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    await user.click(screen.getByRole("button", { name: /^audio$/i }));
-    expect(screen.getByRole("button", { name: /^audio$/i })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    const monthlyMetricGroup = screen.getByRole("group", { name: /monthly pace metric/i });
+    const monthlyPagesButton = within(monthlyMetricGroup).getByRole("button", {
+      name: /^pages$/i,
+    });
+    await user.click(monthlyPagesButton);
+    expect(monthlyPagesButton).toHaveAttribute("aria-pressed", "true");
+    const monthlyAudioButton = within(monthlyMetricGroup).getByRole("button", {
+      name: /^audio$/i,
+    });
+    await user.click(monthlyAudioButton);
+    expect(monthlyAudioButton).toHaveAttribute("aria-pressed", "true");
 
     // Filter by year 2025
     await user.selectOptions(screen.getByLabelText(/filter analytics by year/i), "2025");

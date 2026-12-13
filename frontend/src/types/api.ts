@@ -318,6 +318,37 @@ export interface GenreRatingInsightResponse {
   average_rating: number;
 }
 
+export interface SessionPacePointResponse {
+  period: string;
+  period_start: string;
+  sessions_count: number;
+  pages_read: number;
+  duration_minutes: number;
+  audio_minutes: number;
+}
+
+export interface ReadingStreakStatsResponse {
+  current_streak_days: number;
+  read_today: boolean;
+  longest_streak_days: number;
+  active_reading_days: number;
+  total_sessions: number;
+  total_pages_logged: number;
+  total_minutes_logged: number;
+  average_pages_per_active_day: number | null;
+  last_session_date: string | null;
+}
+
+export interface ActiveBookProgressResponse {
+  record_id: number;
+  title: string;
+  authors: string[];
+  format: BookFormat | null;
+  page_count: number | null;
+  duration_minutes: number | null;
+  progress: ReadingProgressResponse | null;
+}
+
 export interface AnalyticsAdvancedResponse {
   available_years: number[];
   selected_year: number | null;
@@ -330,4 +361,8 @@ export interface AnalyticsAdvancedResponse {
   language_breakdown: LanguageStatResponse[];
   reread_highlights: RereadHighlightResponse[];
   genre_rating_insights: GenreRatingInsightResponse[];
+  session_activity: ReadingStreakStatsResponse;
+  weekly_session_pace: SessionPacePointResponse[];
+  monthly_session_pace: SessionPacePointResponse[];
+  active_books: ActiveBookProgressResponse[];
 }

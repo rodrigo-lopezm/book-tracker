@@ -1149,3 +1149,31 @@ def test_postgres_reading_sessions_crud_contract() -> None:
     delete_sql, delete_params = conn.executed[-1]
     assert "DELETE FROM reading_sessions" in delete_sql
     assert delete_params == (15, 7, "alice")
+
+
+def test_postgres_list_user_analytics_sessions_contract() -> None:
+    session_row = {
+        "session_id": 22,
+        "user_book_id": 7,
+        "session_date": "2026-05-14",
+        "pages_read": 32,
+        "current_page": 180,
+        "duration_minutes": 45,
+        "current_chapter": "Chapter 9",
+    }
+    conn = FakePostgresConnection(responses=[FakePostgresCursor(fetchall_result=[session_row])])
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    sessions = repo.list_user_analytics_sessions("alice")
+    assert len(sessions) == 1
+    assert sessions[0].session_id == 22
+    assert sessions[0].user_book_id == 7
+    assert sessions[0].session_date == "2026-05-14"
+    assert sessions[0].pages_read == 32
+    assert sessions[0].current_page == 180
+    assert sessions[0].duration_minutes == 45
+    assert sessions[0].current_chapter == "Chapter 9"
+    sql, params = conn.executed[-1]
+    assert "FROM reading_sessions" in sql
+    assert "WHERE user_books.user_id = %s" in sql
+    assert params == ("alice",)

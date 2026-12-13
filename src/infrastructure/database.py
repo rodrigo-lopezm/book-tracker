@@ -7,7 +7,7 @@ from types import TracebackType
 from typing import Any, Self, cast
 from urllib.parse import urlsplit
 
-from src.core.analytics import AnalyticsEntry
+from src.core.analytics import AnalyticsEntry, AnalyticsSession
 from src.core.interfaces import (
     DEFAULT_PAGE_LIMIT,
     MAX_PAGE_LIMIT,
@@ -409,6 +409,18 @@ JOIN books_catalog ON books_catalog.id = user_books.book_id
 LEFT JOIN works ON works.id = books_catalog.work_id
 """
 
+_ANALYTICS_SESSION_SELECT = """
+SELECT reading_sessions.id AS session_id,
+       reading_sessions.user_book_id,
+       reading_sessions.session_date,
+       reading_sessions.pages_read,
+       reading_sessions.current_page,
+       reading_sessions.duration_minutes,
+       reading_sessions.current_chapter
+FROM reading_sessions
+JOIN user_books ON user_books.id = reading_sessions.user_book_id
+"""
+
 
 def _decode_authors(value: str | list[object]) -> list[str | None]:
     authors = json.loads(value) if isinstance(value, str) else value
@@ -569,6 +581,21 @@ def _analytics_entry_from_row(row: sqlite3.Row | Mapping[str, Any]) -> Analytics
         page_count=int(raw_pages) if raw_pages is not None else None,
         duration_minutes=int(raw_duration) if raw_duration is not None else None,
         language=_row_get(row, "language"),
+    )
+
+
+def _analytics_session_from_row(row: sqlite3.Row | Mapping[str, Any]) -> AnalyticsSession:
+    raw_pages = _row_get(row, "pages_read")
+    raw_current_page = _row_get(row, "current_page")
+    raw_duration = _row_get(row, "duration_minutes")
+    return AnalyticsSession(
+        session_id=int(row["session_id"]),
+        user_book_id=int(row["user_book_id"]),
+        session_date=str(row["session_date"]),
+        pages_read=int(raw_pages) if raw_pages is not None else None,
+        current_page=int(raw_current_page) if raw_current_page is not None else None,
+        duration_minutes=int(raw_duration) if raw_duration is not None else None,
+        current_chapter=_row_get(row, "current_chapter"),
     )
 
 
@@ -2705,6 +2732,16 @@ class SQLiteBookRepository:
             (clean_user_id,),
         ).fetchall()
         return [_analytics_entry_from_row(row) for row in rows]
+
+    def list_user_analytics_sessions(self, user_id: str) -> list[AnalyticsSession]:
+        clean_user_id = _validate_user_id(user_id)
+        rows = self._connection.execute(
+            f"{_ANALYTICS_SESSION_SELECT} "
+            "WHERE user_books.user_id = ? "
+            "ORDER BY reading_sessions.session_date DESC, reading_sessions.id DESC",
+            (clean_user_id,),
+        ).fetchall()
+        return [_analytics_session_from_row(row) for row in rows]
 
     def add_reading_session(
         self,

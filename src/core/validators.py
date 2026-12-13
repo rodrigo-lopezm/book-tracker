@@ -146,11 +146,22 @@ def validate_book_format(book_format: str | None) -> BookFormat | None:
     raise ValueError(f"Invalid format {book_format!r}; expected one of: {allowed}.")
 
 
+MAX_PAGE_NUMBER = 100_000
+MAX_DURATION_MINUTES = 1_000_000
+
+
 def validate_page_count(page_count: int | None) -> int | None:
     if page_count is None:
         return None
-    if isinstance(page_count, bool) or not isinstance(page_count, int) or page_count <= 0:
-        raise ValueError("Page count must be a positive integer, or None.")
+    if (
+        isinstance(page_count, bool)
+        or not isinstance(page_count, int)
+        or page_count <= 0
+        or page_count > MAX_PAGE_NUMBER
+    ):
+        raise ValueError(
+            f"Page count must be a positive integer up to {MAX_PAGE_NUMBER:,}, or None."
+        )
     return page_count
 
 
@@ -161,8 +172,11 @@ def validate_duration_minutes(duration_minutes: int | None) -> int | None:
         isinstance(duration_minutes, bool)
         or not isinstance(duration_minutes, int)
         or duration_minutes <= 0
+        or duration_minutes > MAX_DURATION_MINUTES
     ):
-        raise ValueError("Duration minutes must be a positive integer, or None.")
+        raise ValueError(
+            f"Duration minutes must be a positive integer up to {MAX_DURATION_MINUTES:,}, or None."
+        )
     return duration_minutes
 
 
@@ -249,16 +263,30 @@ def validate_session_date(session_date: str) -> str:
 def validate_pages_read(pages_read: int | None) -> int | None:
     if pages_read is None:
         return None
-    if isinstance(pages_read, bool) or not isinstance(pages_read, int) or pages_read <= 0:
-        raise ValueError("Pages read must be a positive integer, or None.")
+    if (
+        isinstance(pages_read, bool)
+        or not isinstance(pages_read, int)
+        or pages_read <= 0
+        or pages_read > MAX_PAGE_NUMBER
+    ):
+        raise ValueError(
+            f"Pages read must be a positive integer up to {MAX_PAGE_NUMBER:,}, or None."
+        )
     return pages_read
 
 
 def validate_current_page(current_page: int | None) -> int | None:
     if current_page is None:
         return None
-    if isinstance(current_page, bool) or not isinstance(current_page, int) or current_page < 0:
-        raise ValueError("Current page must be a non-negative integer, or None.")
+    if (
+        isinstance(current_page, bool)
+        or not isinstance(current_page, int)
+        or current_page < 0
+        or current_page > MAX_PAGE_NUMBER
+    ):
+        raise ValueError(
+            f"Current page must be a non-negative integer up to {MAX_PAGE_NUMBER:,}, or None."
+        )
     return current_page
 
 

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from src.core.analytics import (
     AnalyticsEntry,
+    AnalyticsSession,
     build_analytics_advanced,
     build_analytics_overview,
     parse_read_date_parts,
@@ -341,3 +344,243 @@ def test_advanced_all_time_and_year_scoped_pace_and_breakdowns() -> None:
     assert year_2025.undated_completed_count == 0
     assert year_2025.year_only_completed_count == 1
     assert [pt.year for pt in year_2025.yearly_pace] == [2024, 2025]
+
+
+def test_hybrid_session_and_edition_attribution_avoids_double_counting() -> None:
+    entries = [
+        # Book 1: completed in Feb 2026, logged across Dec 2025 (100 pp) + Jan 2026 (200 pp)
+        AnalyticsEntry(
+            record_id=1,
+            status="completed",
+            read_date="2026-02-01",
+            work_id=10,
+            work_title="Cross-Year Novel",
+            book_format="paperback",
+            page_count=300,
+        ),
+        # Book 2: completed in 2025 with ONLY a note-only session -> must still fall back to 250 pp
+        AnalyticsEntry(
+            record_id=2,
+            status="completed",
+            read_date="2025-07-15",
+            work_id=20,
+            work_title="Note-Only Completed",
+            book_format="hardcover",
+            page_count=250,
+        ),
+        # Book 3: currently reading paperback with 45 pp + 30 min reading time (NOT audio time!)
+        AnalyticsEntry(
+            record_id=3,
+            status="reading",
+            read_date=None,
+            work_id=30,
+            work_title="Active Paperback",
+            book_format="paperback",
+            page_count=400,
+        ),
+        # Book 4: currently reading audiobook with 90 min listening logged
+        AnalyticsEntry(
+            record_id=4,
+            status="reading",
+            read_date=None,
+            work_id=40,
+            work_title="Active Audio",
+            book_format="audiobook",
+            duration_minutes=600,
+        ),
+        # Book 5: completed audiobook with zero sessions -> falls back to 480 min
+        AnalyticsEntry(
+            record_id=5,
+            status="completed",
+            read_date="2025-08-01",
+            work_id=50,
+            work_title="Legacy Audio",
+            book_format="audiobook",
+            duration_minutes=480,
+        ),
+    ]
+    sessions = [
+        AnalyticsSession(session_id=1, user_book_id=1, session_date="2025-12-20", pages_read=100),
+        AnalyticsSession(session_id=2, user_book_id=1, session_date="2026-01-10", pages_read=200),
+        # Note-only session on Book 2 (pages_read=None, duration_minutes=None)
+        AnalyticsSession(session_id=3, user_book_id=2, session_date="2025-07-10"),
+        # Active paperback with reading duration (must not inflate audio_minutes)
+        AnalyticsSession(
+            session_id=4,
+            user_book_id=3,
+            session_date="2026-05-01",
+            pages_read=45,
+            current_page=45,
+            duration_minutes=30,
+        ),
+        # Active audiobook
+        AnalyticsSession(
+            session_id=5,
+            user_book_id=4,
+            session_date="2026-05-02",
+            duration_minutes=90,
+        ),
+    ]
+
+    # All time:
+    # Pages = 100 + 200 (book 1 sessions, no 300 fallback) + 250 (book 2) + 45 (book 3) = 595
+    # Audio = 90 (book 4 audio session) + 480 (book 5 fallback) = 570 (book 3's 30 min excluded!)
+    ov_all = build_analytics_overview(entries, sessions)
+    assert ov_all.available_years == [2026, 2025]
+    assert ov_all.kpis.total_pages_read == 595
+    assert ov_all.kpis.total_audio_minutes == 570
+
+    # 2025: 100 (book 1 Dec session) + 250 (book 2 fallback) = 350 pages; 480 audio
+    ov_2025 = build_analytics_overview(entries, sessions, year=2025)
+    assert ov_2025.kpis.total_pages_read == 350
+    assert ov_2025.kpis.total_audio_minutes == 480
+
+    # 2026: 200 (book 1 Jan session) + 45 (book 3 May session) = 245 pages; 90 audio
+    ov_2026 = build_analytics_overview(entries, sessions, year=2026)
+    assert ov_2026.kpis.total_pages_read == 245
+    assert ov_2026.kpis.total_audio_minutes == 90
+
+    # Monthly pace attributes Book 1's pages to 2025-12 and 2026-01, while
+    # Book 1 completion stays 2026-02
+    adv_all = build_analytics_advanced(entries, sessions, today=date(2026, 5, 2))
+    monthly_map = {pt.month: pt for pt in adv_all.monthly_pace}
+    assert monthly_map["2025-12"].pages_read == 100
+    assert monthly_map["2025-12"].completed_editions == 0
+    assert monthly_map["2026-01"].pages_read == 200
+    assert monthly_map["2026-02"].completed_editions == 1
+    assert monthly_map["2026-02"].pages_read == 0
+    assert monthly_map["2026-05"].pages_read == 45
+    assert monthly_map["2026-05"].audio_minutes == 90
+
+    # Yearly pace reflects hybrid totals accurately
+    yearly_map = {pt.year: pt for pt in adv_all.yearly_pace}
+    assert yearly_map[2025].pages_read == 350
+    assert yearly_map[2026].pages_read == 245
+    assert yearly_map[2026].audio_minutes == 90
+
+    # Year-filtered format breakdown includes active session formats (even without 2026 read_date)
+    adv_2026 = build_analytics_advanced(entries, sessions, year=2026, today=date(2026, 5, 2))
+    fmt_2026 = {item.format: item for item in adv_2026.format_breakdown}
+    assert fmt_2026["paperback"].pages_read == 245
+    assert fmt_2026["paperback"].audio_minutes == 0
+    assert fmt_2026["audiobook"].edition_count == 1
+    assert fmt_2026["audiobook"].audio_minutes == 90
+    assert (
+        sum(item.pages_read for item in adv_2026.format_breakdown) == ov_2026.kpis.total_pages_read
+    )
+    assert (
+        sum(item.audio_minutes for item in adv_2026.format_breakdown)
+        == ov_2026.kpis.total_audio_minutes
+    )
+
+
+def test_forgiving_streaks_rolling_weeks_and_active_books() -> None:
+    entries = [
+        AnalyticsEntry(
+            record_id=1,
+            status="reading",
+            work_id=1,
+            work_title="Zebra Book",
+            work_authors=["Author Z"],
+            book_format="paperback",
+            page_count=200,
+        ),
+        AnalyticsEntry(
+            record_id=2,
+            status="reading",
+            work_id=2,
+            work_title="Alpha Audio",
+            work_authors=["Author A"],
+            book_format="audiobook",
+            duration_minutes=300,
+        ),
+        AnalyticsEntry(
+            record_id=3,
+            status="reading",
+            work_id=3,
+            work_title="Not Yet Started Reading",
+            work_authors=["Author N"],
+            book_format="ebook",
+            page_count=150,
+        ),
+    ]
+    # 2025 had a 4-day streak; May 2026 has a 3-day streak ending YESTERDAY
+    # (2026-05-14 when today=2026-05-15)
+    sessions = [
+        AnalyticsSession(session_id=1, user_book_id=1, session_date="2025-01-01", pages_read=20),
+        AnalyticsSession(session_id=2, user_book_id=1, session_date="2025-01-02", pages_read=20),
+        AnalyticsSession(session_id=3, user_book_id=1, session_date="2025-01-03", pages_read=20),
+        AnalyticsSession(session_id=4, user_book_id=1, session_date="2025-01-04", pages_read=20),
+        AnalyticsSession(
+            session_id=5,
+            user_book_id=1,
+            session_date="2026-05-12",
+            pages_read=30,
+            current_page=30,
+            duration_minutes=25,
+            current_chapter="Ch. 1",
+        ),
+        AnalyticsSession(
+            session_id=6,
+            user_book_id=1,
+            session_date="2026-05-13",
+            pages_read=50,
+            current_page=80,
+            duration_minutes=40,
+            current_chapter="Ch. 3",
+        ),
+        AnalyticsSession(
+            session_id=7,
+            user_book_id=2,
+            session_date="2026-05-14",
+            duration_minutes=60,
+            current_chapter="Part 2",
+        ),
+    ]
+
+    # Forgiving streak: today is 2026-05-15, read yesterday -> current_streak=3, read_today=False
+    adv_yesterday = build_analytics_advanced(entries, sessions, today=date(2026, 5, 15))
+    assert adv_yesterday.available_years == [2026, 2025]
+    assert adv_yesterday.session_activity.current_streak_days == 3
+    assert adv_yesterday.session_activity.read_today is False
+    assert adv_yesterday.session_activity.longest_streak_days == 4
+    assert adv_yesterday.session_activity.active_reading_days == 7
+    assert adv_yesterday.session_activity.total_sessions == 7
+    assert adv_yesterday.session_activity.total_pages_logged == 160
+    assert adv_yesterday.session_activity.total_minutes_logged == 125
+    # Rolling 12-week window in All Time
+    assert len(adv_yesterday.weekly_session_pace) == 12
+    assert adv_yesterday.weekly_session_pace[-1].pages_read == 80
+    assert adv_yesterday.weekly_session_pace[-1].duration_minutes == 125
+    assert adv_yesterday.weekly_session_pace[-1].audio_minutes == 60
+
+    # Active books sorted by most recent session date DESC, then title ASC
+    assert [b.title for b in adv_yesterday.active_books] == [
+        "Alpha Audio",
+        "Zebra Book",
+        "Not Yet Started Reading",
+    ]
+    assert adv_yesterday.active_books[0].progress is not None
+    assert adv_yesterday.active_books[0].progress.progress_percent == 20.0
+    assert adv_yesterday.active_books[1].progress is not None
+    assert adv_yesterday.active_books[1].progress.progress_percent == 40.0
+    assert adv_yesterday.active_books[2].progress is None
+
+    # Year-filtered to 2026: current streak stays live (3), longest streak scoped to 2026 (3)
+    adv_2026 = build_analytics_advanced(entries, sessions, year=2026, today=date(2026, 5, 15))
+    assert adv_2026.session_activity.current_streak_days == 3
+    assert adv_2026.session_activity.longest_streak_days == 3
+    assert adv_2026.session_activity.active_reading_days == 3
+    assert len(adv_2026.weekly_session_pace) == 1
+    assert len(adv_2026.monthly_session_pace) == 12
+    assert adv_2026.monthly_session_pace[4].pages_read == 80
+
+    # Missed both yesterday and today (today=2026-05-16) -> current_streak resets to 0
+    adv_broken = build_analytics_advanced(entries, sessions, today=date(2026, 5, 16))
+    assert adv_broken.session_activity.current_streak_days == 0
+    assert adv_broken.session_activity.read_today is False
+
+    # Read today (today=2026-05-14) -> current_streak=3, read_today=True
+    adv_today = build_analytics_advanced(entries, sessions, today=date(2026, 5, 14))
+    assert adv_today.session_activity.current_streak_days == 3
+    assert adv_today.session_activity.read_today is True

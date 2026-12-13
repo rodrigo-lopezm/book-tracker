@@ -631,6 +631,7 @@ export function App({ client = defaultApiClient }: AppProps) {
           client={client}
           refreshKey={analyticsRefreshKey}
           onOpenAddBook={() => setAddBookOpen(true)}
+          onOpenLogSession={() => handleOpenLogSession(null)}
         />
       ) : (
         <div className="flex flex-col gap-gutter-lg">
