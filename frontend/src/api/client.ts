@@ -9,6 +9,7 @@ import type {
   BookResponse,
   CommunitySuggestionsResponse,
   CreateReadingSessionRequest,
+  DeleteAccountRequest,
   HealthResponse,
   LinkEditionWorkRequest,
   ListBooksParams,
@@ -19,11 +20,13 @@ import type {
   PaginationParams,
   PatchBookEditionRequest,
   PatchUserBookRequest,
+  PatchUserProfileRequest,
   ReadingSessionCreateResponse,
   ReadingSessionsListResponse,
   TrackBookRequest,
   UpdateUserBookRequest,
   UserBookResponse,
+  UserDataExportResponse,
   WorkRankingResponse,
   WorkResponse,
 } from "../types/api";
@@ -145,6 +148,36 @@ export class BookTrackerApiClient {
 
   getAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
     return this.request<AuthMeResponse>("/api/auth/me", { method: "GET", signal });
+  }
+
+  updateProfile(
+    payload: PatchUserProfileRequest,
+    signal?: AbortSignal,
+  ): Promise<AuthUserResponse> {
+    return this.request<AuthUserResponse>("/api/auth/me", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  exportMyData(signal?: AbortSignal): Promise<UserDataExportResponse> {
+    return this.request<UserDataExportResponse>("/api/auth/me/export", {
+      method: "GET",
+      signal,
+    });
+  }
+
+  deleteMyAccount(payload: DeleteAccountRequest, signal?: AbortSignal): Promise<void> {
+    return this.request<void>(
+      "/api/auth/me",
+      {
+        method: "DELETE",
+        body: JSON.stringify(payload),
+        signal,
+      },
+      true,
+    );
   }
 
   logout(signal?: AbortSignal): Promise<void> {

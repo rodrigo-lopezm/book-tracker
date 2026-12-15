@@ -2,6 +2,7 @@ import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
@@ -33,6 +34,8 @@ from src.core.models import (
     ReadingStatus,
     User,
     UserBook,
+    UserBookExportEntry,
+    UserDataExport,
     Work,
     WorkRanking,
     compute_reading_progress,
@@ -3559,6 +3562,125 @@ class SQLiteBookRepository:
             if cursor.rowcount == 0:
                 return None
         return self.get_user_by_id(clean_user_id)
+
+    def update_user_profile(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None,
+    ) -> User | None:
+        clean_user_id = _validate_user_id(user_id)
+        clean_display_name = normalize_display_name(display_name)
+        with self._connection:
+            cursor = self._connection.execute(
+                "UPDATE users SET display_name = ? WHERE id = ?",
+                (clean_display_name, clean_user_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_user_by_id(clean_user_id)
+
+    def export_user_data(self, user_id: str) -> UserDataExport | None:
+        clean_user_id = _validate_user_id(user_id)
+        user = self.get_user_by_id(clean_user_id)
+        if user is None:
+            return None
+
+        records = self.list_user_books(clean_user_id)
+        session_rows = self._connection.execute(
+            """
+            SELECT rs.id,
+                   rs.user_book_id,
+                   rs.session_date,
+                   rs.pages_read,
+                   rs.current_page,
+                   rs.duration_minutes,
+                   rs.current_chapter,
+                   rs.notes,
+                   rs.created_at
+            FROM reading_sessions rs
+            JOIN user_books ub ON ub.id = rs.user_book_id
+            WHERE ub.user_id = ?
+            ORDER BY rs.session_date DESC, rs.id DESC
+            """,
+            (clean_user_id,),
+        ).fetchall()
+        sessions_by_record: dict[int, list[ReadingSession]] = {}
+        for row in session_rows:
+            session = _reading_session_from_row(row)
+            sessions_by_record.setdefault(session.user_book_id, []).append(session)
+
+        override_rows = self._connection.execute(
+            f"{_EDITION_OVERRIDE_SELECT} WHERE user_id = ? ORDER BY book_id ASC",
+            (clean_user_id,),
+        ).fetchall()
+        overrides = tuple(_edition_override_from_row(row) for row in override_rows)
+        book_entries = tuple(
+            UserBookExportEntry(
+                record=record,
+                sessions=tuple(sessions_by_record.get(record.id, ())),
+            )
+            for record in records
+        )
+        return UserDataExport(
+            exported_at=datetime.now(UTC).isoformat(),
+            schema_version="1.0",
+            user=user,
+            books=book_entries,
+            edition_overrides=overrides,
+        )
+
+    def delete_user_account(self, user_id: str) -> bool:
+        clean_user_id = _validate_user_id(user_id)
+        with self._connection:
+            existing = self._connection.execute(
+                "SELECT id FROM users WHERE id = ?",
+                (clean_user_id,),
+            ).fetchone()
+            if existing is None:
+                return False
+
+            private_books = self._connection.execute(
+                """
+                SELECT id, work_id
+                FROM books_catalog
+                WHERE isbn IS NULL AND created_by_user_id = ?
+                """,
+                (clean_user_id,),
+            ).fetchall()
+
+            cursor = self._connection.execute(
+                "DELETE FROM users WHERE id = ?",
+                (clean_user_id,),
+            )
+            if cursor.rowcount == 0:
+                return False
+
+            candidate_work_ids: set[int] = set()
+            for book_row in private_books:
+                book_id = int(book_row["id"])
+                self._connection.execute(
+                    """
+                    DELETE FROM books_catalog
+                    WHERE id = ?
+                      AND isbn IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM user_books WHERE book_id = ?)
+                    """,
+                    (book_id, book_id),
+                )
+                if book_row["work_id"] is not None:
+                    candidate_work_ids.add(int(book_row["work_id"]))
+
+            for work_id in candidate_work_ids:
+                self._connection.execute(
+                    """
+                    DELETE FROM works
+                    WHERE id = ?
+                      AND NOT EXISTS (SELECT 1 FROM books_catalog WHERE work_id = ?)
+                    """,
+                    (work_id, work_id),
+                )
+        return True
 
 
 class CachedBookProvider(BookProvider):

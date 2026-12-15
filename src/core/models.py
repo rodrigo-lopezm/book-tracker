@@ -179,3 +179,18 @@ class UserBook:
     read_date: str | None = None
     progress: ReadingProgress | None = None
     has_user_override: bool = False
+
+
+@dataclass(frozen=True)
+class UserBookExportEntry:
+    record: UserBook
+    sessions: tuple[ReadingSession, ...] = ()
+
+
+@dataclass(frozen=True)
+class UserDataExport:
+    exported_at: str
+    schema_version: str
+    user: User
+    books: tuple[UserBookExportEntry, ...] = ()
+    edition_overrides: tuple[EditionOverride, ...] = ()

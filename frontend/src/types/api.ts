@@ -424,3 +424,38 @@ export interface AuthMeResponse {
   user: AuthUserResponse | null;
   cloud?: CloudStatusResponse;
 }
+
+export interface PatchUserProfileRequest {
+  display_name: string | null;
+}
+
+export interface DeleteAccountRequest {
+  confirm: "DELETE";
+}
+
+export interface EditionOverrideExportResponse {
+  book_id: number;
+  format: BookFormat | null;
+  language: string | null;
+  page_count: number | null;
+  duration_minutes: number | null;
+  publisher: string | null;
+  publish_date: string | null;
+  cover_url: string | null;
+  literary_form: LiteraryForm | null;
+  genres: string[] | null;
+  updated_at: string | null;
+}
+
+export interface UserBookExportItemResponse {
+  record: UserBookResponse;
+  sessions: ReadingSessionResponse[];
+}
+
+export interface UserDataExportResponse {
+  exported_at: string;
+  schema_version: string;
+  profile: AuthUserResponse;
+  books: UserBookExportItemResponse[];
+  edition_overrides: EditionOverrideExportResponse[];
+}

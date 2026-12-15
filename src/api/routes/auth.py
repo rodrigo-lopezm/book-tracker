@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 import secrets
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -37,7 +38,10 @@ from src.api.schemas import (
     AuthMeResponse,
     AuthUserResponse,
     CloudStatusResponse,
+    DeleteAccountRequest,
+    PatchUserProfileRequest,
     UpdateUserTierRequest,
+    UserDataExportResponse,
 )
 from src.core.errors import (
     EmailAlreadyExistsError,
@@ -46,7 +50,7 @@ from src.core.errors import (
     OAuthExchangeError,
 )
 from src.core.interfaces import BookRepository
-from src.core.models import OAuthProvider, User
+from src.core.models import OAuthProvider, User, UserDataExport
 from src.core.validators import validate_oauth_provider
 from src.infrastructure.oauth import OAuthClient
 
@@ -153,6 +157,74 @@ def get_auth_me(
         user=AuthUserResponse.from_domain(current_user) if current_user is not None else None,
         cloud=cloud_status,
     )
+
+
+@router.patch("/me", response_model=AuthUserResponse)
+def patch_auth_me(
+    payload: PatchUserProfileRequest,
+    repository: RepositoryDep,
+    auth_config: AuthConfigDep,
+    current_user: CurrentUserDep,
+) -> AuthUserResponse:
+    _require_auth_enabled(auth_config)
+    updated = repository.update_user_profile(
+        current_user.id,
+        display_name=payload.display_name,
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User account not found.",
+        )
+    return AuthUserResponse.from_domain(updated)
+
+
+@router.get("/me/export", response_model=UserDataExportResponse)
+def export_auth_me_data(
+    response: Response,
+    repository: RepositoryDep,
+    auth_config: AuthConfigDep,
+    current_user: CurrentUserDep,
+) -> UserDataExportResponse:
+    export = repository.export_user_data(current_user.id)
+    if export is None:
+        if not auth_config.auth_enabled:
+            export = UserDataExport(
+                exported_at=datetime.now(UTC).isoformat(),
+                schema_version="1.0",
+                user=current_user,
+                books=(),
+                edition_overrides=(),
+            )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User account not found.",
+            )
+    response.headers["Content-Disposition"] = 'attachment; filename="leafline-data-export.json"'
+    response.headers["Cache-Control"] = "no-store"
+    return UserDataExportResponse.from_domain(export)
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+def delete_auth_me(
+    payload: DeleteAccountRequest,
+    repository: RepositoryDep,
+    auth_config: AuthConfigDep,
+    current_user: CurrentUserDep,
+) -> Response:
+    _require_auth_enabled(auth_config)
+    _ = payload.confirm  # Validated as literal "DELETE" by DeleteAccountRequest.
+    deleted = repository.delete_user_account(current_user.id)
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User account not found.",
+        )
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    clear_session_cookie(response, auth_config)
+    clear_oauth_state_cookie(response, auth_config)
+    return response
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

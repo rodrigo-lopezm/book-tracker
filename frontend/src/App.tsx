@@ -11,6 +11,7 @@ import { BookGrid } from "./components/BookGrid";
 import { BookTable } from "./components/BookTable";
 import { FilterBar } from "./components/FilterBar";
 import { LogSessionModal } from "./components/LogSessionModal";
+import { PrivacyModal } from "./components/PrivacyModal";
 import { Toast, type ToastMessage } from "./components/Toast";
 import { WorksView } from "./components/WorksView";
 import { useTheme } from "./hooks/useTheme";
@@ -140,6 +141,7 @@ export function App({ client = defaultApiClient }: AppProps) {
   const [authState, setAuthState] = useState<AuthMeResponse | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
 
   const [activeSection, setActiveSection] = useState<NavSection>("library");
   const [viewMode, setViewMode] = useState<ViewMode>(readInitialViewMode);
@@ -397,6 +399,45 @@ export function App({ client = defaultApiClient }: AppProps) {
   const handleLogout = useCallback(async () => {
     await client.logout();
     setAccountOpen(false);
+    setSelectedBook(null);
+    setBooks([]);
+    setTotalBooks(null);
+    setLibraryTotal(null);
+    setAuthState((prev) =>
+      prev ? { ...prev, authenticated: false, user: null } : prev,
+    );
+  }, [client]);
+
+  const handleUpdateDisplayName = useCallback(
+    async (displayName: string | null) => {
+      const updatedUser = await client.updateProfile({ display_name: displayName });
+      setAuthState((prev) => (prev ? { ...prev, user: updatedUser } : prev));
+      showToast("info", "Updated your profile display name.");
+    },
+    [client, showToast],
+  );
+
+  const handleExportData = useCallback(async () => {
+    const exported = await client.exportMyData();
+    const serialized = JSON.stringify(exported, null, 2);
+    if (typeof window !== "undefined" && typeof URL.createObjectURL === "function") {
+      const blob = new Blob([serialized], { type: "application/json" });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = "leafline-data-export.json";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(blobUrl);
+    }
+    showToast("info", "Exported your reading archive as JSON.");
+  }, [client, showToast]);
+
+  const handleDeleteAccount = useCallback(async () => {
+    await client.deleteMyAccount({ confirm: "DELETE" });
+    setAccountOpen(false);
+    setPrivacyOpen(false);
     setSelectedBook(null);
     setBooks([]);
     setTotalBooks(null);
@@ -767,14 +808,23 @@ export function App({ client = defaultApiClient }: AppProps) {
 
   if (authState.auth_enabled && !authState.authenticated) {
     return (
-      <AuthSignInView
-        providers={authState.providers}
-        getLoginUrl={(provider) => client.getOAuthUrl(provider, "login", "/")}
-        authError={authError}
-        onDismissError={() => setAuthError(null)}
-        isDark={isDark}
-        onToggleTheme={toggleTheme}
-      />
+      <>
+        <AuthSignInView
+          providers={authState.providers}
+          getLoginUrl={(provider) => client.getOAuthUrl(provider, "login", "/")}
+          authError={authError}
+          onDismissError={() => setAuthError(null)}
+          onOpenPrivacy={() => setPrivacyOpen(true)}
+          isDark={isDark}
+          onToggleTheme={toggleTheme}
+        />
+        <PrivacyModal
+          open={privacyOpen}
+          authEnabled={true}
+          cloudMode={Boolean(authState.cloud?.official_cloud_mode)}
+          onClose={() => setPrivacyOpen(false)}
+        />
+      </>
     );
   }
 
@@ -788,6 +838,7 @@ export function App({ client = defaultApiClient }: AppProps) {
       onOpenLogSession={() => handleOpenLogSession(null)}
       authUser={authState.auth_enabled ? authState.user : null}
       onOpenAccount={authState.auth_enabled ? () => setAccountOpen(true) : undefined}
+      onOpenPrivacy={() => setPrivacyOpen(true)}
       isDark={isDark}
       onToggleTheme={toggleTheme}
       apiHealthy={healthy}
@@ -1112,10 +1163,26 @@ export function App({ client = defaultApiClient }: AppProps) {
           availableProviders={authState.providers}
           getLinkUrl={(provider) => client.getOAuthUrl(provider, "link", "/")}
           onUnlinkProvider={handleUnlinkProvider}
+          onUpdateDisplayName={handleUpdateDisplayName}
+          onExportData={handleExportData}
+          onDeleteAccount={handleDeleteAccount}
+          onOpenPrivacy={() => {
+            setAccountOpen(false);
+            setPrivacyOpen(true);
+          }}
           onLogout={handleLogout}
           onClose={() => setAccountOpen(false)}
         />
       )}
+
+      {/* Privacy, Cookies & GDPR Data Portability Modal */}
+      <PrivacyModal
+        open={privacyOpen}
+        authEnabled={authState.auth_enabled}
+        cloudMode={Boolean(authState.cloud?.official_cloud_mode)}
+        onExportData={handleExportData}
+        onClose={() => setPrivacyOpen(false)}
+      />
 
       {/* Feedback & Rollback Toast */}
       <Toast toast={toast} onDismiss={() => setToast(null)} />
