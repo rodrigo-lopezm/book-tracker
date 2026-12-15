@@ -1,0 +1,44 @@
+# Fly.io Deployment Manifest for Book Tracker / Leafline FastAPI Backend (EU Madrid)
+# Set secrets via `fly secrets set ...` — never commit credentials here.
+# Docs: docs/guides/cloud-deployment.md
+
+app = "leafline-api"
+primary_region = "mad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8000"
+  AUTH_ENABLED = "true"
+  OFFICIAL_CLOUD_MODE = "true"
+  COOKIE_SECURE = "true"
+  COOKIE_SAMESITE = "lax"
+  JWT_EXPIRE_MINUTES = "10080"
+  TRUST_PROXY_HEADERS = "true"
+  TRUSTED_PROXY_HOPS = "1"
+  RATE_LIMIT_ENABLED = "true"
+  RATE_LIMIT_DEFAULT = "120/minute"
+  RATE_LIMIT_WRITE = "30/minute"
+  CLOUD_FREE_MAX_BOOKS = "500"
+  CLOUD_CONSENSUS_QUORUM = "3"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/health"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

@@ -1,0 +1,64 @@
+# Render Blueprint for Book Tracker / Leafline FastAPI Backend (EU Frankfurt)
+# Docs: docs/guides/cloud-deployment.md
+services:
+  - type: web
+    name: leafline-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    region: frankfurt
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: USER_AGENT
+        sync: false
+      - key: GOOGLE_BOOKS_API_KEY
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: PUBLIC_API_URL
+        sync: false
+      - key: AUTH_ENABLED
+        value: "true"
+      - key: OFFICIAL_CLOUD_MODE
+        value: "true"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRE_MINUTES
+        value: "10080"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: "lax"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: RATE_LIMIT_DEFAULT
+        value: "120/minute"
+      - key: RATE_LIMIT_WRITE
+        value: "30/minute"
+      - key: CLOUD_FREE_MAX_BOOKS
+        value: "500"
+      - key: CLOUD_CONSENSUS_QUORUM
+        value: "3"
+      - key: ADMIN_EMAILS
+        sync: false
+      - key: SUPPORTER_EMAILS
+        sync: false
+      - key: CLOUD_SUPPORTER_URL
+        sync: false
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false

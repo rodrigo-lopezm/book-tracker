@@ -32,6 +32,7 @@ export interface AnalyticsViewProps {
   refreshKey?: number;
   onOpenAddBook: () => void;
   onOpenLogSession?: () => void;
+  onUnauthorized?: () => void;
 }
 
 type PaceMetric = "books" | "pages" | "audio";
@@ -148,6 +149,7 @@ export function AnalyticsView({
   refreshKey = 0,
   onOpenAddBook,
   onOpenLogSession,
+  onUnauthorized,
 }: AnalyticsViewProps) {
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
   const [paceMetric, setPaceMetric] = useState<PaceMetric>("books");
@@ -202,11 +204,16 @@ export function AnalyticsView({
         if (signal.aborted) {
           return;
         }
+        if (err instanceof ApiError && err.status === 401 && onUnauthorized) {
+          onUnauthorized();
+          setLoading(false);
+          return;
+        }
         setError(formatError(err));
         setLoading(false);
       }
     },
-    [client, selectedYear, shouldRequestAdvanced],
+    [client, onUnauthorized, selectedYear, shouldRequestAdvanced],
   );
 
   useEffect(() => {

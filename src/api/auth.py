@@ -119,12 +119,24 @@ class AuthConfig:
         else:
             object.__setattr__(self, "public_api_url", None)
 
-        if self.cookie_samesite not in {"lax", "strict", "none"}:
+        normalized_samesite = str(self.cookie_samesite).strip().lower()
+        if normalized_samesite not in {"lax", "strict", "none"}:
             raise ConfigurationError(
-                f"Invalid cookie_samesite {self.cookie_samesite!r}; expected lax, strict, or none."
+                f"Invalid COOKIE_SAMESITE {self.cookie_samesite!r}; expected lax, strict, or none."
+            )
+        object.__setattr__(self, "cookie_samesite", normalized_samesite)
+
+        if normalized_samesite == "none" and not self.cookie_secure:
+            raise ConfigurationError(
+                "COOKIE_SAMESITE='none' requires COOKIE_SECURE='true' (HTTPS)."
             )
 
         if self.auth_enabled:
+            if normalized_samesite == "strict":
+                raise ConfigurationError(
+                    "COOKIE_SAMESITE='strict' breaks OAuth account-linking redirects; "
+                    "use 'lax' or 'none'."
+                )
             if len(self.jwt_secret.strip()) < MIN_JWT_SECRET_LENGTH:
                 raise ConfigurationError(
                     f"JWT_SECRET must be at least {MIN_JWT_SECRET_LENGTH} characters when "
@@ -172,6 +184,12 @@ class AuthConfig:
             default=True,
             name="COOKIE_SECURE",
         )
+        raw_samesite = (os.getenv("COOKIE_SAMESITE") or "lax").strip().lower()
+        if raw_samesite not in {"lax", "strict", "none"}:
+            raise ConfigurationError(
+                f"Invalid COOKIE_SAMESITE {raw_samesite!r}; expected lax, strict, or none."
+            )
+        cookie_samesite: CookieSameSite = raw_samesite  # type: ignore[assignment]
         frontend_url = (os.getenv("FRONTEND_URL") or DEFAULT_FRONTEND_URL).strip()
         raw_public_api_url = os.getenv("PUBLIC_API_URL")
         public_api_url = (
@@ -195,6 +213,7 @@ class AuthConfig:
             jwt_secret=jwt_secret,
             jwt_expire_minutes=jwt_expire_minutes,
             cookie_secure=cookie_secure,
+            cookie_samesite=cookie_samesite,
             frontend_url=frontend_url,
             public_api_url=public_api_url,
             admin_emails=admin_emails,

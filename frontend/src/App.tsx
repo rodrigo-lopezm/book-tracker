@@ -396,6 +396,16 @@ export function App({ client = defaultApiClient }: AppProps) {
     [client, showToast],
   );
 
+  const handleSessionExpired = useCallback(() => {
+    setAuthState((prev) =>
+      prev?.auth_enabled ? { ...prev, authenticated: false, user: null } : prev,
+    );
+    setSelectedBook(null);
+    setAccountOpen(false);
+    setBooks([]);
+    setTotalBooks(null);
+  }, []);
+
   const handleLogout = useCallback(async () => {
     await client.logout();
     setAccountOpen(false);
@@ -845,7 +855,7 @@ export function App({ client = defaultApiClient }: AppProps) {
       totalBooks={libraryTotal ?? totalBooks}
     >
       {activeSection === "works" ? (
-        <WorksView client={client} />
+        <WorksView client={client} onUnauthorized={handleSessionExpired} />
       ) : activeSection === "analytics" ? (
         <AnalyticsView
           client={client}
@@ -853,6 +863,7 @@ export function App({ client = defaultApiClient }: AppProps) {
           refreshKey={analyticsRefreshKey}
           onOpenAddBook={() => setAddBookOpen(true)}
           onOpenLogSession={() => handleOpenLogSession(null)}
+          onUnauthorized={handleSessionExpired}
         />
       ) : (
         <div className="flex flex-col gap-gutter-lg">

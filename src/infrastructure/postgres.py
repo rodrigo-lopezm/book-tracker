@@ -62,6 +62,7 @@ from src.infrastructure.database import (
     _OAUTH_ACCOUNT_SELECT,
     _OAUTH_PROVIDER_SQL_VALUES,
     _READING_SESSION_SELECT,
+    _USER_BOOK_EDITION_SELECT,
     _USER_BOOK_SELECT,
     _USER_ROLE_SQL_VALUES,
     _USER_SELECT,
@@ -1020,9 +1021,10 @@ class PostgresBookRepository:
             raise ValueError("tracked_only requires user_id.")
         if user_id is not None:
             clean_user_id = _validate_user_id(user_id)
+            scoped_select = _USER_BOOK_EDITION_SELECT.format(user_param="%s")
             if tracked_only:
                 rows = self._connection.execute(
-                    f"{_BOOK_SELECT} "
+                    f"{scoped_select} "
                     "WHERE books_catalog.work_id = %s "
                     "AND (books_catalog.created_by_user_id IS NULL "
                     "OR books_catalog.created_by_user_id = %s) "
@@ -1031,19 +1033,19 @@ class PostgresBookRepository:
                     "WHERE user_books.book_id = books_catalog.id "
                     "AND user_books.user_id = %s"
                     ") "
-                    "ORDER BY books_catalog.language ASC NULLS LAST, "
+                    "ORDER BY COALESCE(ubo.language, books_catalog.language) ASC NULLS LAST, "
                     "books_catalog.isbn ASC NULLS LAST, books_catalog.id ASC",
-                    (work_id, clean_user_id, clean_user_id),
+                    (clean_user_id, work_id, clean_user_id, clean_user_id),
                 ).fetchall()
             else:
                 rows = self._connection.execute(
-                    f"{_BOOK_SELECT} "
+                    f"{scoped_select} "
                     "WHERE books_catalog.work_id = %s "
                     "AND (books_catalog.created_by_user_id IS NULL "
                     "OR books_catalog.created_by_user_id = %s) "
-                    "ORDER BY books_catalog.language ASC NULLS LAST, "
+                    "ORDER BY COALESCE(ubo.language, books_catalog.language) ASC NULLS LAST, "
                     "books_catalog.isbn ASC NULLS LAST, books_catalog.id ASC",
-                    (work_id, clean_user_id),
+                    (clean_user_id, work_id, clean_user_id),
                 ).fetchall()
         else:
             rows = self._connection.execute(

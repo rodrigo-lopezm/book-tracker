@@ -396,6 +396,18 @@ def test_cloud_mode_quotas_supporter_gating_overrides_and_community_consensus(
     assert filtered.status_code == 200
     assert filtered.json()["total"] == 1
 
+    # Works -> tracked editions ALSO reflects free1's personal override without leaking to viewer!
+    free1_works = free1.get("/api/works/rankings").json()["items"]
+    dune_work_id = next(
+        item["work"]["id"] for item in free1_works if item["work"]["canonical_title"] == "Dune"
+    )
+    free1_editions = free1.get(f"/api/works/{dune_work_id}/editions?tracked_only=true").json()
+    viewer_editions = viewer.get(f"/api/works/{dune_work_id}/editions?tracked_only=true").json()
+    assert free1_editions[0]["page_count"] == 410
+    assert free1_editions[0]["format"] == "hardcover"
+    assert viewer_editions[0]["page_count"] is None
+    assert viewer_editions[0]["format"] is None
+
     # Add 2nd and 3rd distinct user overrides to reach quorum=3.
     assert (
         free2.patch(
