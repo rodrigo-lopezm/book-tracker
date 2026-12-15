@@ -5,7 +5,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi.errors import RateLimitExceeded
 
-from src.api.routes import analytics_router, books_router, works_router
+from src.api.auth import AuthConfig
+from src.api.routes import analytics_router, auth_router, books_router, works_router
 from src.api.schemas import HealthResponse
 from src.api.security import (
     CORS_ALLOWED_HEADERS,
@@ -17,10 +18,22 @@ from src.api.security import (
     build_rate_limiter,
     rate_limit_exceeded_handler,
 )
+from src.infrastructure.oauth import OAuthClient
 
 
-def create_app(security_config: ApiSecurityConfig | None = None) -> FastAPI:
+def create_app(
+    security_config: ApiSecurityConfig | None = None,
+    *,
+    auth_config: AuthConfig | None = None,
+    oauth_client: OAuthClient | None = None,
+) -> FastAPI:
     config = security_config if security_config is not None else ApiSecurityConfig.from_env()
+    resolved_auth = auth_config if auth_config is not None else AuthConfig.from_env()
+    resolved_oauth = (
+        oauth_client
+        if oauth_client is not None
+        else OAuthClient(github=resolved_auth.github, google=resolved_auth.google)
+    )
     limiter = build_rate_limiter(config)
     lookup_limiter = build_lookup_rate_limiter(config)
 
@@ -29,6 +42,8 @@ def create_app(security_config: ApiSecurityConfig | None = None) -> FastAPI:
         version="0.1.0",
     )
     application.state.security_config = config
+    application.state.auth_config = resolved_auth
+    application.state.oauth_client = resolved_oauth
     application.state.trust_proxy_headers = config.trust_proxy_headers
     application.state.trusted_proxy_hops = config.trusted_proxy_hops
     application.state.limiter = limiter
@@ -53,6 +68,7 @@ def create_app(security_config: ApiSecurityConfig | None = None) -> FastAPI:
     def healthcheck() -> HealthResponse:
         return HealthResponse(status="ok")
 
+    application.include_router(auth_router)
     application.include_router(books_router)
     application.include_router(works_router)
     application.include_router(analytics_router)

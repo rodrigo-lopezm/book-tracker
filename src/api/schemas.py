@@ -28,10 +28,15 @@ from src.core.models import (
     BookFormat,
     CatalogSource,
     LiteraryForm,
+    OAuthAccount,
+    OAuthProvider,
     ReadingProgress,
     ReadingSession,
     ReadingStatus,
+    User,
     UserBook,
+    UserRole,
+    UserTier,
     Work,
     WorkRanking,
 )
@@ -908,3 +913,48 @@ class AnalyticsAdvancedResponse(BaseModel):
                 ActiveBookProgressResponse.from_domain(item) for item in advanced.active_books
             ],
         )
+
+
+class OAuthAccountResponse(BaseModel):
+    provider: OAuthProvider
+    provider_email: str | None = None
+    linked_at: str | None = None
+
+    @classmethod
+    def from_domain(cls, account: OAuthAccount) -> OAuthAccountResponse:
+        return cls(
+            provider=account.provider,
+            provider_email=account.provider_email,
+            linked_at=account.created_at,
+        )
+
+
+class AuthUserResponse(BaseModel):
+    id: str
+    email: str | None = None
+    display_name: str | None = None
+    role: UserRole
+    tier: UserTier
+    has_password: bool = False
+    oauth_accounts: list[OAuthAccountResponse] = Field(default_factory=list)
+
+    @classmethod
+    def from_domain(cls, user: User) -> AuthUserResponse:
+        return cls(
+            id=user.id,
+            email=user.email,
+            display_name=user.display_name,
+            role=user.role,
+            tier=user.tier,
+            has_password=user.has_password,
+            oauth_accounts=[
+                OAuthAccountResponse.from_domain(account) for account in user.oauth_accounts
+            ],
+        )
+
+
+class AuthMeResponse(BaseModel):
+    auth_enabled: bool
+    authenticated: bool
+    providers: list[OAuthProvider] = Field(default_factory=list)
+    user: AuthUserResponse | None = None

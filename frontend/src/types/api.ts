@@ -366,3 +366,30 @@ export interface AnalyticsAdvancedResponse {
   monthly_session_pace: SessionPacePointResponse[];
   active_books: ActiveBookProgressResponse[];
 }
+
+export type OAuthProvider = "github" | "google";
+export type UserRole = "user" | "admin";
+export type UserTier = "free" | "pro" | "self_hosted";
+
+export interface OAuthAccountResponse {
+  provider: OAuthProvider;
+  provider_email: string | null;
+  linked_at: string | null;
+}
+
+export interface AuthUserResponse {
+  id: string;
+  email: string | null;
+  display_name: string | null;
+  role: UserRole;
+  tier: UserTier;
+  has_password: boolean;
+  oauth_accounts: OAuthAccountResponse[];
+}
+
+export interface AuthMeResponse {
+  auth_enabled: boolean;
+  authenticated: boolean;
+  providers: OAuthProvider[];
+  user: AuthUserResponse | null;
+}

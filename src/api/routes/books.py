@@ -4,7 +4,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 
-from src.api.dependencies import get_current_user_id, get_external_provider, get_repository
+from src.api.dependencies import (
+    get_current_user_id,
+    get_external_provider,
+    get_repository,
+    require_admin_user,
+)
 from src.api.schemas import (
     BookLookupResponse,
     BookResponse,
@@ -31,7 +36,7 @@ from src.core.interfaces import (
     SortDirection,
     UserBookSortField,
 )
-from src.core.models import Book
+from src.core.models import Book, User
 from src.core.normalizers import normalize_book
 from src.core.utils import to_isbn13, validate_isbn
 from src.core.validators import (
@@ -45,6 +50,7 @@ router = APIRouter(prefix="/api/books", tags=["books"])
 RepositoryDep = Annotated[BookRepository, Depends(get_repository)]
 ProviderDep = Annotated[BookProvider, Depends(get_external_provider)]
 UserIdDep = Annotated[str, Depends(get_current_user_id)]
+AdminUserDep = Annotated[User, Depends(require_admin_user)]
 RecordIdPath = Annotated[int, Path(ge=1)]
 SessionIdPath = Annotated[int, Path(ge=1)]
 
@@ -589,6 +595,7 @@ def link_edition_work(
     isbn: str,
     payload: LinkEditionWorkRequest,
     repository: RepositoryDep,
+    _admin_user: AdminUserDep,
 ) -> WorkResponse:
     canonical_isbn = _require_valid_isbn(isbn)
     try:

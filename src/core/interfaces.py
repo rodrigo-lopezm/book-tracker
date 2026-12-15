@@ -3,7 +3,7 @@ from types import TracebackType
 from typing import Final, Literal, Protocol, Self
 
 from src.core.analytics import AnalyticsEntry, AnalyticsSession
-from src.core.models import Book, ReadingSession, UserBook, Work, WorkRanking
+from src.core.models import Book, ReadingSession, User, UserBook, Work, WorkRanking
 
 DEFAULT_PAGE_LIMIT = 20
 MAX_PAGE_LIMIT = 100
@@ -235,3 +235,51 @@ class BookRepository(Protocol):
         record_id: int,
         session_id: int,
     ) -> bool: ...
+
+    def get_user_by_id(self, user_id: str) -> User | None: ...
+
+    def get_user_by_email(self, email: str) -> User | None: ...
+
+    def get_user_by_oauth(self, provider: str, provider_user_id: str) -> User | None: ...
+
+    def create_user_with_oauth(
+        self,
+        *,
+        user_id: str,
+        email: str | None,
+        display_name: str | None,
+        role: str = "user",
+        tier: str = "free",
+        provider: str,
+        provider_user_id: str,
+        provider_email: str | None = None,
+    ) -> User: ...
+
+    def sync_oauth_login(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        provider_user_id: str,
+        email: str | None = None,
+        display_name: str | None = None,
+        promote_to_admin: bool = False,
+    ) -> User: ...
+
+    def link_oauth_account(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        provider_user_id: str,
+        provider_email: str | None = None,
+    ) -> User: ...
+
+    def unlink_oauth_account(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+    ) -> User | None: ...
+
+    def update_user_role(self, user_id: str, role: str) -> User | None: ...

@@ -4,7 +4,9 @@ from src.core.models import (
     BookFormat,
     CatalogSource,
     LiteraryForm,
+    OAuthProvider,
     ReadingStatus,
+    UserRole,
     UserTier,
 )
 from src.core.normalizers import normalize_date
@@ -43,6 +45,14 @@ VALID_USER_TIERS: tuple[UserTier, ...] = (
     "free",
     "pro",
     "self_hosted",
+)
+VALID_USER_ROLES: tuple[UserRole, ...] = (
+    "user",
+    "admin",
+)
+VALID_OAUTH_PROVIDERS: tuple[OAuthProvider, ...] = (
+    "github",
+    "google",
 )
 
 _LITERARY_FORM_LOOKUP: dict[str, LiteraryForm] = {
@@ -204,6 +214,61 @@ def validate_user_tier(tier: str) -> UserTier:
 
     allowed = ", ".join(VALID_USER_TIERS)
     raise ValueError(f"Invalid user tier {tier!r}; expected one of: {allowed}.")
+
+
+def validate_user_role(role: str) -> UserRole:
+    if not isinstance(role, str):
+        raise ValueError("User role must be a string.")
+
+    normalized = role.strip().lower()
+    for valid_role in VALID_USER_ROLES:
+        if normalized == valid_role:
+            return valid_role
+
+    allowed = ", ".join(VALID_USER_ROLES)
+    raise ValueError(f"Invalid user role {role!r}; expected one of: {allowed}.")
+
+
+def validate_oauth_provider(provider: str) -> OAuthProvider:
+    if not isinstance(provider, str):
+        raise ValueError("OAuth provider must be a string.")
+
+    normalized = provider.strip().lower()
+    for valid_provider in VALID_OAUTH_PROVIDERS:
+        if normalized == valid_provider:
+            return valid_provider
+
+    allowed = ", ".join(VALID_OAUTH_PROVIDERS)
+    raise ValueError(f"Invalid OAuth provider {provider!r}; expected one of: {allowed}.")
+
+
+MAX_EMAIL_LENGTH = 320
+MAX_DISPLAY_NAME_LENGTH = 120
+_BASIC_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def normalize_email(email: str | None) -> str | None:
+    if email is None:
+        return None
+    if not isinstance(email, str):
+        raise ValueError("Email must be a string or None.")
+    cleaned = email.strip().lower()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_EMAIL_LENGTH or not _BASIC_EMAIL_RE.match(cleaned):
+        raise ValueError(f"Invalid email address {email!r}.")
+    return cleaned
+
+
+def normalize_display_name(display_name: str | None) -> str | None:
+    if display_name is None:
+        return None
+    if not isinstance(display_name, str):
+        raise ValueError("Display name must be a string or None.")
+    cleaned = " ".join(display_name.split())
+    if not cleaned:
+        return None
+    return cleaned[:MAX_DISPLAY_NAME_LENGTH]
 
 
 def validate_rating(rating: int | None) -> int | None:

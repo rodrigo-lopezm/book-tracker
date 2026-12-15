@@ -369,3 +369,32 @@ def test_reading_session_validators_and_progress_computation():
         duration_minutes=600,
     )
     assert audio_progress.progress_percent == 25.0
+
+
+def test_user_auth_validators() -> None:
+    from src.core.validators import (
+        normalize_display_name,
+        normalize_email,
+        validate_oauth_provider,
+        validate_user_role,
+    )
+
+    assert validate_user_role(" USER ") == "user"
+    assert validate_user_role("Admin") == "admin"
+    with pytest.raises(ValueError):
+        validate_user_role("superuser")
+
+    assert validate_oauth_provider(" GitHub ") == "github"
+    assert validate_oauth_provider("GOOGLE") == "google"
+    with pytest.raises(ValueError):
+        validate_oauth_provider("discord")
+
+    assert normalize_email("  Ada@Example.COM ") == "ada@example.com"
+    assert normalize_email("   ") is None
+    assert normalize_email(None) is None
+    with pytest.raises(ValueError):
+        normalize_email("not-an-email")
+
+    assert normalize_display_name("  Ada   Lovelace \n") == "Ada Lovelace"
+    assert normalize_display_name("   ") is None
+    assert len(normalize_display_name("A" * 200) or "") == 120

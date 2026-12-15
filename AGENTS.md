@@ -38,13 +38,13 @@ This project uses **`uv`** exclusively for Python dependency and virtual environ
 book-tracker/
 ├── AGENTS.md                   # Global rules & agent workflow (this file)
 ├── README.md                   # Overview, setup, and self-hosting philosophy
-├── pyproject.toml              # Dependencies (fastapi, uvicorn, slowapi, psycopg, httpx, python-dotenv, pytest, ruff)
+├── pyproject.toml              # Dependencies (fastapi, uvicorn, slowapi, pyjwt, psycopg, httpx, python-dotenv, pytest, ruff)
 ├── uv.lock                     # Deterministic uv lockfile
 ├── Dockerfile                  # Non-root Python 3.12 + uv backend container image
 ├── docker-compose.yml          # Self-hosting stack (web Nginx proxy + api + optional postgres profile)
 ├── .dockerignore               # Root Docker build exclusions
 ├── main.py                     # Thin CLI entry point
-├── .env / .env.example         # Local secrets & config (USER_AGENT, DATABASE_URL, CORS/rate limits)
+├── .env / .env.example         # Local secrets & config (USER_AGENT, DATABASE_URL, CORS/rate limits, optional OAuth/JWT)
 ├── .aiignore / .gitignore      # Privacy & Git exclusions
 ├── .github/workflows/CI.yml    # CI: runs agent_check.py + Docker Compose smoke checks on PRs and main
 ├── data/                       # Local SQLite DBs & sample fixtures (DBs ignored by Git)
@@ -53,15 +53,15 @@ book-tracker/
 │   ├── guides/                 # Feature & deployment guides (cli-interaction.md, self-hosting.md, ...)
 │   ├── design/                 # Local-only Stitch mock-ups (gitignored; never commit)
 │   └── LEGAL_GDPR.md           # Planned legal/licensing checklist (Milestone 9.3)
-├── frontend/                   # Decoupled React 19 + Vite + TypeScript + Tailwind web UI (Milestones 6–8)
+├── frontend/                   # Decoupled React 19 + Vite + TypeScript + Tailwind web UI (Milestones 6–9)
 │   ├── .env.example            # VITE_API_BASE_URL (backend origin or '/' for same-origin proxy)
 │   ├── Dockerfile              # Multi-stage Node 22 build + unprivileged Nginx container
 │   ├── nginx.conf              # Same-origin /api/ & /health reverse proxy + static security headers
 │   ├── tailwind.config.ts      # Stitch design tokens
 │   └── src/
-│       ├── api/client.ts       # Typed BookTrackerApiClient (books, sessions, works & analytics endpoints)
+│       ├── api/client.ts       # Typed BookTrackerApiClient (auth, books, sessions, works & analytics endpoints)
 │       ├── config.ts           # API base URL resolver (origin or same-origin '/') & cover URL sanitizer
-│       ├── components/         # AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, LogSessionModal, StarRating, Toast, WorksView
+│       ├── components/         # AccountModal, AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, AuthSignInView, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, LogSessionModal, StarRating, Toast, WorksView
 │       ├── hooks/              # useTheme (light/dark)
 │       ├── types/api.ts        # API contract types
 │       ├── utils/              # filters.ts, formatters.ts, isbn.ts
@@ -79,23 +79,25 @@ book-tracker/
 ├── src/
 │   ├── api/
 │   │   ├── app.py              # FastAPI app factory & ASGI entry point
-│   │   ├── dependencies.py     # Per-request repo, provider chain & user scoping
+│   │   ├── auth.py             # AuthConfig, PKCE (S256), stateless JWT cookies & CSRF Origin verification
+│   │   ├── dependencies.py     # Per-request repo, provider chain, session user & admin role gating
 │   │   ├── schemas.py          # Pydantic request/response contracts
 │   │   ├── security.py         # Strict CORS, slowapi rate limiting & security headers
-│   │   └── routes/             # /api/books (incl. /sessions), /api/works, and /api/analytics routers
+│   │   └── routes/             # /api/auth, /api/books (incl. /sessions), /api/works, and /api/analytics routers
 │   ├── core/
 │   │   ├── analytics.py        # Pure Core & Advanced reading/session analytics & streak aggregations
-│   │   ├── errors.py           # Domain exceptions (e.g., ConfigurationError)
+│   │   ├── errors.py           # Domain exceptions (ConfigurationError, auth/OAuth conflict & exchange errors)
 │   │   ├── interfaces.py       # Abstract contracts (BookProvider, BookRepository)
-│   │   ├── models.py           # Domain dataclasses (Book, UserBook, Work, WorkRanking, ReadingSession, ReadingProgress)
+│   │   ├── models.py           # Domain dataclasses (User, OAuthAccount, Book, UserBook, Work, WorkRanking, ReadingSession, ReadingProgress)
 │   │   ├── normalizers.py      # Cross-provider metadata & work-key normalizers
 │   │   ├── providers.py        # Pure provider combinators (FallbackBookProvider)
 │   │   ├── utils.py            # ISBN cleaning, modulo 10/11 validation & ISBN-13 conversion
-│   │   └── validators.py       # Reading status, rating (0-10 half-stars), rereads, read_date & reading session validators
+│   │   └── validators.py       # Reading status, rating (0-10 half-stars), rereads, read_date, session & user/auth validators
 │   └── infrastructure/
 │       ├── database.py         # SQLiteBookRepository & CachedBookProvider
 │       ├── factory.py          # DATABASE_URL parser & SQLite/PostgreSQL repository factory
 │       ├── google_books.py     # GoogleBooksClient implementing BookProvider
+│       ├── oauth.py            # OAuthClient implementing GitHub & Google OAuth 2.0 + PKCE HTTP flows
 │       ├── open_library.py     # OpenLibraryClient implementing BookProvider
 │       └── postgres.py         # PostgresBookRepository (psycopg v3)
 └── tests/                      # Unit & integration tests (pytest)
