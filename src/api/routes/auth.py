@@ -1,0 +1,355 @@
+from __future__ import annotations
+
+import hmac
+import secrets
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import RedirectResponse
+
+from src.api.auth import (
+    AuthConfig,
+    build_frontend_redirect_url,
+    build_oauth_callback_uri,
+    clear_oauth_state_cookie,
+    clear_session_cookie,
+    create_oauth_state_token,
+    create_session_token,
+    decode_oauth_state_token,
+    decode_session_token,
+    generate_pkce_pair,
+    set_oauth_state_cookie,
+    set_session_cookie,
+    verify_csrf_origin,
+)
+from src.api.dependencies import (
+    get_auth_config,
+    get_current_user,
+    get_oauth_client,
+    get_optional_current_user,
+    get_repository,
+)
+from src.api.schemas import AuthMeResponse, AuthUserResponse
+from src.core.errors import (
+    EmailAlreadyExistsError,
+    LastAuthMethodError,
+    OAuthAccountConflictError,
+    OAuthExchangeError,
+)
+from src.core.interfaces import BookRepository
+from src.core.models import OAuthProvider, User
+from src.core.validators import validate_oauth_provider
+from src.infrastructure.oauth import OAuthClient
+
+router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+RepositoryDep = Annotated[BookRepository, Depends(get_repository)]
+AuthConfigDep = Annotated[AuthConfig, Depends(get_auth_config)]
+OAuthClientDep = Annotated[OAuthClient, Depends(get_oauth_client)]
+OptionalUserDep = Annotated[User | None, Depends(get_optional_current_user)]
+CurrentUserDep = Annotated[User, Depends(get_current_user)]
+
+
+def _require_auth_enabled(auth_config: AuthConfig) -> None:
+    if not auth_config.auth_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Authentication is disabled on this self-hosted instance.",
+        )
+
+
+def _require_enabled_provider(
+    provider: str,
+    oauth_client: OAuthClient,
+) -> OAuthProvider:
+    try:
+        valid_provider = validate_oauth_provider(provider)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unsupported OAuth provider {provider!r}.",
+        ) from exc
+    if not oauth_client.is_enabled(valid_provider):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"OAuth provider {valid_provider!r} is not enabled.",
+        )
+    return valid_provider
+
+
+def _redirect_with_error(
+    auth_config: AuthConfig,
+    error_code: str,
+    *,
+    next_path: str = "/",
+) -> RedirectResponse:
+    target = build_frontend_redirect_url(
+        auth_config,
+        next_path=next_path,
+        query_params={"auth_error": error_code},
+    )
+    response = RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
+    clear_oauth_state_cookie(response, auth_config)
+    return response
+
+
+@router.get("/me", response_model=AuthMeResponse)
+def get_auth_me(
+    auth_config: AuthConfigDep,
+    oauth_client: OAuthClientDep,
+    current_user: OptionalUserDep,
+) -> AuthMeResponse:
+    if not auth_config.auth_enabled:
+        return AuthMeResponse(
+            auth_enabled=False,
+            authenticated=True,
+            providers=[],
+            user=AuthUserResponse.from_domain(current_user) if current_user is not None else None,
+        )
+
+    return AuthMeResponse(
+        auth_enabled=True,
+        authenticated=current_user is not None,
+        providers=list(oauth_client.enabled_providers),
+        user=AuthUserResponse.from_domain(current_user) if current_user is not None else None,
+    )
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(
+    request: Request,
+    auth_config: AuthConfigDep,
+) -> Response:
+    verify_csrf_origin(request, auth_config)
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    clear_session_cookie(response, auth_config)
+    clear_oauth_state_cookie(response, auth_config)
+    return response
+
+
+@router.get("/{provider}/login")
+def oauth_login_start(
+    provider: str,
+    request: Request,
+    auth_config: AuthConfigDep,
+    oauth_client: OAuthClientDep,
+    next_path: Annotated[str | None, Query(alias="next")] = None,
+) -> RedirectResponse:
+    _require_auth_enabled(auth_config)
+    valid_provider = _require_enabled_provider(provider, oauth_client)
+
+    nonce = secrets.token_urlsafe(32)
+    code_verifier, code_challenge = generate_pkce_pair()
+    state_token = create_oauth_state_token(
+        auth_config,
+        nonce=nonce,
+        provider=valid_provider,
+        mode="login",
+        code_verifier=code_verifier,
+        next_path=next_path or "/",
+    )
+    callback_uri = build_oauth_callback_uri(request, auth_config, valid_provider)
+    authorize_url = oauth_client.build_authorization_url(
+        valid_provider,
+        redirect_uri=callback_uri,
+        state=nonce,
+        code_challenge=code_challenge,
+    )
+
+    response = RedirectResponse(url=authorize_url, status_code=status.HTTP_302_FOUND)
+    set_oauth_state_cookie(response, auth_config, state_token)
+    return response
+
+
+@router.get("/{provider}/link")
+def oauth_link_start(
+    provider: str,
+    request: Request,
+    auth_config: AuthConfigDep,
+    oauth_client: OAuthClientDep,
+    current_user: CurrentUserDep,
+    next_path: Annotated[str | None, Query(alias="next")] = None,
+) -> RedirectResponse:
+    _require_auth_enabled(auth_config)
+    valid_provider = _require_enabled_provider(provider, oauth_client)
+
+    nonce = secrets.token_urlsafe(32)
+    code_verifier, code_challenge = generate_pkce_pair()
+    state_token = create_oauth_state_token(
+        auth_config,
+        nonce=nonce,
+        provider=valid_provider,
+        mode="link",
+        code_verifier=code_verifier,
+        user_id=current_user.id,
+        next_path=next_path or "/",
+    )
+    callback_uri = build_oauth_callback_uri(request, auth_config, valid_provider)
+    authorize_url = oauth_client.build_authorization_url(
+        valid_provider,
+        redirect_uri=callback_uri,
+        state=nonce,
+        code_challenge=code_challenge,
+    )
+
+    response = RedirectResponse(url=authorize_url, status_code=status.HTTP_302_FOUND)
+    set_oauth_state_cookie(response, auth_config, state_token)
+    return response
+
+
+@router.get("/{provider}/callback")
+def oauth_callback(
+    provider: str,
+    request: Request,
+    repository: RepositoryDep,
+    auth_config: AuthConfigDep,
+    oauth_client: OAuthClientDep,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> RedirectResponse:
+    _require_auth_enabled(auth_config)
+    valid_provider = _require_enabled_provider(provider, oauth_client)
+
+    raw_state_cookie = request.cookies.get(auth_config.state_cookie_name)
+    state_claims = (
+        decode_oauth_state_token(auth_config, raw_state_cookie) if raw_state_cookie else None
+    )
+    next_path = state_claims.next_path if state_claims is not None else "/"
+
+    if error:
+        return _redirect_with_error(auth_config, "oauth_denied", next_path=next_path)
+
+    if (
+        state_claims is None
+        or not state
+        or not code
+        or state_claims.provider != valid_provider
+        or not hmac.compare_digest(state, state_claims.nonce)
+    ):
+        return _redirect_with_error(auth_config, "invalid_state", next_path=next_path)
+
+    callback_uri = build_oauth_callback_uri(request, auth_config, valid_provider)
+    try:
+        profile = oauth_client.exchange_code_for_profile(
+            valid_provider,
+            code=code,
+            redirect_uri=callback_uri,
+            code_verifier=state_claims.code_verifier,
+        )
+    except OAuthExchangeError:
+        return _redirect_with_error(auth_config, "oauth_failed", next_path=next_path)
+
+    verified_email = profile.email if profile.email_verified else None
+
+    if state_claims.mode == "link":
+        session_cookie = request.cookies.get(auth_config.cookie_name)
+        session_claims = (
+            decode_session_token(auth_config, session_cookie) if session_cookie else None
+        )
+        if (
+            session_claims is None
+            or state_claims.user_id is None
+            or not hmac.compare_digest(session_claims.user_id, state_claims.user_id)
+        ):
+            return _redirect_with_error(auth_config, "invalid_state", next_path=next_path)
+
+        try:
+            repository.link_oauth_account(
+                user_id=state_claims.user_id,
+                provider=valid_provider,
+                provider_user_id=profile.provider_user_id,
+                provider_email=verified_email,
+            )
+        except OAuthAccountConflictError:
+            return _redirect_with_error(
+                auth_config,
+                "provider_already_linked",
+                next_path=next_path,
+            )
+        except ValueError:
+            return _redirect_with_error(auth_config, "invalid_state", next_path=next_path)
+
+        target = build_frontend_redirect_url(
+            auth_config,
+            next_path=next_path,
+            query_params={"auth_linked": valid_provider},
+        )
+        response = RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
+        clear_oauth_state_cookie(response, auth_config)
+        return response
+
+    is_admin = auth_config.is_admin_email(profile.email, verified=profile.email_verified)
+    existing_user = repository.get_user_by_oauth(valid_provider, profile.provider_user_id)
+    if existing_user is not None:
+        user = repository.sync_oauth_login(
+            user_id=existing_user.id,
+            provider=valid_provider,
+            provider_user_id=profile.provider_user_id,
+            email=verified_email,
+            display_name=profile.display_name,
+            promote_to_admin=is_admin,
+        )
+    else:
+        try:
+            user = repository.create_user_with_oauth(
+                user_id=str(uuid.uuid4()),
+                email=verified_email,
+                display_name=profile.display_name,
+                role="admin" if is_admin else "user",
+                tier="free",
+                provider=valid_provider,
+                provider_user_id=profile.provider_user_id,
+                provider_email=verified_email,
+            )
+        except EmailAlreadyExistsError:
+            return _redirect_with_error(auth_config, "email_exists", next_path=next_path)
+        except OAuthAccountConflictError:
+            return _redirect_with_error(
+                auth_config,
+                "provider_already_linked",
+                next_path=next_path,
+            )
+
+    session_token = create_session_token(auth_config, user_id=user.id, role=user.role)
+    target = build_frontend_redirect_url(auth_config, next_path=next_path)
+    response = RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
+    set_session_cookie(response, auth_config, session_token)
+    clear_oauth_state_cookie(response, auth_config)
+    return response
+
+
+@router.delete("/providers/{provider}", response_model=AuthUserResponse)
+def unlink_oauth_provider(
+    provider: str,
+    repository: RepositoryDep,
+    auth_config: AuthConfigDep,
+    current_user: CurrentUserDep,
+) -> AuthUserResponse:
+    _require_auth_enabled(auth_config)
+    try:
+        valid_provider = validate_oauth_provider(provider)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    try:
+        updated_user = repository.unlink_oauth_account(
+            user_id=current_user.id,
+            provider=valid_provider,
+        )
+    except LastAuthMethodError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    if updated_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"OAuth provider {valid_provider!r} is not linked to your account.",
+        )
+    return AuthUserResponse.from_domain(updated_user)

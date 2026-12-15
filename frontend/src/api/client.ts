@@ -3,6 +3,8 @@ import type {
   AnalyticsAdvancedResponse,
   AnalyticsOverviewResponse,
   AnalyticsQueryParams,
+  AuthMeResponse,
+  AuthUserResponse,
   BookLookupResponse,
   BookResponse,
   CreateReadingSessionRequest,
@@ -11,6 +13,7 @@ import type {
   ListBooksParams,
   ListWorksParams,
   MergeWorksRequest,
+  OAuthProvider,
   PaginatedResponse,
   PaginationParams,
   PatchBookEditionRequest,
@@ -110,6 +113,7 @@ export class BookTrackerApiClient {
 
     const response = await this.fetchImpl(url, {
       ...init,
+      credentials: init.credentials ?? "include",
       headers,
     });
 
@@ -136,6 +140,26 @@ export class BookTrackerApiClient {
 
   getHealth(signal?: AbortSignal): Promise<HealthResponse> {
     return this.request<HealthResponse>("/health", { method: "GET", signal });
+  }
+
+  getAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
+    return this.request<AuthMeResponse>("/api/auth/me", { method: "GET", signal });
+  }
+
+  logout(signal?: AbortSignal): Promise<void> {
+    return this.request<void>("/api/auth/logout", { method: "POST", signal }, true);
+  }
+
+  unlinkOAuthProvider(provider: OAuthProvider, signal?: AbortSignal): Promise<AuthUserResponse> {
+    return this.request<AuthUserResponse>(
+      `/api/auth/providers/${encodeURIComponent(provider)}`,
+      { method: "DELETE", signal },
+    );
+  }
+
+  getOAuthUrl(provider: OAuthProvider, mode: "login" | "link", nextPath = "/"): string {
+    const query = buildQueryString({ next: nextPath });
+    return `${this.baseUrl}/api/auth/${encodeURIComponent(provider)}/${mode}${query}`;
   }
 
   listBooks(

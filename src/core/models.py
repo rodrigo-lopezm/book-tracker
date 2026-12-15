@@ -16,6 +16,28 @@ LiteraryForm = Literal[
 BookFormat = Literal["paperback", "hardcover", "ebook", "audiobook", "other"]
 CatalogSource = Literal["open_library", "google_books", "manual"]
 UserTier = Literal["free", "pro", "self_hosted"]
+UserRole = Literal["user", "admin"]
+OAuthProvider = Literal["github", "google"]
+
+
+@dataclass(frozen=True)
+class OAuthAccount:
+    provider: OAuthProvider
+    provider_user_id: str
+    provider_email: str | None = None
+    created_at: str | None = None
+
+
+@dataclass(frozen=True)
+class User:
+    id: str
+    email: str | None = None
+    display_name: str | None = None
+    role: UserRole = "user"
+    tier: UserTier = "self_hosted"
+    created_at: str | None = None
+    oauth_accounts: tuple[OAuthAccount, ...] = ()
+    has_password: bool = False
 
 
 @dataclass

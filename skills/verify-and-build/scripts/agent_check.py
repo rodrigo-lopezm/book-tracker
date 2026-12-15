@@ -73,10 +73,12 @@ def main() -> int:
         ROOT / "uv.lock",
         ROOT / "main.py",
         SRC / "api" / "app.py",
+        SRC / "api" / "auth.py",
         SRC / "api" / "dependencies.py",
         SRC / "api" / "schemas.py",
         SRC / "api" / "security.py",
         SRC / "api" / "routes" / "analytics.py",
+        SRC / "api" / "routes" / "auth.py",
         SRC / "api" / "routes" / "books.py",
         SRC / "api" / "routes" / "works.py",
         SRC / "core" / "analytics.py",
@@ -90,6 +92,7 @@ def main() -> int:
         SRC / "infrastructure" / "database.py",
         SRC / "infrastructure" / "factory.py",
         SRC / "infrastructure" / "google_books.py",
+        SRC / "infrastructure" / "oauth.py",
         SRC / "infrastructure" / "open_library.py",
         SRC / "infrastructure" / "postgres.py",
     ]
@@ -113,10 +116,11 @@ def main() -> int:
                 "import src.core.analytics, src.core.errors, src.core.interfaces, "
                 "src.core.models, src.core.utils, src.core.normalizers, src.core.providers, "
                 "src.core.validators, src.infrastructure.database, src.infrastructure.factory, "
-                "src.infrastructure.google_books, src.infrastructure.open_library, "
-                "src.infrastructure.postgres, src.api.app, src.api.dependencies, "
-                "src.api.schemas, src.api.security, src.api.routes.analytics, "
-                "src.api.routes.books, src.api.routes.works; "
+                "src.infrastructure.google_books, src.infrastructure.oauth, "
+                "src.infrastructure.open_library, src.infrastructure.postgres, src.api.app, "
+                "src.api.auth, src.api.dependencies, src.api.schemas, src.api.security, "
+                "src.api.routes.analytics, src.api.routes.auth, src.api.routes.books, "
+                "src.api.routes.works; "
                 "print('All core, infrastructure, and API modules imported successfully.')"
             ),
         ],

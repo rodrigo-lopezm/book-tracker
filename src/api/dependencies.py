@@ -8,14 +8,21 @@ from pathlib import Path
 from typing import Annotated
 
 from dotenv import load_dotenv
-from fastapi import Depends
+from fastapi import Depends, HTTPException, Request, status
 
+from src.api.auth import (
+    AuthConfig,
+    decode_session_token,
+    verify_csrf_origin,
+)
 from src.core.errors import ConfigurationError
 from src.core.interfaces import BookProvider, BookRepository
+from src.core.models import User
 from src.core.providers import FallbackBookProvider
 from src.infrastructure.database import DEFAULT_DATABASE_PATH
 from src.infrastructure.factory import create_repository, resolve_database_url_from_env
 from src.infrastructure.google_books import GoogleBooksClient
+from src.infrastructure.oauth import OAuthClient
 from src.infrastructure.open_library import OpenLibraryClient
 
 logger = logging.getLogger(__name__)
@@ -59,5 +66,98 @@ def get_external_provider() -> Iterator[BookProvider]:
         yield FallbackBookProvider(providers)
 
 
-def get_current_user_id() -> str:
-    return DEFAULT_LOCAL_USER_ID
+def get_auth_config(request: Request) -> AuthConfig:
+    configured = getattr(request.app.state, "auth_config", None)
+    if isinstance(configured, AuthConfig):
+        return configured
+    return AuthConfig()
+
+
+def get_oauth_client(request: Request) -> OAuthClient:
+    configured = getattr(request.app.state, "oauth_client", None)
+    if isinstance(configured, OAuthClient):
+        return configured
+    auth_config = get_auth_config(request)
+    return OAuthClient(github=auth_config.github, google=auth_config.google)
+
+
+def _local_self_hosted_user() -> User:
+    return User(
+        id=DEFAULT_LOCAL_USER_ID,
+        email=None,
+        display_name="Local Library",
+        role="admin",
+        tier="self_hosted",
+        created_at=None,
+        oauth_accounts=(),
+        has_password=False,
+    )
+
+
+def get_optional_current_user(
+    request: Request,
+    repository: Annotated[BookRepository, Depends(get_repository)],
+    auth_config: Annotated[AuthConfig, Depends(get_auth_config)],
+) -> User | None:
+    if not auth_config.auth_enabled:
+        return _local_self_hosted_user()
+
+    token = request.cookies.get(auth_config.cookie_name)
+    if not token:
+        return None
+
+    claims = decode_session_token(auth_config, token)
+    if claims is None:
+        return None
+
+    return repository.get_user_by_id(claims.user_id)
+
+
+def get_current_user(
+    request: Request,
+    repository: Annotated[BookRepository, Depends(get_repository)],
+    auth_config: Annotated[AuthConfig, Depends(get_auth_config)],
+) -> User:
+    if not auth_config.auth_enabled:
+        return _local_self_hosted_user()
+
+    verify_csrf_origin(request, auth_config)
+
+    token = request.cookies.get(auth_config.cookie_name)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+
+    claims = decode_session_token(auth_config, token)
+    if claims is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired session.",
+        )
+
+    user = repository.get_user_by_id(claims.user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session user no longer exists.",
+        )
+    return user
+
+
+def get_current_user_id(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> str:
+    return current_user.id
+
+
+def require_admin_user(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator privileges are required for this action.",
+        )
+    return current_user

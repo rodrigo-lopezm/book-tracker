@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { APP_NAME } from "../config";
+import type { AuthUserResponse } from "../types/api";
 
 export type NavSection = "library" | "reading" | "to_read" | "completed" | "works" | "analytics";
 
@@ -26,6 +27,8 @@ export interface AppShellProps {
   onSearchChange: (value: string) => void;
   onOpenAddBook: () => void;
   onOpenLogSession?: () => void;
+  authUser?: AuthUserResponse | null;
+  onOpenAccount?: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
   apiHealthy: boolean | null;
@@ -40,6 +43,8 @@ export function AppShell({
   onSearchChange,
   onOpenAddBook,
   onOpenLogSession,
+  authUser = null,
+  onOpenAccount,
   isDark,
   onToggleTheme,
   apiHealthy,
@@ -143,6 +148,19 @@ export function AppShell({
             </span>
           </button>
 
+          {authUser && onOpenAccount && (
+            <button
+              type="button"
+              onClick={onOpenAccount}
+              aria-label="Manage account"
+              className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary transition-colors duration-state-change shrink-0"
+            >
+              <span aria-hidden="true" className="material-symbols-outlined text-[20px]">
+                account_circle
+              </span>
+            </button>
+          )}
+
           <span
             aria-live="polite"
             className={`hidden lg:inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full border font-label text-label-md ${
@@ -207,20 +225,49 @@ export function AppShell({
             })}
           </nav>
 
-          {/* Compact Library Snapshot Card */}
-          <div className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
-            <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-              Local library
-            </span>
-            <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums">
-              {totalBooks === null
-                ? "—"
-                : `${totalBooks} ${totalBooks === 1 ? "book" : "books"} tracked`}
-            </span>
-            <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Self-hosted FastAPI backend
-            </span>
-          </div>
+          {/* Compact Library / Account Footer Card */}
+          {authUser && onOpenAccount ? (
+            <button
+              type="button"
+              onClick={onOpenAccount}
+              aria-label="Manage account"
+              className="text-left rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary p-gutter-md flex flex-col gap-gutter-xs transition-colors duration-state-change"
+            >
+              <div className="flex items-center justify-between gap-gutter-xs">
+                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface truncate">
+                  {authUser.display_name || authUser.email || "Account"}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0"
+                >
+                  manage_accounts
+                </span>
+              </div>
+              <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums">
+                {totalBooks === null
+                  ? "—"
+                  : `${totalBooks} ${totalBooks === 1 ? "book" : "books"} tracked`}
+              </span>
+              <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Account & sign-in settings
+              </span>
+            </button>
+          ) : (
+            <div className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Local library
+              </span>
+              <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums">
+                {totalBooks === null
+                  ? "—"
+                  : `${totalBooks} ${totalBooks === 1 ? "book" : "books"} tracked`}
+              </span>
+              <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Self-hosted FastAPI backend
+              </span>
+            </div>
+          )}
         </aside>
 
         {/* Main Canvas */}

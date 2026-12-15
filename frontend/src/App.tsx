@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, BookTrackerApiClient, apiClient as defaultApiClient } from "./api/client";
+import { AccountModal } from "./components/AccountModal";
 import { AddBookModal } from "./components/AddBookModal";
 import { AnalyticsView } from "./components/AnalyticsView";
 import { AppShell, type NavSection } from "./components/AppShell";
+import { AuthSignInView, describeAuthError } from "./components/AuthSignInView";
 import { BookDetailDrawer } from "./components/BookDetailDrawer";
 import { BookGrid } from "./components/BookGrid";
 import { BookTable } from "./components/BookTable";
@@ -13,6 +15,8 @@ import { Toast, type ToastMessage } from "./components/Toast";
 import { WorksView } from "./components/WorksView";
 import { useTheme } from "./hooks/useTheme";
 import type {
+  AuthMeResponse,
+  OAuthProvider,
   PatchBookEditionRequest,
   PatchUserBookRequest,
   ReadingSessionCreateResponse,
@@ -104,8 +108,39 @@ function formatErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function consumeAuthQueryParams(): { authError: string | null; authLinked: string | null } {
+  if (typeof window === "undefined") {
+    return { authError: null, authLinked: null };
+  }
+  const url = new URL(window.location.href);
+  const authError = url.searchParams.get("auth_error");
+  const authLinked = url.searchParams.get("auth_linked");
+  if (authError || authLinked) {
+    url.searchParams.delete("auth_error");
+    url.searchParams.delete("auth_linked");
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    try {
+      window.history.replaceState({}, "", nextUrl || "/");
+    } catch {
+      // Ignore history API errors in restricted test contexts.
+    }
+  }
+  return { authError, authLinked };
+}
+
+const FALLBACK_SELF_HOSTED_AUTH: AuthMeResponse = {
+  auth_enabled: false,
+  authenticated: true,
+  providers: [],
+  user: null,
+};
+
 export function App({ client = defaultApiClient }: AppProps) {
   const { isDark, toggleTheme } = useTheme();
+  const [authState, setAuthState] = useState<AuthMeResponse | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [accountOpen, setAccountOpen] = useState(false);
+
   const [activeSection, setActiveSection] = useState<NavSection>("library");
   const [viewMode, setViewMode] = useState<ViewMode>(readInitialViewMode);
   const [sort, setSort] = useState<{ by: UserBookSortField; dir: SortDirection }>({
@@ -149,6 +184,41 @@ export function App({ client = defaultApiClient }: AppProps) {
     toastIdRef.current += 1;
     setToast({ id: toastIdRef.current, tone, text });
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { authError: queryError, authLinked } = consumeAuthQueryParams();
+
+    client
+      .getAuthMe(controller.signal)
+      .then((me) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setAuthState(me);
+        if (queryError) {
+          if (me.auth_enabled && me.authenticated) {
+            const friendly = describeAuthError(queryError);
+            if (friendly) {
+              showToast("error", friendly);
+            }
+          } else {
+            setAuthError(queryError);
+          }
+        } else if (authLinked && me.auth_enabled && me.authenticated) {
+          const label = authLinked === "github" ? "GitHub" : authLinked === "google" ? "Google" : authLinked;
+          showToast("info", `Connected ${label} to your account.`);
+        }
+      })
+      .catch(() => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setAuthState(FALLBACK_SELF_HOSTED_AUTH);
+      });
+
+    return () => controller.abort();
+  }, [client, showToast]);
 
   useEffect(() => {
     try {
@@ -245,6 +315,15 @@ export function App({ client = defaultApiClient }: AppProps) {
         if (signal.aborted) {
           return;
         }
+        if (err instanceof ApiError && err.status === 401 && authState?.auth_enabled) {
+          setAuthState((prev) =>
+            prev ? { ...prev, authenticated: false, user: null } : prev,
+          );
+          setBooks([]);
+          setTotalBooks(null);
+          setLoading(false);
+          return;
+        }
         updateHealthy(false);
         setBooks([]);
         setTotalBooks(null);
@@ -253,6 +332,7 @@ export function App({ client = defaultApiClient }: AppProps) {
       }
     },
     [
+      authState?.auth_enabled,
       client,
       debouncedSearch,
       debouncedAuthor,
@@ -269,7 +349,14 @@ export function App({ client = defaultApiClient }: AppProps) {
     ],
   );
 
+  const authReady = authState !== null && (!authState.auth_enabled || authState.authenticated);
+
   useEffect(() => {
+    if (!authReady) {
+      libraryAbortRef.current?.abort();
+      return;
+    }
+
     if (activeSection === "works" || activeSection === "analytics") {
       libraryAbortRef.current?.abort();
       if (healthyRef.current === true) {
@@ -295,7 +382,29 @@ export function App({ client = defaultApiClient }: AppProps) {
     return () => {
       libraryAbortRef.current?.abort();
     };
-  }, [activeSection, client, loadLibrary, updateHealthy]);
+  }, [activeSection, authReady, client, loadLibrary, updateHealthy]);
+
+  const handleUnlinkProvider = useCallback(
+    async (provider: OAuthProvider) => {
+      const updatedUser = await client.unlinkOAuthProvider(provider);
+      setAuthState((prev) => (prev ? { ...prev, user: updatedUser } : prev));
+      const label = provider === "github" ? "GitHub" : "Google";
+      showToast("info", `Disconnected ${label} from your account.`);
+    },
+    [client, showToast],
+  );
+
+  const handleLogout = useCallback(async () => {
+    await client.logout();
+    setAccountOpen(false);
+    setSelectedBook(null);
+    setBooks([]);
+    setTotalBooks(null);
+    setLibraryTotal(null);
+    setAuthState((prev) =>
+      prev ? { ...prev, authenticated: false, user: null } : prev,
+    );
+  }, [client]);
 
   const handleSelectSection = useCallback((section: NavSection) => {
     setActiveSection(section);
@@ -611,6 +720,27 @@ export function App({ client = defaultApiClient }: AppProps) {
     searchQuery.trim().length > 0,
   );
 
+  if (authState === null) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        <span className="font-label text-label-lg">Loading Leafline...</span>
+      </div>
+    );
+  }
+
+  if (authState.auth_enabled && !authState.authenticated) {
+    return (
+      <AuthSignInView
+        providers={authState.providers}
+        getLoginUrl={(provider) => client.getOAuthUrl(provider, "login", "/")}
+        authError={authError}
+        onDismissError={() => setAuthError(null)}
+        isDark={isDark}
+        onToggleTheme={toggleTheme}
+      />
+    );
+  }
+
   return (
     <AppShell
       activeSection={activeSection}
@@ -619,6 +749,8 @@ export function App({ client = defaultApiClient }: AppProps) {
       onSearchChange={handleSearchChange}
       onOpenAddBook={() => setAddBookOpen(true)}
       onOpenLogSession={() => handleOpenLogSession(null)}
+      authUser={authState.auth_enabled ? authState.user : null}
+      onOpenAccount={authState.auth_enabled ? () => setAccountOpen(true) : undefined}
       isDark={isDark}
       onToggleTheme={toggleTheme}
       apiHealthy={healthy}
@@ -930,6 +1062,19 @@ export function App({ client = defaultApiClient }: AppProps) {
         onSessionLogged={handleSessionLogged}
         onMarkCompleted={handleMarkCompletedFromSession}
       />
+
+      {/* Account & Linked OAuth Providers Modal */}
+      {authState.auth_enabled && (
+        <AccountModal
+          open={accountOpen}
+          user={authState.user}
+          availableProviders={authState.providers}
+          getLinkUrl={(provider) => client.getOAuthUrl(provider, "link", "/")}
+          onUnlinkProvider={handleUnlinkProvider}
+          onLogout={handleLogout}
+          onClose={() => setAccountOpen(false)}
+        />
+      )}
 
       {/* Feedback & Rollback Toast */}
       <Toast toast={toast} onDismiss={() => setToast(null)} />

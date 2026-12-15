@@ -8,6 +8,11 @@ from typing import Any, Self, cast
 from urllib.parse import urlsplit
 
 from src.core.analytics import AnalyticsEntry, AnalyticsSession
+from src.core.errors import (
+    EmailAlreadyExistsError,
+    LastAuthMethodError,
+    OAuthAccountConflictError,
+)
 from src.core.interfaces import (
     DEFAULT_PAGE_LIMIT,
     MAX_PAGE_LIMIT,
@@ -21,9 +26,11 @@ from src.core.models import (
     BookFormat,
     CatalogSource,
     LiteraryForm,
+    OAuthAccount,
     ReadingProgress,
     ReadingSession,
     ReadingStatus,
+    User,
     UserBook,
     Work,
     WorkRanking,
@@ -45,10 +52,13 @@ from src.core.normalizers import (
 )
 from src.core.utils import clean_isbn, to_isbn13, validate_isbn
 from src.core.validators import (
+    normalize_display_name,
+    normalize_email,
     validate_book_format,
     validate_catalog_source,
     validate_duration_minutes,
     validate_literary_form,
+    validate_oauth_provider,
     validate_optional_isbn,
     validate_page_count,
     validate_rating,
@@ -56,6 +66,8 @@ from src.core.validators import (
     validate_reading_session_fields,
     validate_reading_status,
     validate_rereads,
+    validate_user_role,
+    validate_user_tier,
 )
 
 DEFAULT_DATABASE_PATH = Path("data") / "books.db"
@@ -66,6 +78,8 @@ _LITERARY_FORM_SQL_VALUES = (
 )
 _BOOK_FORMAT_SQL_VALUES = "'paperback', 'hardcover', 'ebook', 'audiobook', 'other'"
 _CATALOG_SOURCE_SQL_VALUES = "'open_library', 'google_books', 'manual'"
+_USER_ROLE_SQL_VALUES = "'user', 'admin'"
+_OAUTH_PROVIDER_SQL_VALUES = "'github', 'google'"
 
 _USER_BOOK_ORDER_BY: dict[tuple[str, str], str] = {
     ("title", "asc"): "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC",
@@ -231,10 +245,26 @@ _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     email TEXT UNIQUE,
+    display_name TEXT,
     password_hash TEXT,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ({_USER_ROLE_SQL_VALUES})),
     tier TEXT NOT NULL DEFAULT 'self_hosted' CHECK (tier IN ('free', 'pro', 'self_hosted')),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS user_oauth_accounts (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL CHECK (provider IN ({_OAUTH_PROVIDER_SQL_VALUES})),
+    provider_user_id TEXT NOT NULL CHECK (LENGTH(TRIM(provider_user_id)) > 0),
+    provider_email TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(provider, provider_user_id),
+    UNIQUE(user_id, provider)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_oauth_accounts_user_id
+    ON user_oauth_accounts(user_id);
 
 CREATE TABLE IF NOT EXISTS works (
     id INTEGER PRIMARY KEY,
@@ -421,6 +451,25 @@ FROM reading_sessions
 JOIN user_books ON user_books.id = reading_sessions.user_book_id
 """
 
+_USER_SELECT = """
+SELECT id,
+       email,
+       display_name,
+       password_hash,
+       role,
+       tier,
+       created_at
+FROM users
+"""
+
+_OAUTH_ACCOUNT_SELECT = """
+SELECT provider,
+       provider_user_id,
+       provider_email,
+       created_at
+FROM user_oauth_accounts
+"""
+
 
 def _decode_authors(value: str | list[object]) -> list[str | None]:
     authors = json.loads(value) if isinstance(value, str) else value
@@ -597,6 +646,41 @@ def _analytics_session_from_row(row: sqlite3.Row | Mapping[str, Any]) -> Analyti
         duration_minutes=int(raw_duration) if raw_duration is not None else None,
         current_chapter=_row_get(row, "current_chapter"),
     )
+
+
+def _oauth_account_from_row(row: sqlite3.Row | Mapping[str, Any]) -> OAuthAccount:
+    created_at = _row_get(row, "created_at")
+    return OAuthAccount(
+        provider=validate_oauth_provider(str(row["provider"])),
+        provider_user_id=str(row["provider_user_id"]),
+        provider_email=_row_get(row, "provider_email"),
+        created_at=str(created_at) if created_at is not None else None,
+    )
+
+
+def _user_from_row(
+    row: sqlite3.Row | Mapping[str, Any],
+    oauth_rows: list[sqlite3.Row] | list[Mapping[str, Any]] = (),  # type: ignore[assignment]
+) -> User:
+    created_at = _row_get(row, "created_at")
+    raw_role = _row_get(row, "role") or "user"
+    raw_tier = _row_get(row, "tier") or "self_hosted"
+    return User(
+        id=str(row["id"]),
+        email=_row_get(row, "email"),
+        display_name=_row_get(row, "display_name"),
+        role=validate_user_role(str(raw_role)),
+        tier=validate_user_tier(str(raw_tier)),
+        created_at=str(created_at) if created_at is not None else None,
+        oauth_accounts=tuple(_oauth_account_from_row(acc) for acc in oauth_rows),
+        has_password=bool(_row_get(row, "password_hash")),
+    )
+
+
+def _validate_provider_user_id(provider_user_id: str) -> str:
+    if not isinstance(provider_user_id, str) or not provider_user_id.strip():
+        raise ValueError("OAuth provider_user_id must be a non-empty string.")
+    return provider_user_id.strip()
 
 
 def _validate_book_fields(
@@ -831,6 +915,19 @@ class SQLiteBookRepository:
         return clean_user_id
 
     def _migrate_schema_and_backfill(self) -> None:
+        users_columns = {
+            row["name"] for row in self._connection.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "display_name" not in users_columns or "role" not in users_columns:
+            with self._connection:
+                if "display_name" not in users_columns:
+                    self._connection.execute("ALTER TABLE users ADD COLUMN display_name TEXT")
+                if "role" not in users_columns:
+                    self._connection.execute(
+                        "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user' "
+                        f"CHECK (role IN ({_USER_ROLE_SQL_VALUES}))"
+                    )
+
         works_columns = {
             row["name"] for row in self._connection.execute("PRAGMA table_info(works)").fetchall()
         }
@@ -2864,6 +2961,317 @@ class SQLiteBookRepository:
                 (session_id, record_id, clean_user_id),
             )
             return cursor.rowcount > 0
+
+    def _load_user_row(self, user_row: sqlite3.Row | None) -> User | None:
+        if user_row is None:
+            return None
+        oauth_rows = self._connection.execute(
+            f"{_OAUTH_ACCOUNT_SELECT} WHERE user_id = ? ORDER BY provider ASC, id ASC",
+            (str(user_row["id"]),),
+        ).fetchall()
+        return _user_from_row(user_row, oauth_rows)
+
+    def get_user_by_id(self, user_id: str) -> User | None:
+        try:
+            clean_user_id = _validate_user_id(user_id)
+        except ValueError:
+            return None
+        row = self._connection.execute(
+            f"{_USER_SELECT} WHERE id = ?",
+            (clean_user_id,),
+        ).fetchone()
+        return self._load_user_row(row)
+
+    def get_user_by_email(self, email: str) -> User | None:
+        clean_email = normalize_email(email)
+        if clean_email is None:
+            return None
+        row = self._connection.execute(
+            f"{_USER_SELECT} WHERE LOWER(email) = ?",
+            (clean_email,),
+        ).fetchone()
+        return self._load_user_row(row)
+
+    def get_user_by_oauth(self, provider: str, provider_user_id: str) -> User | None:
+        valid_provider = validate_oauth_provider(provider)
+        try:
+            clean_provider_user_id = _validate_provider_user_id(provider_user_id)
+        except ValueError:
+            return None
+        link_row = self._connection.execute(
+            """
+            SELECT user_id
+            FROM user_oauth_accounts
+            WHERE provider = ? AND provider_user_id = ?
+            """,
+            (valid_provider, clean_provider_user_id),
+        ).fetchone()
+        if link_row is None:
+            return None
+        return self.get_user_by_id(str(link_row["user_id"]))
+
+    def create_user_with_oauth(
+        self,
+        *,
+        user_id: str,
+        email: str | None,
+        display_name: str | None,
+        role: str = "user",
+        tier: str = "free",
+        provider: str,
+        provider_user_id: str,
+        provider_email: str | None = None,
+    ) -> User:
+        clean_user_id = _validate_user_id(user_id)
+        clean_email = normalize_email(email)
+        clean_display_name = normalize_display_name(display_name)
+        valid_role = validate_user_role(role)
+        valid_tier = validate_user_tier(tier)
+        valid_provider = validate_oauth_provider(provider)
+        clean_provider_user_id = _validate_provider_user_id(provider_user_id)
+        clean_provider_email = normalize_email(provider_email)
+
+        with self._connection:
+            existing_link = self._connection.execute(
+                """
+                SELECT user_id
+                FROM user_oauth_accounts
+                WHERE provider = ? AND provider_user_id = ?
+                """,
+                (valid_provider, clean_provider_user_id),
+            ).fetchone()
+            if existing_link is not None:
+                raise OAuthAccountConflictError(
+                    f"This {valid_provider} account is already linked to an existing user."
+                )
+
+            if clean_email is not None:
+                existing_email = self._connection.execute(
+                    "SELECT id FROM users WHERE LOWER(email) = ?",
+                    (clean_email,),
+                ).fetchone()
+                if existing_email is not None:
+                    raise EmailAlreadyExistsError(
+                        "An account with this verified email already exists."
+                    )
+
+            try:
+                self._connection.execute(
+                    """
+                    INSERT INTO users (id, email, display_name, role, tier)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (clean_user_id, clean_email, clean_display_name, valid_role, valid_tier),
+                )
+                self._connection.execute(
+                    """
+                    INSERT INTO user_oauth_accounts (
+                        user_id, provider, provider_user_id, provider_email
+                    )
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (clean_user_id, valid_provider, clean_provider_user_id, clean_provider_email),
+                )
+            except sqlite3.IntegrityError as exc:
+                message = str(exc).lower()
+                if "users.email" in message:
+                    raise EmailAlreadyExistsError(
+                        "An account with this verified email already exists."
+                    ) from exc
+                raise OAuthAccountConflictError(
+                    f"This {valid_provider} account is already linked to an existing user."
+                ) from exc
+
+        created = self.get_user_by_id(clean_user_id)
+        if created is None:
+            raise RuntimeError("Created user could not be loaded.")
+        return created
+
+    def sync_oauth_login(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        provider_user_id: str,
+        email: str | None = None,
+        display_name: str | None = None,
+        promote_to_admin: bool = False,
+    ) -> User:
+        clean_user_id = _validate_user_id(user_id)
+        valid_provider = validate_oauth_provider(provider)
+        clean_provider_user_id = _validate_provider_user_id(provider_user_id)
+        clean_email = normalize_email(email)
+        clean_display_name = normalize_display_name(display_name)
+
+        with self._connection:
+            row = self._connection.execute(
+                f"{_USER_SELECT} WHERE id = ?",
+                (clean_user_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"User {clean_user_id!r} not found.")
+
+            if clean_email is not None:
+                self._connection.execute(
+                    """
+                    UPDATE user_oauth_accounts
+                    SET provider_email = ?
+                    WHERE user_id = ? AND provider = ? AND provider_user_id = ?
+                    """,
+                    (clean_email, clean_user_id, valid_provider, clean_provider_user_id),
+                )
+
+            next_email = row["email"]
+            if next_email is None and clean_email is not None:
+                conflict = self._connection.execute(
+                    "SELECT id FROM users WHERE LOWER(email) = ? AND id != ?",
+                    (clean_email, clean_user_id),
+                ).fetchone()
+                if conflict is None:
+                    next_email = clean_email
+
+            next_display_name = row["display_name"] or clean_display_name
+            next_role = "admin" if promote_to_admin else str(row["role"])
+
+            self._connection.execute(
+                """
+                UPDATE users
+                SET email = ?,
+                    display_name = ?,
+                    role = ?
+                WHERE id = ?
+                """,
+                (next_email, next_display_name, next_role, clean_user_id),
+            )
+
+        updated = self.get_user_by_id(clean_user_id)
+        if updated is None:
+            raise RuntimeError("Updated user could not be loaded.")
+        return updated
+
+    def link_oauth_account(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        provider_user_id: str,
+        provider_email: str | None = None,
+    ) -> User:
+        clean_user_id = _validate_user_id(user_id)
+        valid_provider = validate_oauth_provider(provider)
+        clean_provider_user_id = _validate_provider_user_id(provider_user_id)
+        clean_provider_email = normalize_email(provider_email)
+
+        with self._connection:
+            user_row = self._connection.execute(
+                "SELECT id FROM users WHERE id = ?",
+                (clean_user_id,),
+            ).fetchone()
+            if user_row is None:
+                raise ValueError(f"User {clean_user_id!r} not found.")
+
+            existing_identity = self._connection.execute(
+                """
+                SELECT user_id
+                FROM user_oauth_accounts
+                WHERE provider = ? AND provider_user_id = ?
+                """,
+                (valid_provider, clean_provider_user_id),
+            ).fetchone()
+            if existing_identity is not None:
+                if str(existing_identity["user_id"]) == clean_user_id:
+                    if clean_provider_email is not None:
+                        self._connection.execute(
+                            """
+                            UPDATE user_oauth_accounts
+                            SET provider_email = ?
+                            WHERE user_id = ? AND provider = ? AND provider_user_id = ?
+                            """,
+                            (
+                                clean_provider_email,
+                                clean_user_id,
+                                valid_provider,
+                                clean_provider_user_id,
+                            ),
+                        )
+                else:
+                    raise OAuthAccountConflictError(
+                        f"This {valid_provider} account is already linked to another user."
+                    )
+            else:
+                existing_provider = self._connection.execute(
+                    """
+                    SELECT provider_user_id
+                    FROM user_oauth_accounts
+                    WHERE user_id = ? AND provider = ?
+                    """,
+                    (clean_user_id, valid_provider),
+                ).fetchone()
+                if existing_provider is not None:
+                    raise OAuthAccountConflictError(
+                        f"A different {valid_provider} account is already linked to your profile."
+                    )
+                self._connection.execute(
+                    """
+                    INSERT INTO user_oauth_accounts (
+                        user_id, provider, provider_user_id, provider_email
+                    )
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (clean_user_id, valid_provider, clean_provider_user_id, clean_provider_email),
+                )
+
+        updated = self.get_user_by_id(clean_user_id)
+        if updated is None:
+            raise RuntimeError("Linked user could not be loaded.")
+        return updated
+
+    def unlink_oauth_account(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+    ) -> User | None:
+        clean_user_id = _validate_user_id(user_id)
+        valid_provider = validate_oauth_provider(provider)
+
+        with self._connection:
+            user_row = self._connection.execute(
+                "SELECT id, password_hash FROM users WHERE id = ?",
+                (clean_user_id,),
+            ).fetchone()
+            if user_row is None:
+                return None
+
+            linked_rows = self._connection.execute(
+                "SELECT provider FROM user_oauth_accounts WHERE user_id = ?",
+                (clean_user_id,),
+            ).fetchall()
+            linked_providers = [str(r["provider"]) for r in linked_rows]
+            if valid_provider not in linked_providers:
+                return None
+
+            if len(linked_providers) <= 1 and not user_row["password_hash"]:
+                raise LastAuthMethodError("Cannot unlink your only remaining sign-in method.")
+
+            self._connection.execute(
+                "DELETE FROM user_oauth_accounts WHERE user_id = ? AND provider = ?",
+                (clean_user_id, valid_provider),
+            )
+
+        return self.get_user_by_id(clean_user_id)
+
+    def update_user_role(self, user_id: str, role: str) -> User | None:
+        clean_user_id = _validate_user_id(user_id)
+        valid_role = validate_user_role(role)
+        with self._connection:
+            cursor = self._connection.execute(
+                "UPDATE users SET role = ? WHERE id = ?",
+                (valid_role, clean_user_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_user_by_id(clean_user_id)
 
 
 class CachedBookProvider(BookProvider):

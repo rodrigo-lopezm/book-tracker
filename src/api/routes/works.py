@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from src.api.dependencies import get_current_user_id, get_repository
+from src.api.dependencies import get_current_user_id, get_repository, require_admin_user
 from src.api.schemas import (
     BookResponse,
     MergeWorksRequest,
@@ -13,11 +13,13 @@ from src.api.schemas import (
     WorkResponse,
 )
 from src.core.interfaces import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, BookRepository
+from src.core.models import User
 
 router = APIRouter(prefix="/api/works", tags=["works"])
 
 RepositoryDep = Annotated[BookRepository, Depends(get_repository)]
 UserIdDep = Annotated[str, Depends(get_current_user_id)]
+AdminUserDep = Annotated[User, Depends(require_admin_user)]
 
 
 @router.get("", response_model=PaginatedResponse[WorkResponse])
@@ -89,6 +91,7 @@ def list_work_editions(
 def merge_works(
     payload: MergeWorksRequest,
     repository: RepositoryDep,
+    _admin_user: AdminUserDep,
 ) -> WorkResponse:
     try:
         merged = repository.merge_works(payload.source_work_id, payload.target_work_id)
