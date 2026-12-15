@@ -205,6 +205,7 @@ STRICT_GET_PATH_PREFIXES: tuple[str, ...] = (
     "/api/books/lookup/",
     "/api/auth/github/",
     "/api/auth/google/",
+    "/api/auth/me/export",
 )
 
 

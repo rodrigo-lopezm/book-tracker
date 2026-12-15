@@ -9,6 +9,7 @@ from src.core.models import (
     ReadingSession,
     User,
     UserBook,
+    UserDataExport,
     Work,
     WorkRanking,
 )
@@ -309,3 +310,14 @@ class BookRepository(Protocol):
     def update_user_role(self, user_id: str, role: str) -> User | None: ...
 
     def update_user_tier(self, user_id: str, tier: str) -> User | None: ...
+
+    def update_user_profile(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None,
+    ) -> User | None: ...
+
+    def export_user_data(self, user_id: str) -> UserDataExport | None: ...
+
+    def delete_user_account(self, user_id: str) -> bool: ...

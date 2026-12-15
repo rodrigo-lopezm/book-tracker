@@ -32,6 +32,7 @@ from src.core.models import (
     Book,
     BookFormat,
     CatalogSource,
+    EditionOverride,
     LiteraryForm,
     OAuthAccount,
     OAuthProvider,
@@ -40,12 +41,15 @@ from src.core.models import (
     ReadingStatus,
     User,
     UserBook,
+    UserBookExportEntry,
+    UserDataExport,
     UserRole,
     UserTier,
     Work,
     WorkRanking,
 )
 from src.core.validators import (
+    normalize_display_name,
     validate_book_format,
     validate_current_page,
     validate_duration_minutes,
@@ -1022,3 +1026,88 @@ class UpdateUserTierRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tier: Literal["free", "pro"]
+
+
+class PatchUserProfileRequest(BaseModel):
+    """GDPR Art. 16 rectification payload for user profile fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str | None = None
+
+    @field_validator("display_name", mode="before")
+    @classmethod
+    def _check_display_name(cls, value: object) -> str | None:
+        return normalize_display_name(value)  # type: ignore[arg-type]
+
+
+class DeleteAccountRequest(BaseModel):
+    """Explicit confirmation payload required for GDPR Art. 17 account erasure."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: Literal["DELETE"]
+
+
+class EditionOverrideExportResponse(BaseModel):
+    book_id: int
+    format: BookFormat | None = None
+    language: str | None = None
+    page_count: int | None = None
+    duration_minutes: int | None = None
+    publisher: str | None = None
+    publish_date: str | None = None
+    cover_url: str | None = None
+    literary_form: LiteraryForm | None = None
+    genres: list[str] | None = None
+    updated_at: str | None = None
+
+    @classmethod
+    def from_domain(cls, override: EditionOverride) -> EditionOverrideExportResponse:
+        return cls(
+            book_id=override.book_id,
+            format=override.format,
+            language=override.language,
+            page_count=override.page_count,
+            duration_minutes=override.duration_minutes,
+            publisher=override.publisher,
+            publish_date=override.publish_date,
+            cover_url=override.cover_url,
+            literary_form=override.literary_form,
+            genres=list(override.genres) if override.genres is not None else None,
+            updated_at=override.updated_at,
+        )
+
+
+class UserBookExportItemResponse(BaseModel):
+    record: UserBookResponse
+    sessions: list[ReadingSessionResponse] = Field(default_factory=list)
+
+    @classmethod
+    def from_domain(cls, item: UserBookExportEntry) -> UserBookExportItemResponse:
+        return cls(
+            record=UserBookResponse.from_domain(item.record),
+            sessions=[ReadingSessionResponse.from_domain(s) for s in item.sessions],
+        )
+
+
+class UserDataExportResponse(BaseModel):
+    """Portable GDPR Art. 15/20 JSON export of a user's complete personal reading archive."""
+
+    exported_at: str
+    schema_version: str
+    profile: AuthUserResponse
+    books: list[UserBookExportItemResponse] = Field(default_factory=list)
+    edition_overrides: list[EditionOverrideExportResponse] = Field(default_factory=list)
+
+    @classmethod
+    def from_domain(cls, export: UserDataExport) -> UserDataExportResponse:
+        return cls(
+            exported_at=export.exported_at,
+            schema_version=export.schema_version,
+            profile=AuthUserResponse.from_domain(export.user),
+            books=[UserBookExportItemResponse.from_domain(b) for b in export.books],
+            edition_overrides=[
+                EditionOverrideExportResponse.from_domain(ov) for ov in export.edition_overrides
+            ],
+        )

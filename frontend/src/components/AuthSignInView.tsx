@@ -37,6 +37,7 @@ export interface AuthSignInViewProps {
   getLoginUrl: (provider: OAuthProvider) => string;
   authError: string | null;
   onDismissError: () => void;
+  onOpenPrivacy?: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
 }
@@ -46,6 +47,7 @@ export function AuthSignInView({
   getLoginUrl,
   authError,
   onDismissError,
+  onOpenPrivacy,
   isDark,
   onToggleTheme,
 }: AuthSignInViewProps) {
@@ -142,6 +144,21 @@ export function AuthSignInView({
               No OAuth providers are currently configured on this server.
             </p>
           )}
+
+          <div className="pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant text-center flex flex-col items-center gap-1">
+            <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Strictly necessary session cookies only — zero trackers or third-party ads.
+            </p>
+            {onOpenPrivacy && (
+              <button
+                type="button"
+                onClick={onOpenPrivacy}
+                className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
+              >
+                Privacy, Cookies &amp; GDPR Rights
+              </button>
+            )}
+          </div>
         </section>
       </main>
     </div>

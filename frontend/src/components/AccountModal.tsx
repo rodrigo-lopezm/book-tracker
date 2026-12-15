@@ -21,6 +21,10 @@ export interface AccountModalProps {
   availableProviders: OAuthProvider[];
   getLinkUrl: (provider: OAuthProvider) => string;
   onUnlinkProvider: (provider: OAuthProvider) => Promise<void>;
+  onUpdateDisplayName?: (displayName: string | null) => Promise<void>;
+  onExportData?: () => Promise<void>;
+  onDeleteAccount?: () => Promise<void>;
+  onOpenPrivacy?: () => void;
   onLogout: () => Promise<void>;
   onClose: () => void;
 }
@@ -32,18 +36,33 @@ export function AccountModal({
   availableProviders,
   getLinkUrl,
   onUnlinkProvider,
+  onUpdateDisplayName,
+  onExportData,
+  onDeleteAccount,
+  onOpenPrivacy,
   onLogout,
   onClose,
 }: AccountModalProps) {
   const [busyProvider, setBusyProvider] = useState<OAuthProvider | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [nameInput, setNameInput] = useState("");
+  const [savingName, setSavingName] = useState(false);
+  const [exportingData, setExportingData] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState("");
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) {
       setActionError(null);
+      setEditingName(false);
+      setConfirmingDelete(false);
+      setDeleteConfirmText("");
       return;
     }
+    setNameInput(user?.display_name ?? "");
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         onClose();
@@ -51,7 +70,7 @@ export function AccountModal({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, user?.display_name]);
 
   if (!open || !user) {
     return null;
@@ -90,6 +109,54 @@ export function AccountModal({
     }
   };
 
+  const handleSaveName = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!onUpdateDisplayName) {
+      return;
+    }
+    setActionError(null);
+    setSavingName(true);
+    try {
+      const trimmed = nameInput.trim();
+      await onUpdateDisplayName(trimmed || null);
+      setEditingName(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not update display name.");
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const handleExportClick = async () => {
+    if (!onExportData) {
+      return;
+    }
+    setActionError(null);
+    setExportingData(true);
+    try {
+      await onExportData();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not export your data.");
+    } finally {
+      setExportingData(false);
+    }
+  };
+
+  const handleDeleteAccount = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!onDeleteAccount || deleteConfirmText.trim() !== "DELETE") {
+      return;
+    }
+    setActionError(null);
+    setDeletingAccount(true);
+    try {
+      await onDeleteAccount();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not delete account.");
+      setDeletingAccount(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-gutter-md bg-black/50 backdrop-blur-[2px]"
@@ -103,7 +170,7 @@ export function AccountModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="account-modal-title"
-        className="w-full max-w-lg rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-lg shadow-xl"
+        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-lg shadow-xl"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-gutter-md">
@@ -149,6 +216,55 @@ export function AccountModal({
             <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
               {user.email}
             </span>
+          )}
+          {onUpdateDisplayName && !editingName && (
+            <div className="pt-gutter-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setNameInput(user.display_name ?? "");
+                  setEditingName(true);
+                }}
+                className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
+              >
+                Edit display name
+              </button>
+            </div>
+          )}
+          {onUpdateDisplayName && editingName && (
+            <form
+              onSubmit={(event) => void handleSaveName(event)}
+              className="flex flex-wrap items-center gap-gutter-xs pt-gutter-xs"
+            >
+              <label htmlFor="account-display-name" className="sr-only">
+                Display name
+              </label>
+              <input
+                id="account-display-name"
+                type="text"
+                maxLength={120}
+                value={nameInput}
+                disabled={savingName}
+                onChange={(event) => setNameInput(event.target.value)}
+                placeholder="Your display name"
+                className="flex-1 min-w-[160px] rounded-md bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-1 font-body text-body-sm text-light-on-surface dark:text-dark-on-surface"
+              />
+              <button
+                type="submit"
+                disabled={savingName}
+                className="px-gutter-sm py-1 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-50"
+              >
+                {savingName ? "Saving..." : "Save"}
+              </button>
+              <button
+                type="button"
+                disabled={savingName}
+                onClick={() => setEditingName(false)}
+                className="px-gutter-sm py-1 rounded-full border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+              >
+                Cancel
+              </button>
+            </form>
           )}
         </div>
 
@@ -264,6 +380,101 @@ export function AccountModal({
             </p>
           )}
         </div>
+
+        {/* GDPR Data Portability & Account Erasure */}
+        {(onExportData || onDeleteAccount || onOpenPrivacy) && (
+          <div className="flex flex-col gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+            <div className="flex items-center justify-between gap-gutter-sm">
+              <h3 className="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
+                Data &amp; privacy (GDPR)
+              </h3>
+              {onOpenPrivacy && (
+                <button
+                  type="button"
+                  onClick={onOpenPrivacy}
+                  className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
+                >
+                  Privacy &amp; cookies policy
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-gutter-sm">
+              {onExportData && (
+                <button
+                  type="button"
+                  disabled={exportingData || deletingAccount}
+                  onClick={() => void handleExportClick()}
+                  className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-xs rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-md disabled:opacity-50 transition-colors duration-state-change"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                    download
+                  </span>
+                  <span>{exportingData ? "Exporting..." : "Download my data (JSON)"}</span>
+                </button>
+              )}
+
+              {onDeleteAccount && !confirmingDelete && (
+                <button
+                  type="button"
+                  disabled={deletingAccount}
+                  onClick={() => setConfirmingDelete(true)}
+                  className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-xs rounded-full border border-light-error/70 dark:border-dark-error/70 text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container font-label text-label-md disabled:opacity-50 transition-colors duration-state-change"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                    delete_forever
+                  </span>
+                  <span>Delete account</span>
+                </button>
+              )}
+            </div>
+
+            {onDeleteAccount && confirmingDelete && (
+              <form
+                onSubmit={(event) => void handleDeleteAccount(event)}
+                className="rounded-md bg-light-error-container/50 dark:bg-dark-error-container/50 border border-light-error dark:border-dark-error p-gutter-md flex flex-col gap-gutter-sm"
+              >
+                <p className="font-body text-body-sm text-light-on-error-container dark:text-dark-on-error-container">
+                  This permanently erases your account, linked OAuth logins, tracked library,
+                  reading sessions, personal overrides, and private manual books. Type{" "}
+                  <strong>DELETE</strong> to confirm.
+                </p>
+                <div className="flex flex-wrap items-center gap-gutter-xs">
+                  <label htmlFor="delete-account-confirm" className="sr-only">
+                    Type DELETE to confirm account deletion
+                  </label>
+                  <input
+                    id="delete-account-confirm"
+                    type="text"
+                    value={deleteConfirmText}
+                    disabled={deletingAccount}
+                    onChange={(event) => setDeleteConfirmText(event.target.value)}
+                    placeholder="Type DELETE"
+                    className="flex-1 min-w-[140px] rounded-md bg-light-surface dark:bg-dark-surface border border-light-error dark:border-dark-error px-gutter-sm py-1 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface"
+                  />
+                  <button
+                    type="submit"
+                    disabled={deletingAccount || deleteConfirmText.trim() !== "DELETE"}
+                    className="px-gutter-md py-1 rounded-full bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error font-label text-label-sm disabled:opacity-40"
+                  >
+                    {deletingAccount ? "Deleting..." : "Confirm permanent deletion"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingAccount}
+                    onClick={() => {
+                      setConfirmingDelete(false);
+                      setDeleteConfirmText("");
+                    }}
+                    className="px-gutter-sm py-1 rounded-full border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
 
         {/* Footer Actions */}
         <div className="flex items-center justify-between pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
