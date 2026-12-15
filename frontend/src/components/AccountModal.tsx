@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
-import type { AuthUserResponse, OAuthProvider } from "../types/api";
+import type { AuthUserResponse, CloudStatusResponse, OAuthProvider } from "../types/api";
+import { isValidHttpUrl } from "../utils/isbn";
 
 const PROVIDER_LABELS: Record<OAuthProvider, string> = {
   github: "GitHub",
@@ -16,6 +17,7 @@ const TIER_LABELS: Record<AuthUserResponse["tier"], string> = {
 export interface AccountModalProps {
   open: boolean;
   user: AuthUserResponse | null;
+  cloudStatus?: CloudStatusResponse;
   availableProviders: OAuthProvider[];
   getLinkUrl: (provider: OAuthProvider) => string;
   onUnlinkProvider: (provider: OAuthProvider) => Promise<void>;
@@ -26,6 +28,7 @@ export interface AccountModalProps {
 export function AccountModal({
   open,
   user,
+  cloudStatus,
   availableProviders,
   getLinkUrl,
   onUnlinkProvider,
@@ -148,6 +151,48 @@ export function AccountModal({
             </span>
           )}
         </div>
+
+        {/* Optional Cloud Plan & Storage Summary (Cloud Mode Only) */}
+        {cloudStatus?.official_cloud_mode && (
+          <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
+            <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+              <span className="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
+                Cloud storage &amp; perks
+              </span>
+              {cloudStatus.max_tracked_books !== null ? (
+                <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                  {cloudStatus.tracked_books_count ?? 0} / {cloudStatus.max_tracked_books} books
+                </span>
+              ) : (
+                <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
+                  Unlimited books · Advanced Insights enabled
+                </span>
+              )}
+            </div>
+            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {cloudStatus.advanced_analytics_enabled
+                ? "Thank you for supporting Leafline! Unlimited cloud storage and Advanced Reading Insights are active on your account."
+                : "Library tracking, reading sessions, and Core Analytics are always free. Voluntary supporters unlock unlimited cloud storage and Advanced Reading Insights."}
+            </p>
+            {!cloudStatus.advanced_analytics_enabled &&
+              cloudStatus.supporter_url &&
+              isValidHttpUrl(cloudStatus.supporter_url) && (
+              <div className="pt-gutter-xs">
+                <a
+                  href={cloudStatus.supporter_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-light-primary dark:text-dark-primary hover:underline font-label text-label-md"
+                >
+                  <span>Become a voluntary supporter</span>
+                  <span aria-hidden="true" className="material-symbols-outlined text-[15px]">
+                    open_in_new
+                  </span>
+                </a>
+              </div>
+            )}
+          </div>
+        )}
 
         {actionError && (
           <div

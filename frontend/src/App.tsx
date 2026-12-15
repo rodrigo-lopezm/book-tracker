@@ -577,12 +577,38 @@ export function App({ client = defaultApiClient }: AppProps) {
     [client, reloadAfterShelfRemoval, showToast, violatesActiveViewFilters],
   );
 
+  const handleDrawerResetEditionOverride = useCallback(
+    async (recordId: number) => {
+      const updated = await client.resetBookEditionOverride(recordId);
+      setSelectedBook(updated);
+      setAnalyticsRefreshKey((prev) => prev + 1);
+      if (violatesActiveViewFilters(updated)) {
+        await reloadAfterShelfRemoval();
+      } else {
+        setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
+      }
+      showToast("info", `Reset personal overrides for "${updated.book.title}".`);
+    },
+    [client, reloadAfterShelfRemoval, showToast, violatesActiveViewFilters],
+  );
+
   const handleDrawerDelete = useCallback(
     async (recordId: number) => {
       const deletedTitle = selectedBook?.book.title ?? `Record #${recordId}`;
       await client.deleteBookRecord(recordId);
       setSelectedBook(null);
       setLibraryTotal((prev) => (prev !== null ? Math.max(0, prev - 1) : prev));
+      setAuthState((prev) =>
+        prev?.cloud && prev.cloud.tracked_books_count !== null
+          ? {
+              ...prev,
+              cloud: {
+                ...prev.cloud,
+                tracked_books_count: Math.max(0, prev.cloud.tracked_books_count - 1),
+              },
+            }
+          : prev,
+      );
       await reloadAfterShelfRemoval();
       showToast("info", `Removed "${deletedTitle}" from your library.`);
     },
@@ -615,6 +641,17 @@ export function App({ client = defaultApiClient }: AppProps) {
     (record: UserBookResponse, wasAlreadyTracked: boolean) => {
       if (!wasAlreadyTracked) {
         setLibraryTotal((prev) => (prev !== null ? prev + 1 : prev));
+        setAuthState((prev) =>
+          prev?.cloud && prev.cloud.tracked_books_count !== null
+            ? {
+                ...prev,
+                cloud: {
+                  ...prev.cloud,
+                  tracked_books_count: prev.cloud.tracked_books_count + 1,
+                },
+              }
+            : prev,
+        );
       }
       showToast(
         "info",
@@ -761,6 +798,7 @@ export function App({ client = defaultApiClient }: AppProps) {
       ) : activeSection === "analytics" ? (
         <AnalyticsView
           client={client}
+          cloudStatus={authState.cloud}
           refreshKey={analyticsRefreshKey}
           onOpenAddBook={() => setAddBookOpen(true)}
           onOpenLogSession={() => handleOpenLogSession(null)}
@@ -1031,10 +1069,12 @@ export function App({ client = defaultApiClient }: AppProps) {
       <BookDetailDrawer
         book={selectedBook}
         client={client}
+        cloudMode={Boolean(authState.cloud?.official_cloud_mode)}
         sessionsRefreshKey={sessionsRefreshKey}
         onClose={() => setSelectedBook(null)}
         onSave={handleDrawerSave}
         onSaveEdition={handleDrawerSaveEdition}
+        onResetEditionOverride={handleDrawerResetEditionOverride}
         onDelete={handleDrawerDelete}
         onOpenLogSession={handleOpenLogSession}
         onSessionDeleted={handleDrawerSessionDeleted}
@@ -1068,6 +1108,7 @@ export function App({ client = defaultApiClient }: AppProps) {
         <AccountModal
           open={accountOpen}
           user={authState.user}
+          cloudStatus={authState.cloud}
           availableProviders={authState.providers}
           getLinkUrl={(provider) => client.getOAuthUrl(provider, "link", "/")}
           onUnlinkProvider={handleUnlinkProvider}

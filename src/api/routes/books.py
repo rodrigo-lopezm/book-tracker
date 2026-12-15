@@ -4,7 +4,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 
+from src.api.cloud import CloudConfig
 from src.api.dependencies import (
+    get_cloud_config,
     get_current_user_id,
     get_external_provider,
     get_repository,
@@ -13,6 +15,7 @@ from src.api.dependencies import (
 from src.api.schemas import (
     BookLookupResponse,
     BookResponse,
+    CommunitySuggestionsResponse,
     CreateReadingSessionRequest,
     LinkEditionWorkRequest,
     PaginatedResponse,
@@ -27,6 +30,7 @@ from src.api.schemas import (
     UserBookResponse,
     WorkResponse,
 )
+from src.core.consensus import compute_community_suggestions
 from src.core.interfaces import (
     DEFAULT_PAGE_LIMIT,
     MAX_PAGE_LIMIT,
@@ -51,8 +55,31 @@ RepositoryDep = Annotated[BookRepository, Depends(get_repository)]
 ProviderDep = Annotated[BookProvider, Depends(get_external_provider)]
 UserIdDep = Annotated[str, Depends(get_current_user_id)]
 AdminUserDep = Annotated[User, Depends(require_admin_user)]
+CloudConfigDep = Annotated[CloudConfig, Depends(get_cloud_config)]
 RecordIdPath = Annotated[int, Path(ge=1)]
 SessionIdPath = Annotated[int, Path(ge=1)]
+
+
+def _enforce_cloud_book_quota(
+    repository: BookRepository,
+    user_id: str,
+    cloud_config: CloudConfig,
+) -> None:
+    if not cloud_config.official_cloud_mode:
+        return
+    user = repository.get_user_by_id(user_id)
+    max_books = cloud_config.max_books_for_user(user)
+    if max_books is None:
+        return
+    tracked_count = repository.count_user_books(user_id)
+    if tracked_count >= max_books:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Free cloud library limit ({max_books} tracked books) reached. "
+                "Support Leafline for unlimited cloud storage, or self-host for free."
+            ),
+        )
 
 
 def _require_valid_isbn(isbn: str) -> str:
@@ -265,6 +292,7 @@ def patch_book_edition_record(
     payload: PatchBookEditionRequest,
     repository: RepositoryDep,
     user_id: UserIdDep,
+    cloud_config: CloudConfigDep,
 ) -> UserBookResponse:
     fields = payload.model_fields_set
     updated = repository.patch_book_edition_by_record_id(
@@ -279,6 +307,7 @@ def patch_book_edition_record(
         cover_url=payload.cover_url if "cover_url" in fields else UNSET,
         literary_form=payload.literary_form if "literary_form" in fields else UNSET,
         genres=payload.genres if "genres" in fields else UNSET,
+        isolate_user_override=cloud_config.official_cloud_mode,
     )
     if updated is None:
         raise HTTPException(
@@ -286,6 +315,58 @@ def patch_book_edition_record(
             detail=f"Tracked book record {record_id} not found.",
         )
     return UserBookResponse.from_domain(updated)
+
+
+@router.delete("/records/{record_id}/edition-override", response_model=UserBookResponse)
+def reset_book_edition_override(
+    record_id: RecordIdPath,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> UserBookResponse:
+    updated = repository.delete_user_book_override_by_record_id(user_id, record_id)
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    return UserBookResponse.from_domain(updated)
+
+
+@router.get(
+    "/records/{record_id}/community-suggestions",
+    response_model=CommunitySuggestionsResponse,
+)
+def get_book_community_suggestions(
+    record_id: RecordIdPath,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+    cloud_config: CloudConfigDep,
+) -> CommunitySuggestionsResponse:
+    if repository.get_user_book_by_id(user_id, record_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    if not cloud_config.official_cloud_mode:
+        return CommunitySuggestionsResponse(
+            record_id=record_id,
+            quorum=cloud_config.consensus_quorum,
+            suggestions=[],
+        )
+    consensus_inputs = repository.get_edition_consensus_inputs(user_id, record_id)
+    if consensus_inputs is None:
+        return CommunitySuggestionsResponse(
+            record_id=record_id,
+            quorum=cloud_config.consensus_quorum,
+            suggestions=[],
+        )
+    current_book, overrides = consensus_inputs
+    result = compute_community_suggestions(
+        current_book,
+        overrides,
+        quorum=cloud_config.consensus_quorum,
+    )
+    return CommunitySuggestionsResponse.from_domain(record_id=record_id, result=result)
 
 
 @router.delete("/records/{record_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -402,9 +483,11 @@ def track_book(
     repository: RepositoryDep,
     external_provider: ProviderDep,
     user_id: UserIdDep,
+    cloud_config: CloudConfigDep,
 ) -> UserBookResponse:
     canonical_isbn = payload.isbn
     if canonical_isbn is None:
+        _enforce_cloud_book_quota(repository, user_id, cloud_config)
         assert payload.title is not None  # Enforced by TrackBookRequest model validator.
         manual_book = normalize_book(
             Book(
@@ -443,6 +526,10 @@ def track_book(
             )
         response.status_code = status.HTTP_201_CREATED
         return UserBookResponse.from_domain(saved)
+
+    already_tracked = repository.get_user_book_by_isbn(user_id, canonical_isbn) is not None
+    if not already_tracked:
+        _enforce_cloud_book_quota(repository, user_id, cloud_config)
 
     existing_catalog_book = repository.get_book_by_isbn(canonical_isbn)
     if existing_catalog_book is not None:
@@ -490,7 +577,6 @@ def track_book(
                 ),
             )
 
-    already_tracked = repository.get_user_book_by_isbn(user_id, canonical_isbn) is not None
     if already_tracked:
         fields = payload.model_fields_set
         saved = repository.patch_user_book(

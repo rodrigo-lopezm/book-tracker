@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { BookTrackerApiClient } from "../api/client";
 import type {
   BookFormat,
+  CommunityFieldSuggestionResponse,
   LiteraryForm,
   PatchBookEditionRequest,
   PatchUserBookRequest,
@@ -32,13 +33,74 @@ import { StarRating } from "./StarRating";
 export interface BookDetailDrawerProps {
   book: UserBookResponse | null;
   client?: BookTrackerApiClient;
+  cloudMode?: boolean;
   sessionsRefreshKey?: number;
   onClose: () => void;
   onSave: (recordId: number, patch: PatchUserBookRequest) => Promise<void>;
   onSaveEdition?: (recordId: number, patch: PatchBookEditionRequest) => Promise<void>;
+  onResetEditionOverride?: (recordId: number) => Promise<void>;
   onDelete: (recordId: number) => Promise<void>;
   onOpenLogSession?: (book: UserBookResponse) => void;
   onSessionDeleted?: (recordId: number) => Promise<void> | void;
+}
+
+function formatSuggestionFieldLabel(field: CommunityFieldSuggestionResponse["field"]): string {
+  switch (field) {
+    case "format":
+      return "Format";
+    case "literary_form":
+      return "Literary form";
+    case "language":
+      return "Language";
+    case "genres":
+      return "Genres";
+    case "page_count":
+      return "Pages";
+    case "duration_minutes":
+      return "Audio length";
+  }
+}
+
+function formatSuggestionValue(suggestion: CommunityFieldSuggestionResponse): string {
+  const val = suggestion.suggested_value;
+  if (suggestion.field === "format" && typeof val === "string") {
+    return FORMAT_LABELS[val as BookFormat] ?? val;
+  }
+  if (suggestion.field === "literary_form" && typeof val === "string") {
+    return LITERARY_FORM_LABELS[val as LiteraryForm] ?? val;
+  }
+  if (suggestion.field === "language" && typeof val === "string") {
+    return val.toUpperCase();
+  }
+  if (suggestion.field === "genres" && Array.isArray(val)) {
+    return val.join(", ");
+  }
+  if (suggestion.field === "page_count" && typeof val === "number") {
+    return `${val} pages`;
+  }
+  if (suggestion.field === "duration_minutes" && typeof val === "number") {
+    return formatDuration(val);
+  }
+  return String(val);
+}
+
+function suggestionToEditionPatch(
+  suggestion: CommunityFieldSuggestionResponse,
+): PatchBookEditionRequest {
+  switch (suggestion.field) {
+    case "format":
+      return { format: suggestion.suggested_value as BookFormat };
+    case "literary_form":
+      return { literary_form: suggestion.suggested_value as LiteraryForm };
+    case "language":
+      return { language: String(suggestion.suggested_value) };
+    case "genres":
+      return { genres: suggestion.suggested_value as string[] };
+    case "page_count":
+      return { page_count: Number(suggestion.suggested_value) };
+    case "duration_minutes":
+      return { duration_minutes: Number(suggestion.suggested_value) };
+  }
 }
 
 const EDITION_INPUT_CLASSES =
@@ -47,10 +109,12 @@ const EDITION_INPUT_CLASSES =
 export function BookDetailDrawer({
   book,
   client,
+  cloudMode = false,
   sessionsRefreshKey = 0,
   onClose,
   onSave,
   onSaveEdition,
+  onResetEditionOverride,
   onDelete,
   onOpenLogSession,
   onSessionDeleted,
@@ -85,6 +149,9 @@ export function BookDetailDrawer({
   const [editionCoverUrl, setEditionCoverUrl] = useState("");
   const [savingEdition, setSavingEdition] = useState(false);
   const [editionError, setEditionError] = useState<string | null>(null);
+  const [suggestions, setSuggestions] = useState<CommunityFieldSuggestionResponse[]>([]);
+  const [applyingField, setApplyingField] = useState<string | null>(null);
+  const [resettingOverride, setResettingOverride] = useState(false);
 
   const resetEditionFields = (target: UserBookResponse) => {
     setEditionFormat(target.book.format ?? "");
@@ -156,6 +223,27 @@ export function BookDetailDrawer({
   }, [currentBookId, client, sessionsRefreshKey]);
 
   useEffect(() => {
+    if (currentBookId === null || !client || !cloudMode) {
+      setSuggestions([]);
+      return;
+    }
+    const controller = new AbortController();
+    client
+      .getBookCommunitySuggestions(currentBookId, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setSuggestions(Array.isArray(res.suggestions) ? res.suggestions : []);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setSuggestions([]);
+        }
+      });
+    return () => controller.abort();
+  }, [currentBookId, client, cloudMode, book?.book]);
+
+  useEffect(() => {
     if (!book) {
       return;
     }
@@ -173,7 +261,43 @@ export function BookDetailDrawer({
   }
 
   const recordId = book.id;
-  const isBusy = saving || savingEdition || deleting || deletingSessionId !== null;
+  const isBusy =
+    saving ||
+    savingEdition ||
+    deleting ||
+    deletingSessionId !== null ||
+    applyingField !== null ||
+    resettingOverride;
+
+  const handleApplySuggestion = async (suggestion: CommunityFieldSuggestionResponse) => {
+    if (!onSaveEdition) {
+      return;
+    }
+    setApplyingField(suggestion.field);
+    setEditionError(null);
+    try {
+      await onSaveEdition(recordId, suggestionToEditionPatch(suggestion));
+    } catch (err) {
+      setEditionError(err instanceof Error ? err.message : "Could not apply suggestion.");
+    } finally {
+      setApplyingField(null);
+    }
+  };
+
+  const handleResetOverride = async () => {
+    if (!onResetEditionOverride) {
+      return;
+    }
+    setResettingOverride(true);
+    setEditionError(null);
+    try {
+      await onResetEditionOverride(recordId);
+    } catch (err) {
+      setEditionError(err instanceof Error ? err.message : "Could not reset personal overrides.");
+    } finally {
+      setResettingOverride(false);
+    }
+  };
   const showPagesInput = editionFormat !== "audiobook";
   const showDurationInput = editionFormat === "" || editionFormat === "audiobook";
   const effectiveProgress = sessionsProgress ?? book.progress ?? null;
@@ -391,28 +515,48 @@ export function BookDetailDrawer({
           {/* Edition Details Card (View or Inline Edit) */}
           <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-md">
             <div className="flex items-center justify-between gap-gutter-sm">
-              <h3 className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                Edition attributes
-              </h3>
-              {onSaveEdition && !editingEdition && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => {
-                    resetEditionFields(book);
-                    setEditingEdition(true);
-                  }}
-                  className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:border-light-primary dark:hover:border-dark-primary font-label text-label-sm transition-colors duration-state-change disabled:opacity-50"
-                >
-                  <span aria-hidden="true" className="material-symbols-outlined text-[15px]">
-                    edit
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h3 className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                  Edition attributes
+                </h3>
+                {cloudMode && book.has_user_override && (
+                  <span className="px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-label-sm">
+                    Personal override
                   </span>
-                  <span>Edit edition</span>
-                </button>
-              )}
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                {cloudMode && book.has_user_override && onResetEditionOverride && !editingEdition && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleResetOverride()}
+                    className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary font-label text-label-sm transition-colors duration-state-change disabled:opacity-50"
+                  >
+                    <span>{resettingOverride ? "Resetting..." : "Reset"}</span>
+                  </button>
+                )}
+                {onSaveEdition && !editingEdition && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      resetEditionFields(book);
+                      setEditingEdition(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:border-light-primary dark:hover:border-dark-primary font-label text-label-sm transition-colors duration-state-change disabled:opacity-50"
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[15px]">
+                      edit
+                    </span>
+                    <span>Edit edition</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {!editingEdition ? (
+              <>
               <dl className="grid grid-cols-2 gap-gutter-sm">
                 <div>
                   <dt className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
@@ -467,6 +611,52 @@ export function BookDetailDrawer({
                   </dd>
                 </div>
               </dl>
+              {cloudMode && suggestions.length > 0 && (
+                <div
+                  aria-label="Community edition suggestions"
+                  className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant/80 dark:border-dark-outline-variant/80 p-gutter-sm flex flex-col gap-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
+                      Community suggestions
+                    </span>
+                    <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      Structured metadata consensus
+                    </span>
+                  </div>
+                  <ul className="flex flex-col gap-1.5">
+                    {suggestions.map((item) => (
+                      <li
+                        key={item.field}
+                        className="flex items-center justify-between gap-2 text-body-sm"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            {formatSuggestionFieldLabel(item.field)}:{" "}
+                          </span>
+                          <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+                            {formatSuggestionValue(item)}
+                          </span>
+                          <span className="ml-1.5 font-mono text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            ({item.support_count} readers)
+                          </span>
+                        </div>
+                        {onSaveEdition && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleApplySuggestion(item)}
+                            className="shrink-0 px-2.5 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-sm transition-colors duration-state-change disabled:opacity-50"
+                          >
+                            {applyingField === item.field ? "Applying..." : "Apply"}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              </>
             ) : (
               <form
                 onSubmit={(e) => void handleSaveEdition(e)}

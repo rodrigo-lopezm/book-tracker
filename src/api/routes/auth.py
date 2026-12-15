@@ -23,14 +23,22 @@ from src.api.auth import (
     set_session_cookie,
     verify_csrf_origin,
 )
+from src.api.cloud import CloudConfig
 from src.api.dependencies import (
     get_auth_config,
+    get_cloud_config,
     get_current_user,
     get_oauth_client,
     get_optional_current_user,
     get_repository,
+    require_admin_user,
 )
-from src.api.schemas import AuthMeResponse, AuthUserResponse
+from src.api.schemas import (
+    AuthMeResponse,
+    AuthUserResponse,
+    CloudStatusResponse,
+    UpdateUserTierRequest,
+)
 from src.core.errors import (
     EmailAlreadyExistsError,
     LastAuthMethodError,
@@ -46,9 +54,11 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 RepositoryDep = Annotated[BookRepository, Depends(get_repository)]
 AuthConfigDep = Annotated[AuthConfig, Depends(get_auth_config)]
+CloudConfigDep = Annotated[CloudConfig, Depends(get_cloud_config)]
 OAuthClientDep = Annotated[OAuthClient, Depends(get_oauth_client)]
 OptionalUserDep = Annotated[User | None, Depends(get_optional_current_user)]
 CurrentUserDep = Annotated[User, Depends(get_current_user)]
+AdminUserDep = Annotated[User, Depends(require_admin_user)]
 
 
 def _require_auth_enabled(auth_config: AuthConfig) -> None:
@@ -96,7 +106,9 @@ def _redirect_with_error(
 
 @router.get("/me", response_model=AuthMeResponse)
 def get_auth_me(
+    repository: RepositoryDep,
     auth_config: AuthConfigDep,
+    cloud_config: CloudConfigDep,
     oauth_client: OAuthClientDep,
     current_user: OptionalUserDep,
 ) -> AuthMeResponse:
@@ -106,6 +118,32 @@ def get_auth_me(
             authenticated=True,
             providers=[],
             user=AuthUserResponse.from_domain(current_user) if current_user is not None else None,
+            cloud=CloudStatusResponse(
+                official_cloud_mode=False,
+                advanced_analytics_enabled=True,
+            ),
+        )
+
+    if cloud_config.official_cloud_mode:
+        tracked_count = (
+            repository.count_user_books(current_user.id) if current_user is not None else None
+        )
+        max_books = (
+            cloud_config.max_books_for_user(current_user)
+            if current_user is not None
+            else cloud_config.free_max_books
+        )
+        cloud_status = CloudStatusResponse(
+            official_cloud_mode=True,
+            advanced_analytics_enabled=cloud_config.has_supporter_perks(current_user),
+            max_tracked_books=max_books,
+            tracked_books_count=tracked_count,
+            supporter_url=cloud_config.supporter_url,
+        )
+    else:
+        cloud_status = CloudStatusResponse(
+            official_cloud_mode=False,
+            advanced_analytics_enabled=True,
         )
 
     return AuthMeResponse(
@@ -113,6 +151,7 @@ def get_auth_me(
         authenticated=current_user is not None,
         providers=list(oauth_client.enabled_providers),
         user=AuthUserResponse.from_domain(current_user) if current_user is not None else None,
+        cloud=cloud_status,
     )
 
 
@@ -204,6 +243,7 @@ def oauth_callback(
     request: Request,
     repository: RepositoryDep,
     auth_config: AuthConfigDep,
+    cloud_config: CloudConfigDep,
     oauth_client: OAuthClientDep,
     code: str | None = None,
     state: str | None = None,
@@ -281,6 +321,7 @@ def oauth_callback(
         return response
 
     is_admin = auth_config.is_admin_email(profile.email, verified=profile.email_verified)
+    is_supporter = cloud_config.is_supporter_email(profile.email, verified=profile.email_verified)
     existing_user = repository.get_user_by_oauth(valid_provider, profile.provider_user_id)
     if existing_user is not None:
         user = repository.sync_oauth_login(
@@ -290,6 +331,7 @@ def oauth_callback(
             email=verified_email,
             display_name=profile.display_name,
             promote_to_admin=is_admin,
+            promote_to_pro=is_supporter,
         )
     else:
         try:
@@ -298,7 +340,7 @@ def oauth_callback(
                 email=verified_email,
                 display_name=profile.display_name,
                 role="admin" if is_admin else "user",
-                tier="free",
+                tier="pro" if is_supporter else "free",
                 provider=valid_provider,
                 provider_user_id=profile.provider_user_id,
                 provider_email=verified_email,
@@ -351,5 +393,23 @@ def unlink_oauth_provider(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"OAuth provider {valid_provider!r} is not linked to your account.",
+        )
+    return AuthUserResponse.from_domain(updated_user)
+
+
+@router.patch("/users/{user_id}/tier", response_model=AuthUserResponse)
+def update_user_tier_admin(
+    user_id: str,
+    payload: UpdateUserTierRequest,
+    repository: RepositoryDep,
+    auth_config: AuthConfigDep,
+    _admin_user: AdminUserDep,
+) -> AuthUserResponse:
+    _require_auth_enabled(auth_config)
+    updated_user = repository.update_user_tier(user_id, payload.tier)
+    if updated_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"User {user_id!r} not found.",
         )
     return AuthUserResponse.from_domain(updated_user)

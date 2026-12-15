@@ -342,6 +342,13 @@ def test_oauth_end_to_end_login_anti_takeover_explicit_link_and_unlink(tmp_path:
         "authenticated": False,
         "providers": ["github", "google"],
         "user": None,
+        "cloud": {
+            "official_cloud_mode": False,
+            "advanced_analytics_enabled": True,
+            "max_tracked_books": None,
+            "tracked_books_count": None,
+            "supporter_url": None,
+        },
     }
 
     assert client.get("/api/books").status_code == 401

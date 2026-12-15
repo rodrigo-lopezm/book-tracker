@@ -74,6 +74,7 @@ def main() -> int:
         ROOT / "main.py",
         SRC / "api" / "app.py",
         SRC / "api" / "auth.py",
+        SRC / "api" / "cloud.py",
         SRC / "api" / "dependencies.py",
         SRC / "api" / "schemas.py",
         SRC / "api" / "security.py",
@@ -82,6 +83,7 @@ def main() -> int:
         SRC / "api" / "routes" / "books.py",
         SRC / "api" / "routes" / "works.py",
         SRC / "core" / "analytics.py",
+        SRC / "core" / "consensus.py",
         SRC / "core" / "errors.py",
         SRC / "core" / "interfaces.py",
         SRC / "core" / "models.py",
@@ -113,12 +115,13 @@ def main() -> int:
             sys.executable,
             "-c",
             (
-                "import src.core.analytics, src.core.errors, src.core.interfaces, "
-                "src.core.models, src.core.utils, src.core.normalizers, src.core.providers, "
-                "src.core.validators, src.infrastructure.database, src.infrastructure.factory, "
-                "src.infrastructure.google_books, src.infrastructure.oauth, "
-                "src.infrastructure.open_library, src.infrastructure.postgres, src.api.app, "
-                "src.api.auth, src.api.dependencies, src.api.schemas, src.api.security, "
+                "import src.core.analytics, src.core.consensus, src.core.errors, "
+                "src.core.interfaces, src.core.models, src.core.utils, src.core.normalizers, "
+                "src.core.providers, src.core.validators, src.infrastructure.database, "
+                "src.infrastructure.factory, src.infrastructure.google_books, "
+                "src.infrastructure.oauth, src.infrastructure.open_library, "
+                "src.infrastructure.postgres, src.api.app, src.api.auth, src.api.cloud, "
+                "src.api.dependencies, src.api.schemas, src.api.security, "
                 "src.api.routes.analytics, src.api.routes.auth, src.api.routes.books, "
                 "src.api.routes.works; "
                 "print('All core, infrastructure, and API modules imported successfully.')"

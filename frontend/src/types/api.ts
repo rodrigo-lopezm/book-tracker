@@ -89,6 +89,28 @@ export interface UserBookResponse {
   notes: string | null;
   read_date: string | null;
   progress?: ReadingProgressResponse | null;
+  has_user_override?: boolean;
+}
+
+export type ConsensusField =
+  | "format"
+  | "literary_form"
+  | "language"
+  | "genres"
+  | "page_count"
+  | "duration_minutes";
+
+export interface CommunityFieldSuggestionResponse {
+  field: ConsensusField;
+  suggested_value: string | number | string[];
+  support_count: number;
+  total_votes: number;
+}
+
+export interface CommunitySuggestionsResponse {
+  record_id: number;
+  quorum: number;
+  suggestions: CommunityFieldSuggestionResponse[];
 }
 
 export interface ReadingSessionsListResponse {
@@ -387,9 +409,18 @@ export interface AuthUserResponse {
   oauth_accounts: OAuthAccountResponse[];
 }
 
+export interface CloudStatusResponse {
+  official_cloud_mode: boolean;
+  advanced_analytics_enabled: boolean;
+  max_tracked_books: number | null;
+  tracked_books_count: number | null;
+  supporter_url: string | null;
+}
+
 export interface AuthMeResponse {
   auth_enabled: boolean;
   authenticated: boolean;
   providers: OAuthProvider[];
   user: AuthUserResponse | null;
+  cloud?: CloudStatusResponse;
 }

@@ -151,6 +151,22 @@ def compute_reading_progress(
     )
 
 
+@dataclass(frozen=True)
+class EditionOverride:
+    user_id: str
+    book_id: int
+    format: BookFormat | None = None
+    language: str | None = None
+    page_count: int | None = None
+    duration_minutes: int | None = None
+    publisher: str | None = None
+    publish_date: str | None = None
+    cover_url: str | None = None
+    literary_form: LiteraryForm | None = None
+    genres: tuple[str, ...] | None = None
+    updated_at: str | None = None
+
+
 @dataclass
 class UserBook:
     id: int
@@ -162,3 +178,4 @@ class UserBook:
     notes: str | None = None
     read_date: str | None = None
     progress: ReadingProgress | None = None
+    has_user_override: bool = False

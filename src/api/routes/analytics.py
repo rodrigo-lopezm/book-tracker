@@ -4,7 +4,11 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
-from src.api.dependencies import get_current_user_id, get_repository
+from src.api.dependencies import (
+    get_current_user_id,
+    get_repository,
+    require_advanced_analytics_user_id,
+)
 from src.api.schemas import AnalyticsAdvancedResponse, AnalyticsOverviewResponse
 from src.core.analytics import (
     DEFAULT_TOP_N,
@@ -20,6 +24,7 @@ router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
 RepositoryDep = Annotated[BookRepository, Depends(get_repository)]
 UserIdDep = Annotated[str, Depends(get_current_user_id)]
+AdvancedAnalyticsUserIdDep = Annotated[str, Depends(require_advanced_analytics_user_id)]
 
 
 @router.get("/overview", response_model=AnalyticsOverviewResponse)
@@ -38,7 +43,7 @@ def get_analytics_overview(
 @router.get("/advanced", response_model=AnalyticsAdvancedResponse)
 def get_analytics_advanced(
     repository: RepositoryDep,
-    user_id: UserIdDep,
+    user_id: AdvancedAnalyticsUserIdDep,
     year: Annotated[int | None, Query(ge=MIN_ANALYTICS_YEAR, le=MAX_ANALYTICS_YEAR)] = None,
     top_n: Annotated[int, Query(ge=1, le=MAX_TOP_N)] = DEFAULT_TOP_N,
 ) -> AnalyticsAdvancedResponse:
