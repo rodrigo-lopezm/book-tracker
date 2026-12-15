@@ -15,6 +15,7 @@ from src.api.auth import (
     decode_session_token,
     verify_csrf_origin,
 )
+from src.api.cloud import CloudConfig
 from src.core.errors import ConfigurationError
 from src.core.interfaces import BookProvider, BookRepository
 from src.core.models import User
@@ -71,6 +72,13 @@ def get_auth_config(request: Request) -> AuthConfig:
     if isinstance(configured, AuthConfig):
         return configured
     return AuthConfig()
+
+
+def get_cloud_config(request: Request) -> CloudConfig:
+    configured = getattr(request.app.state, "cloud_config", None)
+    if isinstance(configured, CloudConfig):
+        return configured
+    return CloudConfig()
 
 
 def get_oauth_client(request: Request) -> OAuthClient:
@@ -161,3 +169,24 @@ def require_admin_user(
             detail="Administrator privileges are required for this action.",
         )
     return current_user
+
+
+def require_advanced_analytics_user_id(
+    user_id: Annotated[str, Depends(get_current_user_id)],
+    repository: Annotated[BookRepository, Depends(get_repository)],
+    cloud_config: Annotated[CloudConfig, Depends(get_cloud_config)],
+) -> str:
+    if not cloud_config.official_cloud_mode:
+        return user_id
+
+    user = repository.get_user_by_id(user_id)
+    if not cloud_config.has_supporter_perks(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Advanced analytics is a voluntary Supporter perk on the official hosted "
+                "cloud instance. Core analytics, sessions, and self-hosted instances remain "
+                "completely free."
+            ),
+        )
+    return user_id

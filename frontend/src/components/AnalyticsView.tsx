@@ -5,6 +5,7 @@ import type {
   AnalyticsAdvancedResponse,
   AnalyticsOverviewResponse,
   BookFormat,
+  CloudStatusResponse,
   LiteraryForm,
 } from "../types/api";
 import {
@@ -17,6 +18,7 @@ import {
   formatSessionDate,
   formatStarValue,
 } from "../utils/formatters";
+import { isValidHttpUrl } from "../utils/isbn";
 import {
   HorizontalRankList,
   SegmentedStatusBar,
@@ -26,6 +28,7 @@ import {
 
 export interface AnalyticsViewProps {
   client: BookTrackerApiClient;
+  cloudStatus?: CloudStatusResponse;
   refreshKey?: number;
   onOpenAddBook: () => void;
   onOpenLogSession?: () => void;
@@ -141,6 +144,7 @@ function KpiCard({ label, value, subtitle, icon }: KpiCardProps) {
 
 export function AnalyticsView({
   client,
+  cloudStatus,
   refreshKey = 0,
   onOpenAddBook,
   onOpenLogSession,
@@ -152,9 +156,13 @@ export function AnalyticsView({
   const [sessionPaceMetric, setSessionPaceMetric] = useState<SessionPaceMetric>("pages");
   const [overview, setOverview] = useState<AnalyticsOverviewResponse | null>(null);
   const [advanced, setAdvanced] = useState<AnalyticsAdvancedResponse | null>(null);
+  const [advancedLocked, setAdvancedLocked] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+
+  const shouldRequestAdvanced =
+    !cloudStatus?.official_cloud_mode || cloudStatus.advanced_analytics_enabled;
 
   const loadAnalytics = useCallback(
     async (signal: AbortSignal) => {
@@ -162,15 +170,33 @@ export function AnalyticsView({
       setError(null);
       try {
         const params = selectedYear !== null ? { year: selectedYear } : {};
-        const [ov, adv] = await Promise.all([
+        if (!shouldRequestAdvanced) {
+          const ov = await client.getAnalyticsOverview(params, signal);
+          if (signal.aborted) {
+            return;
+          }
+          setOverview(ov);
+          setAdvanced(null);
+          setAdvancedLocked(true);
+          setLoading(false);
+          return;
+        }
+
+        const [ov, advResult] = await Promise.all([
           client.getAnalyticsOverview(params, signal),
-          client.getAnalyticsAdvanced(params, signal),
+          client.getAnalyticsAdvanced(params, signal).catch((advErr) => {
+            if (advErr instanceof ApiError && advErr.status === 403) {
+              return null;
+            }
+            throw advErr;
+          }),
         ]);
         if (signal.aborted) {
           return;
         }
         setOverview(ov);
-        setAdvanced(adv);
+        setAdvanced(advResult);
+        setAdvancedLocked(advResult === null);
         setLoading(false);
       } catch (err) {
         if (signal.aborted) {
@@ -180,7 +206,7 @@ export function AnalyticsView({
         setLoading(false);
       }
     },
-    [client, selectedYear],
+    [client, selectedYear, shouldRequestAdvanced],
   );
 
   useEffect(() => {
@@ -1071,6 +1097,52 @@ export function AnalyticsView({
                   />
                 </div>
               </div>
+            </section>
+          )}
+
+          {/* Optional Voluntary Supporter Perk Callout (Cloud Free Tier Only) */}
+          {!advanced && advancedLocked && (
+            <section
+              aria-label="Supporter reading insights"
+              className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-sm"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+                <div className="flex items-center gap-gutter-xs">
+                  <span
+                    aria-hidden="true"
+                    className="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary"
+                  >
+                    auto_awesome
+                  </span>
+                  <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                    Advanced Reading Insights
+                  </h2>
+                </div>
+                <span className="px-gutter-sm py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-label-sm">
+                  Voluntary Supporter Perk
+                </span>
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Full library tracking, reading sessions, progress bars, works, and Core Analytics
+                above are always free. Supporting Leafline on the hosted cloud unlocks streaks,
+                weekly &amp; monthly session pace charts, format &amp; language breakdowns, and
+                unlimited cloud storage—or you can self-host Leafline for free with zero limits.
+              </p>
+              {cloudStatus?.supporter_url && isValidHttpUrl(cloudStatus.supporter_url) && (
+                <div className="pt-gutter-xs">
+                  <a
+                    href={cloudStatus.supporter_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-xs rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container font-label text-label-md transition-colors duration-state-change"
+                  >
+                    <span>Support Leafline</span>
+                    <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                      open_in_new
+                    </span>
+                  </a>
+                </div>
+              )}
             </section>
           )}
         </>

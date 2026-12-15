@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -25,6 +25,7 @@ from src.core.models import (
     Book,
     BookFormat,
     CatalogSource,
+    EditionOverride,
     LiteraryForm,
     OAuthAccount,
     ReadingProgress,
@@ -117,11 +118,13 @@ _USER_BOOK_ORDER_BY: dict[tuple[str, str], str] = {
         "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
     ),
     ("publish_date", "asc"): (
-        "(books_catalog.publish_date IS NULL) ASC, books_catalog.publish_date ASC, "
+        "(COALESCE(ubo.publish_date, books_catalog.publish_date) IS NULL) ASC, "
+        "COALESCE(ubo.publish_date, books_catalog.publish_date) ASC, "
         "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
     ),
     ("publish_date", "desc"): (
-        "(books_catalog.publish_date IS NULL) ASC, books_catalog.publish_date DESC, "
+        "(COALESCE(ubo.publish_date, books_catalog.publish_date) IS NULL) ASC, "
+        "COALESCE(ubo.publish_date, books_catalog.publish_date) DESC, "
         "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC"
     ),
     ("rereads", "asc"): (
@@ -308,6 +311,30 @@ CREATE INDEX IF NOT EXISTS idx_reading_sessions_user_book_date
 CREATE INDEX IF NOT EXISTS idx_reading_sessions_date
     ON reading_sessions(session_date);
 
+CREATE TABLE IF NOT EXISTS user_book_overrides (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    book_id INTEGER NOT NULL REFERENCES books_catalog(id) ON DELETE CASCADE,
+    format TEXT CHECK (format IS NULL OR format IN ({_BOOK_FORMAT_SQL_VALUES})),
+    language TEXT,
+    page_count INTEGER CHECK (page_count IS NULL OR page_count > 0),
+    duration_minutes INTEGER CHECK (duration_minutes IS NULL OR duration_minutes > 0),
+    publisher TEXT,
+    publish_date TEXT,
+    cover_url TEXT,
+    literary_form TEXT CHECK (
+        literary_form IS NULL OR literary_form IN ({_LITERARY_FORM_SQL_VALUES})
+    ),
+    genres TEXT,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(user_id, book_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_book_overrides_book_id
+    ON user_book_overrides(book_id);
+CREATE INDEX IF NOT EXISTS idx_user_book_overrides_user_id
+    ON user_book_overrides(user_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS books_catalog_fts
 USING fts5(title, content='books_catalog', content_rowid='id');
 
@@ -345,18 +372,19 @@ SELECT user_books.id AS user_book_id,
        books_catalog.isbn,
        books_catalog.title,
        books_catalog.authors,
-       books_catalog.genres,
-       books_catalog.publish_date,
-       works.literary_form AS literary_form,
-       books_catalog.format,
-       books_catalog.page_count,
-       books_catalog.duration_minutes,
-       books_catalog.language,
-       books_catalog.publisher,
-       books_catalog.cover_url,
+       COALESCE(ubo.genres, books_catalog.genres) AS genres,
+       COALESCE(ubo.publish_date, books_catalog.publish_date) AS publish_date,
+       COALESCE(ubo.literary_form, works.literary_form) AS literary_form,
+       COALESCE(ubo.format, books_catalog.format) AS format,
+       COALESCE(ubo.page_count, books_catalog.page_count) AS page_count,
+       COALESCE(ubo.duration_minutes, books_catalog.duration_minutes) AS duration_minutes,
+       COALESCE(ubo.language, books_catalog.language) AS language,
+       COALESCE(ubo.publisher, books_catalog.publisher) AS publisher,
+       COALESCE(ubo.cover_url, books_catalog.cover_url) AS cover_url,
        books_catalog.source,
        books_catalog.created_by_user_id,
        works.external_key AS work_external_key,
+       (ubo.id IS NOT NULL) AS has_user_override,
        (
            SELECT COUNT(*)
            FROM reading_sessions rs
@@ -396,6 +424,8 @@ SELECT user_books.id AS user_book_id,
 FROM user_books
 JOIN books_catalog ON books_catalog.id = user_books.book_id
 LEFT JOIN works ON works.id = books_catalog.work_id
+LEFT JOIN user_book_overrides ubo
+       ON ubo.user_id = user_books.user_id AND ubo.book_id = books_catalog.id
 """
 
 _READING_SESSION_SELECT = """
@@ -427,16 +457,34 @@ SELECT user_books.id AS user_book_id,
        COALESCE(works.canonical_title, books_catalog.title) AS work_title,
        works.authors AS work_authors,
        books_catalog.authors AS book_authors,
-       works.genres AS work_genres,
-       books_catalog.genres AS book_genres,
-       works.literary_form AS work_literary_form,
-       books_catalog.format AS book_format,
-       books_catalog.page_count,
-       books_catalog.duration_minutes,
-       books_catalog.language
+       COALESCE(ubo.genres, works.genres) AS work_genres,
+       COALESCE(ubo.genres, books_catalog.genres) AS book_genres,
+       COALESCE(ubo.literary_form, works.literary_form) AS work_literary_form,
+       COALESCE(ubo.format, books_catalog.format) AS book_format,
+       COALESCE(ubo.page_count, books_catalog.page_count) AS page_count,
+       COALESCE(ubo.duration_minutes, books_catalog.duration_minutes) AS duration_minutes,
+       COALESCE(ubo.language, books_catalog.language) AS language
 FROM user_books
 JOIN books_catalog ON books_catalog.id = user_books.book_id
 LEFT JOIN works ON works.id = books_catalog.work_id
+LEFT JOIN user_book_overrides ubo
+       ON ubo.user_id = user_books.user_id AND ubo.book_id = books_catalog.id
+"""
+
+_EDITION_OVERRIDE_SELECT = """
+SELECT user_id,
+       book_id,
+       format,
+       language,
+       page_count,
+       duration_minutes,
+       publisher,
+       publish_date,
+       cover_url,
+       literary_form,
+       genres,
+       updated_at
+FROM user_book_overrides
 """
 
 _ANALYTICS_SESSION_SELECT = """
@@ -563,7 +611,87 @@ def _user_book_from_row(row: sqlite3.Row | Mapping[str, Any]) -> UserBook:
         notes=row["notes"],
         read_date=row["read_date"],
         progress=progress,
+        has_user_override=bool(_row_get(row, "has_user_override", False)),
     )
+
+
+def _edition_override_from_row(row: sqlite3.Row | Mapping[str, Any]) -> EditionOverride:
+    raw_genres = _decode_genres(_row_get(row, "genres"))
+    raw_pages = _row_get(row, "page_count")
+    raw_duration = _row_get(row, "duration_minutes")
+    raw_updated = _row_get(row, "updated_at")
+    updated_at = (
+        raw_updated.isoformat()
+        if hasattr(raw_updated, "isoformat")
+        else (str(raw_updated) if raw_updated is not None else None)
+    )
+    return EditionOverride(
+        user_id=str(row["user_id"]),
+        book_id=int(row["book_id"]),
+        format=_row_get(row, "format"),
+        language=_row_get(row, "language"),
+        page_count=int(raw_pages) if raw_pages is not None else None,
+        duration_minutes=int(raw_duration) if raw_duration is not None else None,
+        publisher=_row_get(row, "publisher"),
+        publish_date=_row_get(row, "publish_date"),
+        cover_url=_row_get(row, "cover_url"),
+        literary_form=_row_get(row, "literary_form"),
+        genres=tuple(raw_genres) if raw_genres is not None else None,
+        updated_at=updated_at,
+    )
+
+
+_OVERRIDE_COLUMNS: tuple[str, ...] = (
+    "format",
+    "language",
+    "page_count",
+    "duration_minutes",
+    "publisher",
+    "publish_date",
+    "cover_url",
+    "literary_form",
+    "genres",
+)
+
+
+def _build_merged_override_fields(
+    *,
+    existing_override: sqlite3.Row | Mapping[str, Any] | None,
+    base_row: sqlite3.Row | Mapping[str, Any],
+    catalog_updates: dict[str, Any],
+    work_literary_form: LiteraryForm | None | _UnsetType,
+) -> tuple[dict[str, Any], bool]:
+    merged: dict[str, Any] = {}
+    for col in _OVERRIDE_COLUMNS:
+        existing_val = _row_get(existing_override, col) if existing_override is not None else None
+        if col == "genres":
+            current_val: Any = _decode_genres(existing_val)
+        else:
+            current_val = existing_val
+
+        has_submitted = (
+            col == "literary_form" and not isinstance(work_literary_form, _UnsetType)
+        ) or col in catalog_updates
+        if not has_submitted:
+            merged[col] = current_val
+            continue
+
+        submitted = work_literary_form if col == "literary_form" else catalog_updates[col]
+        base_raw = _row_get(base_row, col)
+        if col == "genres":
+            base_val: Any = _decode_genres(base_raw)
+            same_as_base = submitted is not None and set(submitted) == set(base_val or [])
+        else:
+            base_val = base_raw
+            same_as_base = submitted == base_val
+
+        if submitted is None or same_as_base:
+            merged[col] = None
+        else:
+            merged[col] = submitted
+
+    has_any = any(merged[col] is not None for col in _OVERRIDE_COLUMNS)
+    return merged, has_any
 
 
 def _reading_session_from_row(row: sqlite3.Row | Mapping[str, Any]) -> ReadingSession:
@@ -660,7 +788,7 @@ def _oauth_account_from_row(row: sqlite3.Row | Mapping[str, Any]) -> OAuthAccoun
 
 def _user_from_row(
     row: sqlite3.Row | Mapping[str, Any],
-    oauth_rows: list[sqlite3.Row] | list[Mapping[str, Any]] = (),  # type: ignore[assignment]
+    oauth_rows: Sequence[sqlite3.Row | Mapping[str, Any]] = (),
 ) -> User:
     created_at = _row_get(row, "created_at")
     raw_role = _row_get(row, "role") or "user"
@@ -2068,6 +2196,7 @@ class SQLiteBookRepository:
         cover_url: str | None | _UnsetType = UNSET,
         literary_form: str | None | _UnsetType = UNSET,
         genres: list[str] | None | _UnsetType = UNSET,
+        isolate_user_override: bool = False,
     ) -> UserBook | None:
         (
             clean_user_id,
@@ -2092,9 +2221,21 @@ class SQLiteBookRepository:
         owner_row = self._connection.execute(
             """
             SELECT books_catalog.id AS book_id,
-                   books_catalog.work_id AS work_id
+                   books_catalog.work_id AS work_id,
+                   books_catalog.isbn AS isbn,
+                   books_catalog.created_by_user_id AS created_by_user_id,
+                   books_catalog.format AS format,
+                   books_catalog.language AS language,
+                   books_catalog.page_count AS page_count,
+                   books_catalog.duration_minutes AS duration_minutes,
+                   books_catalog.publisher AS publisher,
+                   books_catalog.publish_date AS publish_date,
+                   books_catalog.cover_url AS cover_url,
+                   works.literary_form AS literary_form,
+                   books_catalog.genres AS genres
             FROM user_books
             JOIN books_catalog ON books_catalog.id = user_books.book_id
+            LEFT JOIN works ON works.id = books_catalog.work_id
             WHERE user_books.user_id = ?
               AND user_books.id = ?
             """,
@@ -2108,6 +2249,69 @@ class SQLiteBookRepository:
         work_id = int(raw_work_id) if raw_work_id is not None else None
 
         if not catalog_updates and isinstance(work_literary_form, _UnsetType):
+            return self.get_user_book_by_id(clean_user_id, record_id)
+
+        is_private_manual = (
+            _row_get(owner_row, "isbn") is None
+            and _row_get(owner_row, "created_by_user_id") == clean_user_id
+        )
+        if isolate_user_override and not is_private_manual:
+            with self._connection:
+                existing_override = self._connection.execute(
+                    f"{_EDITION_OVERRIDE_SELECT} WHERE user_id = ? AND book_id = ?",
+                    (clean_user_id, book_id),
+                ).fetchone()
+                merged, has_any = _build_merged_override_fields(
+                    existing_override=existing_override,
+                    base_row=owner_row,
+                    catalog_updates=catalog_updates,
+                    work_literary_form=work_literary_form,
+                )
+                if not has_any:
+                    self._connection.execute(
+                        "DELETE FROM user_book_overrides WHERE user_id = ? AND book_id = ?",
+                        (clean_user_id, book_id),
+                    )
+                else:
+                    genres_json = (
+                        json.dumps(merged["genres"], ensure_ascii=False)
+                        if merged["genres"] is not None
+                        else None
+                    )
+                    self._connection.execute(
+                        """
+                        INSERT INTO user_book_overrides (
+                            user_id, book_id, format, language, page_count,
+                            duration_minutes, publisher, publish_date, cover_url,
+                            literary_form, genres, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                        ON CONFLICT(user_id, book_id) DO UPDATE SET
+                            format = excluded.format,
+                            language = excluded.language,
+                            page_count = excluded.page_count,
+                            duration_minutes = excluded.duration_minutes,
+                            publisher = excluded.publisher,
+                            publish_date = excluded.publish_date,
+                            cover_url = excluded.cover_url,
+                            literary_form = excluded.literary_form,
+                            genres = excluded.genres,
+                            updated_at = CURRENT_TIMESTAMP
+                        """,
+                        (
+                            clean_user_id,
+                            book_id,
+                            merged["format"],
+                            merged["language"],
+                            merged["page_count"],
+                            merged["duration_minutes"],
+                            merged["publisher"],
+                            merged["publish_date"],
+                            merged["cover_url"],
+                            merged["literary_form"],
+                            genres_json,
+                        ),
+                    )
             return self.get_user_book_by_id(clean_user_id, record_id)
 
         with self._connection:
@@ -2163,6 +2367,70 @@ class SQLiteBookRepository:
                 )
 
         return self.get_user_book_by_id(clean_user_id, record_id)
+
+    def delete_user_book_override_by_record_id(
+        self,
+        user_id: str,
+        record_id: int,
+    ) -> UserBook | None:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id):
+            return None
+        owner_row = self._connection.execute(
+            "SELECT book_id FROM user_books WHERE user_id = ? AND id = ?",
+            (clean_user_id, record_id),
+        ).fetchone()
+        if owner_row is None:
+            return None
+        book_id = int(owner_row["book_id"])
+        with self._connection:
+            self._connection.execute(
+                "DELETE FROM user_book_overrides WHERE user_id = ? AND book_id = ?",
+                (clean_user_id, book_id),
+            )
+        return self.get_user_book_by_id(clean_user_id, record_id)
+
+    def get_edition_consensus_inputs(
+        self,
+        user_id: str,
+        record_id: int,
+    ) -> tuple[Book, list[EditionOverride]] | None:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id):
+            return None
+        owner_row = self._connection.execute(
+            """
+            SELECT books_catalog.id AS book_id,
+                   books_catalog.isbn AS isbn,
+                   books_catalog.created_by_user_id AS created_by_user_id
+            FROM user_books
+            JOIN books_catalog ON books_catalog.id = user_books.book_id
+            WHERE user_books.user_id = ? AND user_books.id = ?
+            """,
+            (clean_user_id, record_id),
+        ).fetchone()
+        if owner_row is None:
+            return None
+        if owner_row["isbn"] is None and owner_row["created_by_user_id"] == clean_user_id:
+            return None
+
+        record = self.get_user_book_by_id(clean_user_id, record_id)
+        if record is None:
+            return None
+
+        override_rows = self._connection.execute(
+            f"{_EDITION_OVERRIDE_SELECT} WHERE book_id = ? ORDER BY id ASC",
+            (int(owner_row["book_id"]),),
+        ).fetchall()
+        return record.book, [_edition_override_from_row(row) for row in override_rows]
+
+    def count_user_books(self, user_id: str) -> int:
+        clean_user_id = _validate_user_id(user_id)
+        row = self._connection.execute(
+            "SELECT COUNT(*) AS total FROM user_books WHERE user_id = ?",
+            (clean_user_id,),
+        ).fetchone()
+        return int(row["total"]) if row is not None else 0
 
     def delete_user_book(self, user_id: str, isbn: str) -> bool:
         clean_user_id = _validate_user_id(user_id)
@@ -2268,8 +2536,9 @@ class SQLiteBookRepository:
                 impossible_match = True
             else:
                 conditions.append(
-                    "EXISTS ("
-                    "SELECT 1 FROM json_each(books_catalog.genres) "
+                    "COALESCE(ubo.genres, books_catalog.genres) IS NOT NULL "
+                    "AND EXISTS ("
+                    "SELECT 1 FROM json_each(COALESCE(ubo.genres, books_catalog.genres)) "
                     "WHERE LOWER(json_each.value) = LOWER(?)"
                     ")"
                 )
@@ -2286,17 +2555,17 @@ class SQLiteBookRepository:
 
         if language is not None and language.strip():
             target_language = normalize_language(language) or language.strip().lower()
-            conditions.append("LOWER(books_catalog.language) = LOWER(?)")
+            conditions.append("LOWER(COALESCE(ubo.language, books_catalog.language)) = LOWER(?)")
             params.append(target_language)
 
         if literary_form is not None and literary_form.strip():
             validated_literary_form = validate_literary_form(literary_form)
-            conditions.append("works.literary_form = ?")
+            conditions.append("COALESCE(ubo.literary_form, works.literary_form) = ?")
             params.append(validated_literary_form)
 
         if book_format is not None and book_format.strip():
             validated_format = validate_book_format(book_format)
-            conditions.append("books_catalog.format = ?")
+            conditions.append("COALESCE(ubo.format, books_catalog.format) = ?")
             params.append(validated_format)
 
         if impossible_match:
@@ -2308,6 +2577,8 @@ class SQLiteBookRepository:
             "FROM user_books "
             "JOIN books_catalog ON books_catalog.id = user_books.book_id "
             "LEFT JOIN works ON works.id = books_catalog.work_id "
+            "LEFT JOIN user_book_overrides ubo "
+            "ON ubo.user_id = user_books.user_id AND ubo.book_id = books_catalog.id "
             f"WHERE {where_sql}",
             tuple(params),
         ).fetchone()
@@ -3096,6 +3367,7 @@ class SQLiteBookRepository:
         email: str | None = None,
         display_name: str | None = None,
         promote_to_admin: bool = False,
+        promote_to_pro: bool = False,
     ) -> User:
         clean_user_id = _validate_user_id(user_id)
         valid_provider = validate_oauth_provider(provider)
@@ -3132,16 +3404,19 @@ class SQLiteBookRepository:
 
             next_display_name = row["display_name"] or clean_display_name
             next_role = "admin" if promote_to_admin else str(row["role"])
+            current_tier = str(row["tier"])
+            next_tier = "pro" if promote_to_pro and current_tier == "free" else current_tier
 
             self._connection.execute(
                 """
                 UPDATE users
                 SET email = ?,
                     display_name = ?,
-                    role = ?
+                    role = ?,
+                    tier = ?
                 WHERE id = ?
                 """,
-                (next_email, next_display_name, next_role, clean_user_id),
+                (next_email, next_display_name, next_role, next_tier, clean_user_id),
             )
 
         updated = self.get_user_by_id(clean_user_id)
@@ -3268,6 +3543,18 @@ class SQLiteBookRepository:
             cursor = self._connection.execute(
                 "UPDATE users SET role = ? WHERE id = ?",
                 (valid_role, clean_user_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_user_by_id(clean_user_id)
+
+    def update_user_tier(self, user_id: str, tier: str) -> User | None:
+        clean_user_id = _validate_user_id(user_id)
+        valid_tier = validate_user_tier(tier)
+        with self._connection:
+            cursor = self._connection.execute(
+                "UPDATE users SET tier = ? WHERE id = ?",
+                (valid_tier, clean_user_id),
             )
             if cursor.rowcount == 0:
                 return None

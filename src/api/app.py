@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi.errors import RateLimitExceeded
 
 from src.api.auth import AuthConfig
+from src.api.cloud import CloudConfig
 from src.api.routes import analytics_router, auth_router, books_router, works_router
 from src.api.schemas import HealthResponse
 from src.api.security import (
@@ -18,6 +19,7 @@ from src.api.security import (
     build_rate_limiter,
     rate_limit_exceeded_handler,
 )
+from src.core.errors import ConfigurationError
 from src.infrastructure.oauth import OAuthClient
 
 
@@ -26,9 +28,13 @@ def create_app(
     *,
     auth_config: AuthConfig | None = None,
     oauth_client: OAuthClient | None = None,
+    cloud_config: CloudConfig | None = None,
 ) -> FastAPI:
     config = security_config if security_config is not None else ApiSecurityConfig.from_env()
     resolved_auth = auth_config if auth_config is not None else AuthConfig.from_env()
+    resolved_cloud = cloud_config if cloud_config is not None else CloudConfig.from_env()
+    if resolved_cloud.official_cloud_mode and not resolved_auth.auth_enabled:
+        raise ConfigurationError("OFFICIAL_CLOUD_MODE=true requires AUTH_ENABLED=true.")
     resolved_oauth = (
         oauth_client
         if oauth_client is not None
@@ -43,6 +49,7 @@ def create_app(
     )
     application.state.security_config = config
     application.state.auth_config = resolved_auth
+    application.state.cloud_config = resolved_cloud
     application.state.oauth_client = resolved_oauth
     application.state.trust_proxy_headers = config.trust_proxy_headers
     application.state.trusted_proxy_hops = config.trusted_proxy_hops

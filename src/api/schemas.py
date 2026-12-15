@@ -23,6 +23,11 @@ from src.core.analytics import (
     StatusCount,
     YearlyPacePoint,
 )
+from src.core.consensus import (
+    CommunityFieldSuggestion,
+    CommunitySuggestions,
+    ConsensusField,
+)
 from src.core.models import (
     Book,
     BookFormat,
@@ -230,6 +235,7 @@ class UserBookResponse(BaseModel):
     notes: str | None = None
     read_date: str | None = None
     progress: ReadingProgressResponse | None = None
+    has_user_override: bool = False
 
     @classmethod
     def from_domain(cls, user_book: UserBook) -> UserBookResponse:
@@ -247,6 +253,49 @@ class UserBookResponse(BaseModel):
                 if user_book.progress is not None
                 else None
             ),
+            has_user_override=user_book.has_user_override,
+        )
+
+
+class CommunityFieldSuggestionResponse(BaseModel):
+    field: ConsensusField
+    suggested_value: str | int | list[str]
+    support_count: int
+    total_votes: int
+
+    @classmethod
+    def from_domain(cls, suggestion: CommunityFieldSuggestion) -> CommunityFieldSuggestionResponse:
+        value: str | int | list[str] = (
+            list(suggestion.suggested_value)
+            if isinstance(suggestion.suggested_value, tuple)
+            else suggestion.suggested_value
+        )
+        return cls(
+            field=suggestion.field,
+            suggested_value=value,
+            support_count=suggestion.support_count,
+            total_votes=suggestion.total_votes,
+        )
+
+
+class CommunitySuggestionsResponse(BaseModel):
+    record_id: int
+    quorum: int
+    suggestions: list[CommunityFieldSuggestionResponse] = Field(default_factory=list)
+
+    @classmethod
+    def from_domain(
+        cls,
+        *,
+        record_id: int,
+        result: CommunitySuggestions,
+    ) -> CommunitySuggestionsResponse:
+        return cls(
+            record_id=record_id,
+            quorum=result.quorum,
+            suggestions=[
+                CommunityFieldSuggestionResponse.from_domain(item) for item in result.suggestions
+            ],
         )
 
 
@@ -953,8 +1002,23 @@ class AuthUserResponse(BaseModel):
         )
 
 
+class CloudStatusResponse(BaseModel):
+    official_cloud_mode: bool = False
+    advanced_analytics_enabled: bool = True
+    max_tracked_books: int | None = None
+    tracked_books_count: int | None = None
+    supporter_url: str | None = None
+
+
 class AuthMeResponse(BaseModel):
     auth_enabled: bool
     authenticated: bool
     providers: list[OAuthProvider] = Field(default_factory=list)
     user: AuthUserResponse | None = None
+    cloud: CloudStatusResponse = Field(default_factory=CloudStatusResponse)
+
+
+class UpdateUserTierRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tier: Literal["free", "pro"]

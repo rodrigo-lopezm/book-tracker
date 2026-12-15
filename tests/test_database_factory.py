@@ -171,6 +171,9 @@ def test_postgres_repository_initializes_schema_and_uses_parameterized_queries()
         assert "CREATE TABLE IF NOT EXISTS reading_sessions" in ddl
         assert "idx_reading_sessions_user_book_date" in ddl
         assert "idx_reading_sessions_date" in ddl
+        assert "CREATE TABLE IF NOT EXISTS user_book_overrides" in ddl
+        assert "idx_user_book_overrides_book_id" in ddl
+        assert "idx_user_book_overrides_user_id" in ddl
         assert "JSONB" in ddl
         assert repo is not None
     assert conn.closed is True
@@ -324,9 +327,10 @@ def test_postgres_repository_query_user_books_filters_sorts_and_paginates_safely
     select_sql, select_params = conn.executed[1]
     assert "ILIKE %s ESCAPE '\\'" in count_sql
     assert "LEFT JOIN works ON works.id = books_catalog.work_id" in count_sql
-    assert "jsonb_array_elements_text(books_catalog.genres)" in count_sql
-    assert "works.literary_form = %s" in count_sql
-    assert "books_catalog.format = %s" in count_sql
+    assert "LEFT JOIN user_book_overrides ubo" in count_sql
+    assert "jsonb_array_elements_text(COALESCE(ubo.genres, books_catalog.genres))" in count_sql
+    assert "COALESCE(ubo.literary_form, works.literary_form) = %s" in count_sql
+    assert "COALESCE(ubo.format, books_catalog.format) = %s" in count_sql
     assert "user_books.rating DESC NULLS LAST" in select_sql
     assert "LIMIT %s OFFSET %s" in select_sql
     # User input must only exist in params, never interpolated into SQL

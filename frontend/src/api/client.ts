@@ -7,6 +7,7 @@ import type {
   AuthUserResponse,
   BookLookupResponse,
   BookResponse,
+  CommunitySuggestionsResponse,
   CreateReadingSessionRequest,
   HealthResponse,
   LinkEditionWorkRequest,
@@ -283,6 +284,26 @@ export class BookTrackerApiClient {
       body: JSON.stringify(payload),
       signal,
     });
+  }
+
+  resetBookEditionOverride(recordId: number, signal?: AbortSignal): Promise<UserBookResponse> {
+    return this.request<UserBookResponse>(`/api/books/records/${recordId}/edition-override`, {
+      method: "DELETE",
+      signal,
+    });
+  }
+
+  getBookCommunitySuggestions(
+    recordId: number,
+    signal?: AbortSignal,
+  ): Promise<CommunitySuggestionsResponse> {
+    return this.request<CommunitySuggestionsResponse>(
+      `/api/books/records/${recordId}/community-suggestions`,
+      {
+        method: "GET",
+        signal,
+      },
+    );
   }
 
   deleteBook(isbn: string, signal?: AbortSignal): Promise<void> {

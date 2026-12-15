@@ -3,7 +3,15 @@ from types import TracebackType
 from typing import Final, Literal, Protocol, Self
 
 from src.core.analytics import AnalyticsEntry, AnalyticsSession
-from src.core.models import Book, ReadingSession, User, UserBook, Work, WorkRanking
+from src.core.models import (
+    Book,
+    EditionOverride,
+    ReadingSession,
+    User,
+    UserBook,
+    Work,
+    WorkRanking,
+)
 
 DEFAULT_PAGE_LIMIT = 20
 MAX_PAGE_LIMIT = 100
@@ -171,7 +179,22 @@ class BookRepository(Protocol):
         cover_url: str | None | _UnsetType = UNSET,
         literary_form: str | None | _UnsetType = UNSET,
         genres: list[str] | None | _UnsetType = UNSET,
+        isolate_user_override: bool = False,
     ) -> UserBook | None: ...
+
+    def delete_user_book_override_by_record_id(
+        self,
+        user_id: str,
+        record_id: int,
+    ) -> UserBook | None: ...
+
+    def get_edition_consensus_inputs(
+        self,
+        user_id: str,
+        record_id: int,
+    ) -> tuple[Book, list[EditionOverride]] | None: ...
+
+    def count_user_books(self, user_id: str) -> int: ...
 
     def delete_user_book(self, user_id: str, isbn: str) -> bool: ...
 
@@ -264,6 +287,7 @@ class BookRepository(Protocol):
         email: str | None = None,
         display_name: str | None = None,
         promote_to_admin: bool = False,
+        promote_to_pro: bool = False,
     ) -> User: ...
 
     def link_oauth_account(
@@ -283,3 +307,5 @@ class BookRepository(Protocol):
     ) -> User | None: ...
 
     def update_user_role(self, user_id: str, role: str) -> User | None: ...
+
+    def update_user_tier(self, user_id: str, tier: str) -> User | None: ...
