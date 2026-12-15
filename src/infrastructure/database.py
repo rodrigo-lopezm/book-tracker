@@ -364,6 +364,28 @@ FROM books_catalog
 LEFT JOIN works ON works.id = books_catalog.work_id
 """
 
+_USER_BOOK_EDITION_SELECT = """
+SELECT books_catalog.isbn,
+       books_catalog.title,
+       books_catalog.authors,
+       COALESCE(ubo.genres, books_catalog.genres) AS genres,
+       COALESCE(ubo.publish_date, books_catalog.publish_date) AS publish_date,
+       COALESCE(ubo.literary_form, works.literary_form) AS literary_form,
+       COALESCE(ubo.format, books_catalog.format) AS format,
+       COALESCE(ubo.page_count, books_catalog.page_count) AS page_count,
+       COALESCE(ubo.duration_minutes, books_catalog.duration_minutes) AS duration_minutes,
+       COALESCE(ubo.language, books_catalog.language) AS language,
+       COALESCE(ubo.publisher, books_catalog.publisher) AS publisher,
+       COALESCE(ubo.cover_url, books_catalog.cover_url) AS cover_url,
+       books_catalog.source,
+       books_catalog.created_by_user_id,
+       works.external_key AS work_external_key
+FROM books_catalog
+LEFT JOIN works ON works.id = books_catalog.work_id
+LEFT JOIN user_book_overrides ubo
+       ON ubo.user_id = {user_param} AND ubo.book_id = books_catalog.id
+"""
+
 _USER_BOOK_SELECT = """
 SELECT user_books.id AS user_book_id,
        user_books.user_id,
@@ -1729,9 +1751,10 @@ class SQLiteBookRepository:
             raise ValueError("tracked_only requires user_id.")
         if user_id is not None:
             clean_user_id = _validate_user_id(user_id)
+            scoped_select = _USER_BOOK_EDITION_SELECT.format(user_param="?")
             if tracked_only:
                 rows = self._connection.execute(
-                    f"{_BOOK_SELECT} "
+                    f"{scoped_select} "
                     "WHERE books_catalog.work_id = ? "
                     "AND (books_catalog.created_by_user_id IS NULL "
                     "OR books_catalog.created_by_user_id = ?) "
@@ -1740,21 +1763,23 @@ class SQLiteBookRepository:
                     "WHERE user_books.book_id = books_catalog.id "
                     "AND user_books.user_id = ?"
                     ") "
-                    "ORDER BY (books_catalog.language IS NULL) ASC, "
-                    "books_catalog.language ASC, (books_catalog.isbn IS NULL) ASC, "
+                    "ORDER BY (COALESCE(ubo.language, books_catalog.language) IS NULL) ASC, "
+                    "COALESCE(ubo.language, books_catalog.language) ASC, "
+                    "(books_catalog.isbn IS NULL) ASC, "
                     "books_catalog.isbn ASC, books_catalog.id ASC",
-                    (work_id, clean_user_id, clean_user_id),
+                    (clean_user_id, work_id, clean_user_id, clean_user_id),
                 ).fetchall()
             else:
                 rows = self._connection.execute(
-                    f"{_BOOK_SELECT} "
+                    f"{scoped_select} "
                     "WHERE books_catalog.work_id = ? "
                     "AND (books_catalog.created_by_user_id IS NULL "
                     "OR books_catalog.created_by_user_id = ?) "
-                    "ORDER BY (books_catalog.language IS NULL) ASC, "
-                    "books_catalog.language ASC, (books_catalog.isbn IS NULL) ASC, "
+                    "ORDER BY (COALESCE(ubo.language, books_catalog.language) IS NULL) ASC, "
+                    "COALESCE(ubo.language, books_catalog.language) ASC, "
+                    "(books_catalog.isbn IS NULL) ASC, "
                     "books_catalog.isbn ASC, books_catalog.id ASC",
-                    (work_id, clean_user_id),
+                    (clean_user_id, work_id, clean_user_id),
                 ).fetchall()
         else:
             rows = self._connection.execute(

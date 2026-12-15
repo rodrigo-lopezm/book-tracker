@@ -164,6 +164,27 @@ def test_auth_config_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ConfigurationError, match="Incomplete GITHUB OAuth"):
         AuthConfig.from_env()
 
+    with pytest.raises(ConfigurationError, match="COOKIE_SECURE"):
+        AuthConfig(cookie_samesite="none", cookie_secure=False)
+
+    with pytest.raises(ConfigurationError, match="strict"):
+        AuthConfig(
+            auth_enabled=True,
+            jwt_secret=TEST_JWT_SECRET,
+            cookie_samesite="strict",
+            github=OAuthProviderConfig("id", "secret"),
+        )
+
+    monkeypatch.delenv("GITHUB_CLIENT_ID", raising=False)
+    monkeypatch.setenv("COOKIE_SAMESITE", "none")
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    cfg_none = AuthConfig.from_env()
+    assert cfg_none.cookie_samesite == "none"
+
+    monkeypatch.setenv("COOKIE_SAMESITE", "invalid")
+    with pytest.raises(ConfigurationError, match="COOKIE_SAMESITE"):
+        AuthConfig.from_env()
+
 
 def test_pkce_jwt_state_and_next_path_helpers() -> None:
     cfg = _make_auth_config(admin_emails=frozenset({"admin@example.com"}))

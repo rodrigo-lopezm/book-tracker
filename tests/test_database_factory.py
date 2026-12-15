@@ -953,11 +953,12 @@ def test_postgres_works_visibility_scoping_contract() -> None:
     editions = repo.get_work_editions(10, user_id="bob")
     assert len(editions) == 1
     editions_sql, editions_params = conn.executed[2]
+    assert "LEFT JOIN user_book_overrides ubo" in editions_sql
     assert (
         "books_catalog.created_by_user_id IS NULL OR books_catalog.created_by_user_id = %s"
         in editions_sql
     )
-    assert editions_params == (10, "bob")
+    assert editions_params == ("bob", 10, "bob")
 
     rankings = repo.list_user_work_rankings("bob")
     assert len(rankings) == 1
@@ -1185,3 +1186,130 @@ def test_postgres_list_user_analytics_sessions_contract() -> None:
     assert "FROM reading_sessions" in sql
     assert "WHERE user_books.user_id = %s" in sql
     assert params == ("alice",)
+
+
+def test_postgres_cloud_overrides_and_gdpr_repository_contracts() -> None:
+    user_row = {
+        "id": "u-pg",
+        "email": "reader@example.com",
+        "display_name": "Updated Name",
+        "password_hash": None,
+        "role": "user",
+        "tier": "pro",
+        "created_at": "2026-12-15T12:00:00+00:00",
+    }
+    book_row = {
+        "user_book_id": 11,
+        "user_id": "u-pg",
+        "status": "reading",
+        "rating": 9,
+        "rereads": 0,
+        "notes": None,
+        "read_date": None,
+        "isbn": DUNE_ISBN13,
+        "title": "Dune",
+        "authors": ["Frank Herbert"],
+        "genres": ["Science Fiction"],
+        "publish_date": "1965",
+        "literary_form": "novel",
+        "format": "hardcover",
+        "page_count": 412,
+        "duration_minutes": None,
+        "language": "en",
+        "publisher": "Ace Books",
+        "cover_url": None,
+        "source": "open_library",
+        "created_by_user_id": None,
+        "work_external_key": "/works/OL893415W",
+        "has_user_override": True,
+        "session_count": 0,
+    }
+    override_row = {
+        "user_id": "u-pg",
+        "book_id": 42,
+        "format": "hardcover",
+        "language": "en",
+        "page_count": 412,
+        "duration_minutes": None,
+        "publisher": None,
+        "publish_date": None,
+        "cover_url": None,
+        "literary_form": "novel",
+        "genres": ["Science Fiction"],
+        "updated_at": "2026-12-15T12:00:00+00:00",
+    }
+    conn = FakePostgresConnection(
+        responses=[
+            # 1. patch_book_edition_by_record_id(..., isolate_user_override=True)
+            FakePostgresCursor(
+                fetchone_result={
+                    "book_id": 42,
+                    "work_id": 10,
+                    "isbn": DUNE_ISBN13,
+                    "created_by_user_id": None,
+                    "format": None,
+                    "language": None,
+                    "page_count": None,
+                    "duration_minutes": None,
+                    "publisher": "Ace Books",
+                    "publish_date": "1965",
+                    "cover_url": None,
+                    "literary_form": None,
+                    "genres": ["Fiction"],
+                }
+            ),
+            FakePostgresCursor(fetchone_result=None),  # existing override
+            FakePostgresCursor(rowcount=1),  # UPSERT user_book_overrides
+            FakePostgresCursor(fetchone_result=book_row),  # reload get_user_book_by_id
+            # 2. count_user_books
+            FakePostgresCursor(fetchone_result={"total": 3}),
+            # 3. update_user_tier
+            FakePostgresCursor(rowcount=1),
+            FakePostgresCursor(fetchone_result=user_row),
+            FakePostgresCursor(fetchall_result=[]),
+            # 4. update_user_profile
+            FakePostgresCursor(rowcount=1),
+            FakePostgresCursor(fetchone_result=user_row),
+            FakePostgresCursor(fetchall_result=[]),
+            # 5. export_user_data
+            FakePostgresCursor(fetchone_result=user_row),
+            FakePostgresCursor(fetchall_result=[]),
+            FakePostgresCursor(fetchall_result=[book_row]),
+            FakePostgresCursor(fetchall_result=[]),
+            FakePostgresCursor(fetchall_result=[override_row]),
+            # 6. delete_user_account
+            FakePostgresCursor(fetchone_result={"id": "u-pg"}),
+            FakePostgresCursor(fetchall_result=[{"id": 99, "work_id": 77}]),
+            FakePostgresCursor(rowcount=1),  # DELETE FROM users
+            FakePostgresCursor(rowcount=1),  # DELETE private manual book
+            FakePostgresCursor(rowcount=1),  # DELETE orphaned work
+        ]
+    )
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    patched = repo.patch_book_edition_by_record_id(
+        "u-pg",
+        11,
+        book_format="hardcover",
+        page_count=412,
+        isolate_user_override=True,
+    )
+    assert patched is not None
+    assert patched.has_user_override is True
+    assert any("INSERT INTO user_book_overrides" in sql for sql, _ in conn.executed)
+
+    assert repo.count_user_books("u-pg") == 3
+    tier_user = repo.update_user_tier("u-pg", "pro")
+    assert tier_user is not None and tier_user.tier == "pro"
+    prof_user = repo.update_user_profile("u-pg", display_name="Updated Name")
+    assert prof_user is not None and prof_user.display_name == "Updated Name"
+
+    exported = repo.export_user_data("u-pg")
+    assert exported is not None
+    assert len(exported.books) == 1
+    assert len(exported.edition_overrides) == 1
+
+    assert repo.delete_user_account("u-pg") is True
+    assert any("DELETE FROM users WHERE id = %s" in sql for sql, _ in conn.executed)
+    assert any("DELETE FROM books_catalog" in sql for sql, _ in conn.executed)
+    assert any("DELETE FROM works" in sql for sql, _ in conn.executed)

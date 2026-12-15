@@ -40,28 +40,32 @@ book-tracker/
 ├── README.md                   # Overview, setup, and self-hosting philosophy
 ├── pyproject.toml              # Dependencies (fastapi, uvicorn, slowapi, pyjwt, psycopg, httpx, python-dotenv, pytest, ruff)
 ├── uv.lock                     # Deterministic uv lockfile
-├── Dockerfile                  # Non-root Python 3.12 + uv backend container image
+├── Dockerfile                  # Non-root Python 3.12 + uv backend container image (PORT-aware)
 ├── docker-compose.yml          # Self-hosting stack (web Nginx proxy + api + optional postgres profile)
+├── render.yaml                 # Render Blueprint for EU Docker FastAPI deployment
+├── fly.toml                    # Fly.io manifest for EU Docker FastAPI deployment
 ├── .dockerignore               # Root Docker build exclusions
 ├── main.py                     # Thin CLI entry point
-├── .env / .env.example         # Local secrets & config (USER_AGENT, DATABASE_URL, CORS/rate limits, optional OAuth/JWT)
+├── .env / .env.example         # Local secrets & config (USER_AGENT, DATABASE_URL, CORS/rate limits, optional OAuth/JWT & Cloud mode)
 ├── .aiignore / .gitignore      # Privacy & Git exclusions
 ├── .github/workflows/CI.yml    # CI: runs agent_check.py + Docker Compose smoke checks on PRs and main
 ├── data/                       # Local SQLite DBs & sample fixtures (DBs ignored by Git)
 ├── docs/
 │   ├── PLAN.md                 # Phased roadmap & live progress tracker
-│   ├── guides/                 # Feature & deployment guides (cli-interaction.md, self-hosting.md, ...)
+│   ├── guides/                 # Feature & deployment guides (cli-interaction.md, self-hosting.md, cloud-deployment.md)
 │   ├── design/                 # Local-only Stitch mock-ups (gitignored; never commit)
-│   └── LEGAL_GDPR.md           # Planned legal/licensing checklist (Milestone 9.3)
+│   └── LEGAL_GDPR.md           # Spain/EU GDPR, LOPDGDD, LSSI-CE, ePrivacy, Terms & Pre-Launch checklist
 ├── frontend/                   # Decoupled React 19 + Vite + TypeScript + Tailwind web UI (Milestones 6–9)
 │   ├── .env.example            # VITE_API_BASE_URL (backend origin or '/' for same-origin proxy)
 │   ├── Dockerfile              # Multi-stage Node 22 build + unprivileged Nginx container
 │   ├── nginx.conf              # Same-origin /api/ & /health reverse proxy + static security headers
+│   ├── vercel.json             # Vercel SPA rewrites & strict security headers
+│   ├── netlify.toml            # Netlify SPA fallback & strict security headers
 │   ├── tailwind.config.ts      # Stitch design tokens
 │   └── src/
-│       ├── api/client.ts       # Typed BookTrackerApiClient (auth, books, sessions, works & analytics endpoints)
+│       ├── api/client.ts       # Typed BookTrackerApiClient (auth, GDPR export/erasure, books, overrides, consensus, sessions, works & analytics)
 │       ├── config.ts           # API base URL resolver (origin or same-origin '/') & cover URL sanitizer
-│       ├── components/         # AccountModal, AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, AuthSignInView, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, LogSessionModal, StarRating, Toast, WorksView
+│       ├── components/         # AccountModal, AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, AuthSignInView, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, LogSessionModal, PrivacyModal, StarRating, Toast, WorksView
 │       ├── hooks/              # useTheme (light/dark)
 │       ├── types/api.ts        # API contract types
 │       ├── utils/              # filters.ts, formatters.ts, isbn.ts
@@ -80,15 +84,17 @@ book-tracker/
 │   ├── api/
 │   │   ├── app.py              # FastAPI app factory & ASGI entry point
 │   │   ├── auth.py             # AuthConfig, PKCE (S256), stateless JWT cookies & CSRF Origin verification
-│   │   ├── dependencies.py     # Per-request repo, provider chain, session user & admin role gating
-│   │   ├── schemas.py          # Pydantic request/response contracts
+│   │   ├── cloud.py            # CloudConfig (OFFICIAL_CLOUD_MODE quotas, supporter perks & consensus quorum)
+│   │   ├── dependencies.py     # Per-request repo, provider chain, session user, admin & supporter gating
+│   │   ├── schemas.py          # Pydantic request/response contracts (incl. GDPR export & community suggestions)
 │   │   ├── security.py         # Strict CORS, slowapi rate limiting & security headers
-│   │   └── routes/             # /api/auth, /api/books (incl. /sessions), /api/works, and /api/analytics routers
+│   │   └── routes/             # /api/auth (incl. GDPR export/rectification/erasure), /api/books (incl. /sessions, overrides & suggestions), /api/works, and /api/analytics routers
 │   ├── core/
 │   │   ├── analytics.py        # Pure Core & Advanced reading/session analytics & streak aggregations
+│   │   ├── consensus.py        # Pure quorum-based structured metadata community consensus engine
 │   │   ├── errors.py           # Domain exceptions (ConfigurationError, auth/OAuth conflict & exchange errors)
 │   │   ├── interfaces.py       # Abstract contracts (BookProvider, BookRepository)
-│   │   ├── models.py           # Domain dataclasses (User, OAuthAccount, Book, UserBook, Work, WorkRanking, ReadingSession, ReadingProgress)
+│   │   ├── models.py           # Domain dataclasses (User, OAuthAccount, EditionOverride, UserDataExport, Book, UserBook, Work, WorkRanking, ReadingSession, ReadingProgress)
 │   │   ├── normalizers.py      # Cross-provider metadata & work-key normalizers
 │   │   ├── providers.py        # Pure provider combinators (FallbackBookProvider)
 │   │   ├── utils.py            # ISBN cleaning, modulo 10/11 validation & ISBN-13 conversion

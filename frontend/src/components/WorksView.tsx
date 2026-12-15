@@ -12,11 +12,12 @@ import {
 
 export interface WorksViewProps {
   client: BookTrackerApiClient;
+  onUnauthorized?: () => void;
 }
 
 const WORKS_PAGE_SIZE = 10;
 
-export function WorksView({ client }: WorksViewProps) {
+export function WorksView({ client, onUnauthorized }: WorksViewProps) {
   const [rankings, setRankings] = useState<WorkRankingResponse[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -53,6 +54,10 @@ export function WorksView({ client }: WorksViewProps) {
         if (signal?.aborted) {
           return;
         }
+        if (err instanceof ApiError && err.status === 401 && onUnauthorized) {
+          onUnauthorized();
+          return;
+        }
         setError(
           err instanceof ApiError
             ? `HTTP ${err.status}: ${err.detail}`
@@ -66,7 +71,7 @@ export function WorksView({ client }: WorksViewProps) {
         }
       }
     },
-    [client],
+    [client, onUnauthorized],
   );
 
   useEffect(() => {
@@ -107,6 +112,10 @@ export function WorksView({ client }: WorksViewProps) {
       setEditionsByWork((prev) => ({ ...prev, [workId]: editions }));
     } catch (err) {
       if (controller.signal.aborted) {
+        return;
+      }
+      if (err instanceof ApiError && err.status === 401 && onUnauthorized) {
+        onUnauthorized();
         return;
       }
       const message =
