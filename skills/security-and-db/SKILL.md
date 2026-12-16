@@ -9,7 +9,7 @@ description: Mandatory relational design standards (SQLite/PostgreSQL), indexing
 
 ## 1. Relational Model & Performance (Milestone 3+)
 * **Strict table separation (Work vs. Edition vs. User):**
-  * `users` *(Milestone 6/9+)*: User accounts (`id TEXT PRIMARY KEY` UUID, `email TEXT UNIQUE`, `display_name TEXT`, `password_hash TEXT` nullable, `role TEXT NOT NULL DEFAULT 'user'` in `'user' | 'admin'`, `tier TEXT NOT NULL DEFAULT 'self_hosted'` in `'free' | 'pro' | 'self_hosted'`, `created_at`).
+  * `users` *(Milestone 6/9+)*: User accounts (`id TEXT PRIMARY KEY` UUID, `email TEXT UNIQUE`, `display_name TEXT`, `password_hash TEXT` nullable, `role TEXT NOT NULL DEFAULT 'user'` in `'user' | 'admin'`, `tier TEXT NOT NULL DEFAULT 'self_hosted'` in `'free' | 'pro' | 'self_hosted'`, `token_version INTEGER NOT NULL DEFAULT 1`, `created_at`).
   * `user_oauth_accounts` *(Milestone 9.1+)*: Linked external OAuth 2.0 identities (`id`, `user_id` FK to `users.id` `ON DELETE CASCADE`, `provider` in `'github' | 'google'`, `provider_user_id`, `provider_email`, `created_at`, `UNIQUE(provider, provider_user_id)`, `UNIQUE(user_id, provider)`).
     * Enforce `ON DELETE CASCADE` on `user_oauth_accounts.user_id` so GDPR account erasure removes linked OAuth identities automatically.
     * Enforce explicit account linking (never silently auto-merge accounts by email on login) and prevent unlinking a user's only remaining sign-in method (`LastAuthMethodError`).
@@ -52,11 +52,11 @@ description: Mandatory relational design standards (SQLite/PostgreSQL), indexing
 * **Secrets management:** Never hardcode credentials, personal emails (`USER_AGENT`), `JWT_SECRET`, OAuth client secrets, or API keys. Keep them in `.env` (excluded in both `.gitignore` and `.aiignore`) with safe dummy values in `.env.example`.
 * **OAuth 2.0 + PKCE & Multi-Provider Linking:**
   * Auth is opt-in (`AUTH_ENABLED=false` by default for zero-login personal self-hosting). When `AUTH_ENABLED=true`, fail fast at startup (`ConfigurationError`) if `JWT_SECRET` is under 32 characters, uses a `.env.example` placeholder value (`replace-with-*`), or no OAuth provider is configured.
-  * Use Authorization Code + **PKCE (`S256`)** with a signed short-lived (10-min) `HttpOnly` `SameSite=Lax` state cookie verified via constant-time comparison (`hmac.compare_digest`), and sanitize `next` redirect paths strictly to relative paths (no open redirects).
-  * Only accept **verified** emails from OAuth providers (fetching `/user/emails` for GitHub) for `ADMIN_EMAILS` role promotion and email-uniqueness checks. Never silently merge accounts on email collision (`email_exists`).
+  * Use Authorization Code + **PKCE (`S256`)** with a signed short-lived (10-min) `HttpOnly` `SameSite=Lax` state cookie verified via constant-time comparison (`hmac.compare_digest`), initiate account linking strictly via CSRF-checked `POST /api/auth/{provider}/link` (returning `{ authorize_url }`), and sanitize `next` redirect paths strictly to relative paths (no open redirects).
+  * Only accept **verified** emails from OAuth providers (fetching `/user/emails` for GitHub) for `ADMIN_EMAILS` role sync (auto-promotion and auto-demotion on login) and email-uniqueness checks. Never silently merge accounts on email collision (`email_exists`).
 * **Password hashing (future optional):** If password auth is ever added alongside OAuth, use **Argon2** exclusively (`argon2-cffi` / `pwdlib`). Never use MD5, unsalted SHA-256, or plaintext storage.
 * **Sessions, Cookies, CSRF & Admin Gating:**
-  * Issue stateless `HS256` JWTs (`pyjwt`) in `HttpOnly=True`, `Secure=True` (`COOKIE_SECURE`), `SameSite="lax"` (or `"none"` with `COOKIE_SECURE=true` for split-domain cloud deployments; reject `"strict"` when OAuth is enabled so account-linking redirects work).
+  * Issue stateless `HS256` JWTs (`pyjwt`) embedding `tv` (`users.token_version`) in `HttpOnly=True`, `Secure=True` (`COOKIE_SECURE`), `SameSite="lax"` (or `"none"` with `COOKIE_SECURE=true` for split-domain cloud deployments; reject `"strict"` when OAuth is enabled so account-linking redirects work). Verify `claims.token_version == user.token_version` on every authenticated request and support instant all-device revocation via `POST /api/auth/logout-all`.
   * Enforce **Origin/Referer allowlist verification** (`verify_csrf_origin`) on all state-changing HTTP requests (`POST`, `PUT`, `PATCH`, `DELETE`) when `AUTH_ENABLED=true`.
   * Gate global catalog mutations (`POST /api/works/merge`, `PUT /api/books/{isbn}/work`) and admin tier overrides (`PATCH /api/auth/users/{user_id}/tier`) behind `require_admin_user` (`role = 'admin'`, returning `403` for standard users).
 * **Anti-abuse & DoS protection:**

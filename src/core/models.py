@@ -38,6 +38,7 @@ class User:
     created_at: str | None = None
     oauth_accounts: tuple[OAuthAccount, ...] = ()
     has_password: bool = False
+    token_version: int = 1
 
 
 @dataclass

@@ -4,6 +4,7 @@ from typing import NoReturn
 import pytest
 
 import main as cli
+from src.core.errors import ProviderUnavailableError
 from src.core.interfaces import BookProvider
 from src.core.models import Book, UserBook
 from src.infrastructure.database import CachedBookProvider, SQLiteBookRepository
@@ -208,7 +209,7 @@ def test_run_cli_continues_after_invalid_choice_and_invalid_or_missing_isbn(
     assert provider.requested_isbns == ["978-0-04-440337-1", "0441172717"]
     assert "Invalid choice." in output
     assert "Invalid ISBN" in output
-    assert "Book not found or lookup failed." in output
+    assert "Book not found in local catalog or external providers." in output
     assert "Title: Dune" in output
     assert "Genre(s): Science Fiction" in output
     assert "Goodbye." in output
@@ -524,6 +525,24 @@ def test_run_cli_handles_declined_manual_entry_and_declined_tracking(
         assert repository.list_user_books(cli.DEFAULT_USER_ID) == []
 
     output = captured_text(capsys)
-    assert "Book not found or lookup failed." in output
+    assert "Book not found in local catalog or external providers." in output
     assert "Title: Dune" in output
     assert "Reading record saved." not in output
+
+
+def test_run_cli_reports_upstream_provider_outage_distinctly(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class FailingProvider(BookProvider):
+        def get_by_isbn(self, isbn: str) -> Book | None:
+            raise ProviderUnavailableError("Open Library returned HTTP 503.")
+
+    inputs = iter(["1", "9780441172719", "n", "q"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+
+    with SQLiteBookRepository(":memory:") as repository:
+        cli.run_cli(FailingProvider(), repository=repository)
+
+    output = captured_text(capsys)
+    assert "External catalog lookup failed: Open Library returned HTTP 503." in output

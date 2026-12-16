@@ -37,6 +37,7 @@ This project uses **`uv`** exclusively for Python dependency and virtual environ
 ```text
 book-tracker/
 ├── AGENTS.md                   # Global rules & agent workflow (this file)
+├── LICENSE                     # GNU Affero General Public License v3.0 (AGPL-3.0-or-later)
 ├── README.md                   # Overview, setup, and self-hosting philosophy
 ├── pyproject.toml              # Dependencies (fastapi, uvicorn, slowapi, pyjwt, psycopg, httpx, python-dotenv, pytest, ruff)
 ├── uv.lock                     # Deterministic uv lockfile

@@ -20,3 +20,18 @@ class LastAuthMethodError(ValueError):
 
 class OAuthExchangeError(RuntimeError):
     """Raised when exchanging an OAuth authorization code or fetching profile info fails."""
+
+
+class ProviderUnavailableError(RuntimeError):
+    """Raised when an external book metadata provider fails due to network or upstream errors."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        provider: str | None = None,
+        status_code: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.provider = provider
+        self.status_code = status_code

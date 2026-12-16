@@ -19,13 +19,14 @@ export interface AccountModalProps {
   user: AuthUserResponse | null;
   cloudStatus?: CloudStatusResponse;
   availableProviders: OAuthProvider[];
-  getLinkUrl: (provider: OAuthProvider) => string;
+  onLinkProvider: (provider: OAuthProvider) => Promise<void>;
   onUnlinkProvider: (provider: OAuthProvider) => Promise<void>;
   onUpdateDisplayName?: (displayName: string | null) => Promise<void>;
   onExportData?: () => Promise<void>;
   onDeleteAccount?: () => Promise<void>;
   onOpenPrivacy?: () => void;
   onLogout: () => Promise<void>;
+  onLogoutAll?: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -34,17 +35,20 @@ export function AccountModal({
   user,
   cloudStatus,
   availableProviders,
-  getLinkUrl,
+  onLinkProvider,
   onUnlinkProvider,
   onUpdateDisplayName,
   onExportData,
   onDeleteAccount,
   onOpenPrivacy,
   onLogout,
+  onLogoutAll,
   onClose,
 }: AccountModalProps) {
   const [busyProvider, setBusyProvider] = useState<OAuthProvider | null>(null);
+  const [linkingProvider, setLinkingProvider] = useState<OAuthProvider | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [signingOutAll, setSigningOutAll] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [nameInput, setNameInput] = useState("");
   const [savingName, setSavingName] = useState(false);
@@ -54,7 +58,13 @@ export function AccountModal({
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const isBusy =
-    busyProvider !== null || signingOut || savingName || exportingData || deletingAccount;
+    busyProvider !== null ||
+    linkingProvider !== null ||
+    signingOut ||
+    signingOutAll ||
+    savingName ||
+    exportingData ||
+    deletingAccount;
 
   useEffect(() => {
     if (!open) {
@@ -90,6 +100,17 @@ export function AccountModal({
     ]),
   );
 
+  const handleLink = async (provider: OAuthProvider) => {
+    setActionError(null);
+    setLinkingProvider(provider);
+    try {
+      await onLinkProvider(provider);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not start provider linking.");
+      setLinkingProvider(null);
+    }
+  };
+
   const handleUnlink = async (provider: OAuthProvider) => {
     setActionError(null);
     setBusyProvider(provider);
@@ -110,6 +131,20 @@ export function AccountModal({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Could not sign out.");
       setSigningOut(false);
+    }
+  };
+
+  const handleLogoutAllClick = async () => {
+    if (!onLogoutAll) {
+      return;
+    }
+    setActionError(null);
+    setSigningOutAll(true);
+    try {
+      await onLogoutAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not sign out all devices.");
+      setSigningOutAll(false);
     }
   };
 
@@ -366,12 +401,14 @@ export function AccountModal({
                       {busyProvider === provider ? "Unlinking..." : "Unlink"}
                     </button>
                   ) : isConfigured ? (
-                    <a
-                      href={getLinkUrl(provider)}
-                      className="shrink-0 px-gutter-md py-gutter-xs rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-md transition-colors duration-state-change"
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleLink(provider)}
+                      className="shrink-0 px-gutter-md py-gutter-xs rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-md disabled:opacity-40 transition-colors duration-state-change"
                     >
-                      Link {label}
-                    </a>
+                      {linkingProvider === provider ? `Connecting ${label}...` : `Link ${label}`}
+                    </button>
                   ) : null}
                 </div>
               );
@@ -482,18 +519,33 @@ export function AccountModal({
         )}
 
         {/* Footer Actions */}
-        <div className="flex items-center justify-between pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => void handleLogoutClick()}
-            className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full border border-light-error dark:border-dark-error text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container font-label text-label-md disabled:opacity-50 transition-colors duration-state-change"
-          >
-            <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
-              logout
-            </span>
-            <span>{signingOut ? "Signing out..." : "Sign out"}</span>
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+          <div className="flex flex-wrap items-center gap-gutter-xs">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void handleLogoutClick()}
+              className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full border border-light-error dark:border-dark-error text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container font-label text-label-md disabled:opacity-50 transition-colors duration-state-change"
+            >
+              <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                logout
+              </span>
+              <span>{signingOut ? "Signing out..." : "Sign out"}</span>
+            </button>
+            {onLogoutAll && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleLogoutAllClick()}
+                className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-error dark:hover:border-dark-error hover:text-light-error dark:hover:text-dark-error font-label text-label-md disabled:opacity-50 transition-colors duration-state-change"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                  devices_off
+                </span>
+                <span>{signingOutAll ? "Signing out all..." : "Sign out all devices"}</span>
+              </button>
+            )}
+          </div>
 
           <button
             type="button"

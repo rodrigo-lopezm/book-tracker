@@ -89,6 +89,7 @@ export function AddBookModal({
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [failedLookupIsbn, setFailedLookupIsbn] = useState<string | null>(null);
   const lookupAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -124,6 +125,7 @@ export function AddBookModal({
     setManualNotes("");
     setSubmitting(false);
     setErrorMessage(null);
+    setFailedLookupIsbn(null);
     return () => {
       lookupAbortRef.current?.abort();
       lookupAbortRef.current = null;
@@ -161,6 +163,7 @@ export function AddBookModal({
     lookupAbortRef.current = controller;
     setLookingUp(true);
     setErrorMessage(null);
+    setFailedLookupIsbn(null);
     setLookupResult(null);
 
     try {
@@ -190,9 +193,15 @@ export function AddBookModal({
           `No metadata was found for ISBN ${cleaned}. You can enter its details manually below.`,
         );
         setErrorMessage(null);
+        setFailedLookupIsbn(null);
         setMode("manual");
       } else {
-        setErrorMessage(err instanceof Error ? err.message : "ISBN lookup failed.");
+        setFailedLookupIsbn(cleaned);
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : "External catalog lookup failed. You can retry or enter the book manually.",
+        );
       }
     } finally {
       if (lookupAbortRef.current === controller) {
@@ -407,6 +416,7 @@ export function AddBookModal({
                 setMode("isbn");
                 setManualNotice(null);
                 setErrorMessage(null);
+                setFailedLookupIsbn(null);
               }}
               className={`inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full font-label text-label-md disabled:opacity-50 transition-colors duration-state-change ${
                 mode === "isbn"
@@ -427,6 +437,7 @@ export function AddBookModal({
               onClick={() => {
                 setMode("manual");
                 setErrorMessage(null);
+                setFailedLookupIsbn(null);
               }}
               className={`inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full font-label text-label-md disabled:opacity-50 transition-colors duration-state-change ${
                 mode === "manual"
@@ -447,9 +458,30 @@ export function AddBookModal({
           {errorMessage && (
             <div
               role="alert"
-              className="rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error px-gutter-md py-gutter-sm font-body text-body-md text-light-on-error-container dark:text-dark-on-error-container"
+              className="rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error px-gutter-md py-gutter-sm font-body text-body-md text-light-on-error-container dark:text-dark-on-error-container flex flex-col gap-gutter-xs"
             >
-              {errorMessage}
+              <span>{errorMessage}</span>
+              {mode === "isbn" && failedLookupIsbn && (
+                <div>
+                  <button
+                    type="button"
+                    disabled={lookingUp || submitting}
+                    onClick={() => {
+                      setManualIsbn(failedLookupIsbn);
+                      setShowMoreDetails(true);
+                      setManualNotice(
+                        `External lookup was unavailable for ISBN ${failedLookupIsbn}. Enter its details manually below.`,
+                      );
+                      setErrorMessage(null);
+                      setFailedLookupIsbn(null);
+                      setMode("manual");
+                    }}
+                    className="font-label text-label-md underline hover:opacity-80 disabled:opacity-50"
+                  >
+                    Enter details manually instead
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

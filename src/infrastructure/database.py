@@ -12,6 +12,7 @@ from src.core.errors import (
     EmailAlreadyExistsError,
     LastAuthMethodError,
     OAuthAccountConflictError,
+    ProviderUnavailableError,
 )
 from src.core.interfaces import (
     DEFAULT_PAGE_LIMIT,
@@ -79,7 +80,7 @@ from src.core.validators import (
 )
 
 DEFAULT_DATABASE_PATH = Path("data") / "books.db"
-_SQLITE_SCHEMA_VERSION = 1
+_SQLITE_SCHEMA_VERSION = 2
 
 _LITERARY_FORM_SQL_VALUES = (
     "'novel', 'short_stories', 'poetry', 'essay', 'drama', "
@@ -264,6 +265,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT,
     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ({_USER_ROLE_SQL_VALUES})),
     tier TEXT NOT NULL DEFAULT 'self_hosted' CHECK (tier IN ('free', 'pro', 'self_hosted')),
+    token_version INTEGER NOT NULL DEFAULT 1 CHECK (token_version >= 1),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -540,6 +542,7 @@ SELECT id,
        password_hash,
        role,
        tier,
+       token_version,
        created_at
 FROM users
 """
@@ -833,6 +836,8 @@ def _user_from_row(
 ) -> User:
     raw_role = _row_get(row, "role") or "user"
     raw_tier = _row_get(row, "tier") or "self_hosted"
+    raw_token_version = _row_get(row, "token_version")
+    token_version = int(raw_token_version) if raw_token_version is not None else 1
     return User(
         id=str(row["id"]),
         email=_row_get(row, "email"),
@@ -842,6 +847,7 @@ def _user_from_row(
         created_at=_format_timestamp(_row_get(row, "created_at")),
         oauth_accounts=tuple(_oauth_account_from_row(acc) for acc in oauth_rows),
         has_password=bool(_row_get(row, "password_hash")),
+        token_version=token_version,
     )
 
 
@@ -1082,7 +1088,11 @@ class SQLiteBookRepository:
         users_columns = {
             row["name"] for row in self._connection.execute("PRAGMA table_info(users)").fetchall()
         }
-        if "display_name" not in users_columns or "role" not in users_columns:
+        if (
+            "display_name" not in users_columns
+            or "role" not in users_columns
+            or "token_version" not in users_columns
+        ):
             with self._connection:
                 if "display_name" not in users_columns:
                     self._connection.execute("ALTER TABLE users ADD COLUMN display_name TEXT")
@@ -1090,6 +1100,11 @@ class SQLiteBookRepository:
                     self._connection.execute(
                         "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user' "
                         f"CHECK (role IN ({_USER_ROLE_SQL_VALUES}))"
+                    )
+                if "token_version" not in users_columns:
+                    self._connection.execute(
+                        "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1 "
+                        "CHECK (token_version >= 1)"
                     )
 
         works_columns = {
@@ -2987,7 +3002,10 @@ class SQLiteBookRepository:
                     or normalized.publisher is None
                 )
                 if needs_refresh and validate_isbn(lookup_isbn):
-                    fetched_by_row_id[row_id] = provider.get_by_isbn(lookup_isbn)
+                    try:
+                        fetched_by_row_id[row_id] = provider.get_by_isbn(lookup_isbn)
+                    except ProviderUnavailableError:
+                        fetched_by_row_id[row_id] = None
 
         with self._connection:
             for row in edition_rows:
@@ -3624,6 +3642,7 @@ class SQLiteBookRepository:
         email: str | None = None,
         display_name: str | None = None,
         promote_to_admin: bool = False,
+        sync_admin_role: bool = False,
         promote_to_pro: bool = False,
     ) -> User:
         clean_user_id = _validate_user_id(user_id)
@@ -3660,7 +3679,10 @@ class SQLiteBookRepository:
                     next_email = clean_email
 
             next_display_name = row["display_name"] or clean_display_name
-            next_role = "admin" if promote_to_admin else str(row["role"])
+            if sync_admin_role:
+                next_role = "admin" if promote_to_admin else "user"
+            else:
+                next_role = "admin" if promote_to_admin else str(row["role"])
             current_tier = str(row["tier"])
             next_tier = "pro" if promote_to_pro and current_tier == "free" else current_tier
 
@@ -3841,6 +3863,20 @@ class SQLiteBookRepository:
             cursor = self._connection.execute(
                 "UPDATE users SET tier = ? WHERE id = ?",
                 (valid_tier, clean_user_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_user_by_id(clean_user_id)
+
+    def increment_user_token_version(self, user_id: str) -> User | None:
+        try:
+            clean_user_id = _validate_user_id(user_id)
+        except ValueError:
+            return None
+        with self._connection:
+            cursor = self._connection.execute(
+                "UPDATE users SET token_version = token_version + 1 WHERE id = ?",
+                (clean_user_id,),
             )
             if cursor.rowcount == 0:
                 return None

@@ -118,7 +118,10 @@ def get_optional_current_user(
     if claims is None:
         return None
 
-    return repository.get_user_by_id(claims.user_id)
+    user = repository.get_user_by_id(claims.user_id)
+    if user is None or user.token_version != claims.token_version:
+        return None
+    return user
 
 
 def get_current_user(
@@ -150,6 +153,11 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session user no longer exists.",
+        )
+    if user.token_version != claims.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has been revoked. Please sign in again.",
         )
     return user
 

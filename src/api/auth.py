@@ -241,6 +241,7 @@ class AuthConfig:
 class SessionClaims:
     user_id: str
     role: UserRole
+    token_version: int = 1
 
 
 @dataclass(frozen=True)
@@ -284,12 +285,16 @@ def create_session_token(
     *,
     user_id: str,
     role: UserRole,
+    token_version: int = 1,
 ) -> str:
+    if isinstance(token_version, bool) or not isinstance(token_version, int) or token_version < 1:
+        raise ValueError("token_version must be a positive integer.")
     now = datetime.now(UTC)
     payload = {
         "type": "session",
         "sub": user_id,
         "role": validate_user_role(role),
+        "tv": token_version,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=config.jwt_expire_minutes)).timestamp()),
     }
@@ -319,7 +324,10 @@ def decode_session_token(config: AuthConfig, token: str) -> SessionClaims | None
         role = validate_user_role(str(raw_role))
     except ValueError:
         return None
-    return SessionClaims(user_id=sub.strip(), role=role)
+    raw_tv = payload.get("tv", 1)
+    if isinstance(raw_tv, bool) or not isinstance(raw_tv, int) or raw_tv < 1:
+        return None
+    return SessionClaims(user_id=sub.strip(), role=role, token_version=raw_tv)
 
 
 def create_oauth_state_token(

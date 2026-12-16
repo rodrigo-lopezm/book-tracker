@@ -15,6 +15,7 @@ import type {
   ListBooksParams,
   ListWorksParams,
   MergeWorksRequest,
+  OAuthLinkStartResponse,
   OAuthProvider,
   PaginatedResponse,
   PaginationParams,
@@ -201,6 +202,22 @@ export class BookTrackerApiClient {
     return this.request<void>("/api/auth/logout", { method: "POST", signal }, true);
   }
 
+  logoutAll(signal?: AbortSignal): Promise<void> {
+    return this.request<void>("/api/auth/logout-all", { method: "POST", signal }, true);
+  }
+
+  startOAuthLink(
+    provider: OAuthProvider,
+    nextPath = "/",
+    signal?: AbortSignal,
+  ): Promise<OAuthLinkStartResponse> {
+    const query = buildQueryString({ next: nextPath });
+    return this.request<OAuthLinkStartResponse>(
+      `/api/auth/${encodeURIComponent(provider)}/link${query}`,
+      { method: "POST", signal },
+    );
+  }
+
   unlinkOAuthProvider(provider: OAuthProvider, signal?: AbortSignal): Promise<AuthUserResponse> {
     return this.request<AuthUserResponse>(
       `/api/auth/providers/${encodeURIComponent(provider)}`,
@@ -208,7 +225,7 @@ export class BookTrackerApiClient {
     );
   }
 
-  getOAuthUrl(provider: OAuthProvider, mode: "login" | "link", nextPath = "/"): string {
+  getOAuthUrl(provider: OAuthProvider, mode: "login", nextPath = "/"): string {
     const query = buildQueryString({ next: nextPath });
     return `${this.baseUrl}/api/auth/${encodeURIComponent(provider)}/${mode}${query}`;
   }

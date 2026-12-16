@@ -2166,3 +2166,41 @@ def test_api_session_analytics_hybrid_pace_streaks_and_active_books() -> None:
             )
     finally:
         repository.close()
+
+
+def test_api_lookup_and_track_distinguish_503_provider_outage_from_404_miss() -> None:
+    from src.core.errors import ProviderUnavailableError
+
+    class OutageProvider(BookProvider):
+        def get_by_isbn(self, isbn: str) -> Book | None:
+            raise ProviderUnavailableError("Open Library returned HTTP 503.")
+
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    app = create_app(ApiSecurityConfig(rate_limit_enabled=False))
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_external_provider] = lambda: OutageProvider()
+
+    try:
+        with TestClient(app) as client:
+            lookup_resp = client.get("/api/books/lookup/9780441172719")
+            assert lookup_resp.status_code == 503
+            assert "Open Library returned HTTP 503." in lookup_resp.json()["detail"]
+
+            # ISBN-only POST also informs user with 503
+            track_only_isbn = client.post("/api/books", json={"isbn": "9780441172719"})
+            assert track_only_isbn.status_code == 503
+            assert "Open Library returned HTTP 503." in track_only_isbn.json()["detail"]
+
+            # Manual fallback with title still succeeds even during an upstream outage!
+            manual_during_outage = client.post(
+                "/api/books",
+                json={
+                    "isbn": "9780441172719",
+                    "title": "Dune (Offline Entry)",
+                    "authors": ["Frank Herbert"],
+                },
+            )
+            assert manual_during_outage.status_code == 201
+            assert manual_during_outage.json()["book"]["title"] == "Dune (Offline Entry)"
+    finally:
+        repository.close()

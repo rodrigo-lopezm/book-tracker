@@ -1023,6 +1023,10 @@ class AuthMeResponse(BaseModel):
     cloud: CloudStatusResponse = Field(default_factory=CloudStatusResponse)
 
 
+class OAuthLinkStartResponse(BaseModel):
+    authorize_url: str
+
+
 class UpdateUserTierRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

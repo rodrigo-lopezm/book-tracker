@@ -426,6 +426,10 @@ export interface AuthMeResponse {
   cloud?: CloudStatusResponse;
 }
 
+export interface OAuthLinkStartResponse {
+  authorize_url: string;
+}
+
 export interface PatchUserProfileRequest {
   display_name: string | null;
 }
