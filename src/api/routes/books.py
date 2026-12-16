@@ -44,6 +44,8 @@ from src.core.models import Book, User
 from src.core.normalizers import normalize_book
 from src.core.utils import to_isbn13, validate_isbn
 from src.core.validators import (
+    MAX_DB_ID,
+    MAX_PAGE_OFFSET,
     validate_book_format,
     validate_literary_form,
     validate_reading_status,
@@ -56,8 +58,8 @@ ProviderDep = Annotated[BookProvider, Depends(get_external_provider)]
 UserIdDep = Annotated[str, Depends(get_current_user_id)]
 AdminUserDep = Annotated[User, Depends(require_admin_user)]
 CloudConfigDep = Annotated[CloudConfig, Depends(get_cloud_config)]
-RecordIdPath = Annotated[int, Path(ge=1)]
-SessionIdPath = Annotated[int, Path(ge=1)]
+RecordIdPath = Annotated[int, Path(ge=1, le=MAX_DB_ID)]
+SessionIdPath = Annotated[int, Path(ge=1, le=MAX_DB_ID)]
 
 
 def _enforce_cloud_book_quota(
@@ -125,7 +127,7 @@ def list_books(
     sort_by: Annotated[UserBookSortField, Query()] = "title",
     sort_dir: Annotated[SortDirection, Query()] = "asc",
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE_OFFSET)] = 0,
 ) -> PaginatedResponse[UserBookResponse]:
     validated_status: str | None = None
     if book_status is not None and book_status.strip():
@@ -532,26 +534,59 @@ def track_book(
         _enforce_cloud_book_quota(repository, user_id, cloud_config)
 
     existing_catalog_book = repository.get_book_by_isbn(canonical_isbn)
+    cloud_override_fields: dict[str, object] = {}
+    saved_as_private_manual = False
     if existing_catalog_book is not None:
         book_id = repository.save_book(existing_catalog_book)
     else:
         normalized_fetched = _fetch_verified_external_book(external_provider, canonical_isbn)
         if normalized_fetched is not None:
-            if normalized_fetched.literary_form is None and payload.literary_form is not None:
-                normalized_fetched.literary_form = payload.literary_form
-            if normalized_fetched.format is None and payload.format is not None:
-                normalized_fetched.format = payload.format
-            if normalized_fetched.page_count is None and payload.page_count is not None:
-                normalized_fetched.page_count = payload.page_count
-            if normalized_fetched.duration_minutes is None and payload.duration_minutes is not None:
-                normalized_fetched.duration_minutes = payload.duration_minutes
-            if normalized_fetched.cover_url is None and payload.cover_url is not None:
-                normalized_fetched.cover_url = payload.cover_url
-            book_id = repository.save_book(normalize_book(normalized_fetched))
+            if cloud_config.official_cloud_mode:
+                # Never let user-supplied extras mutate the shared cloud catalog row;
+                # route any missing fields the user supplied into per-user edition overrides.
+                if normalized_fetched.literary_form is None and payload.literary_form is not None:
+                    cloud_override_fields["literary_form"] = payload.literary_form
+                if normalized_fetched.format is None and payload.format is not None:
+                    cloud_override_fields["book_format"] = payload.format
+                if normalized_fetched.page_count is None and payload.page_count is not None:
+                    cloud_override_fields["page_count"] = payload.page_count
+                if (
+                    normalized_fetched.duration_minutes is None
+                    and payload.duration_minutes is not None
+                ):
+                    cloud_override_fields["duration_minutes"] = payload.duration_minutes
+                if normalized_fetched.cover_url is None and payload.cover_url is not None:
+                    cloud_override_fields["cover_url"] = payload.cover_url
+                book_id = repository.save_book(normalize_book(normalized_fetched))
+            else:
+                if normalized_fetched.literary_form is None and payload.literary_form is not None:
+                    normalized_fetched.literary_form = payload.literary_form
+                if normalized_fetched.format is None and payload.format is not None:
+                    normalized_fetched.format = payload.format
+                if normalized_fetched.page_count is None and payload.page_count is not None:
+                    normalized_fetched.page_count = payload.page_count
+                if (
+                    normalized_fetched.duration_minutes is None
+                    and payload.duration_minutes is not None
+                ):
+                    normalized_fetched.duration_minutes = payload.duration_minutes
+                if normalized_fetched.cover_url is None and payload.cover_url is not None:
+                    normalized_fetched.cover_url = payload.cover_url
+                book_id = repository.save_book(normalize_book(normalized_fetched))
         elif payload.title and payload.title.strip():
+            # In Official Cloud Mode, non-admin manual fallbacks stay scoped privately
+            # to the creator (isbn=None, created_by_user_id=user_id) so unprivileged
+            # users cannot squat on or poison global ISBN rows.
+            current_user = (
+                repository.get_user_by_id(user_id) if cloud_config.official_cloud_mode else None
+            )
+            isolate_manual_fallback = cloud_config.official_cloud_mode and (
+                current_user is None or current_user.role != "admin"
+            )
+            saved_as_private_manual = isolate_manual_fallback
             manual_book = normalize_book(
                 Book(
-                    isbn=canonical_isbn,
+                    isbn=None if isolate_manual_fallback else canonical_isbn,
                     title=payload.title,
                     authors=list(payload.authors or []),
                     genres=payload.genres,
@@ -564,6 +599,7 @@ def track_book(
                     publisher=payload.publisher,
                     cover_url=payload.cover_url,
                     source="manual",
+                    created_by_user_id=user_id if isolate_manual_fallback else None,
                 ),
                 preserve_explicit_broad=True,
             )
@@ -577,7 +613,7 @@ def track_book(
                 ),
             )
 
-    if already_tracked:
+    if already_tracked and not saved_as_private_manual:
         fields = payload.model_fields_set
         saved = repository.patch_user_book(
             user_id=user_id,
@@ -589,7 +625,7 @@ def track_book(
             read_date=payload.read_date if "read_date" in fields else UNSET,
         )
     else:
-        repository.save_user_book(
+        record_id = repository.save_user_book(
             user_id=user_id,
             book_id=book_id,
             status=payload.status,
@@ -598,14 +634,26 @@ def track_book(
             notes=payload.notes,
             read_date=payload.read_date,
         )
-        saved = repository.get_user_book_by_isbn(user_id, canonical_isbn)
+        if cloud_override_fields:
+            saved = repository.patch_book_edition_by_record_id(
+                user_id=user_id,
+                record_id=record_id,
+                isolate_user_override=True,
+                **cloud_override_fields,  # type: ignore[arg-type]
+            )
+        else:
+            saved = repository.get_user_book_by_id(user_id, record_id)
     if saved is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Saved reading record could not be reloaded.",
         )
 
-    response.status_code = status.HTTP_200_OK if already_tracked else status.HTTP_201_CREATED
+    response.status_code = (
+        status.HTTP_200_OK
+        if (already_tracked and not saved_as_private_manual)
+        else status.HTTP_201_CREATED
+    )
     return UserBookResponse.from_domain(saved)
 
 

@@ -139,6 +139,8 @@ const FALLBACK_SELF_HOSTED_AUTH: AuthMeResponse = {
 export function App({ client = defaultApiClient }: AppProps) {
   const { isDark, toggleTheme } = useTheme();
   const [authState, setAuthState] = useState<AuthMeResponse | null>(null);
+  const [authBootError, setAuthBootError] = useState<string | null>(null);
+  const [authBootAttempt, setAuthBootAttempt] = useState(0);
   const [authError, setAuthError] = useState<string | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
@@ -176,6 +178,9 @@ export function App({ client = defaultApiClient }: AppProps) {
   const healthyRef = useRef<boolean | null>(null);
   const libraryAbortRef = useRef<AbortController | null>(null);
   const returnToLogSessionRef = useRef(false);
+  const initialAuthQueryRef = useRef<{ authError: string | null; authLinked: string | null } | null>(
+    null,
+  );
 
   const updateHealthy = useCallback((next: boolean | null) => {
     healthyRef.current = next;
@@ -187,9 +192,35 @@ export function App({ client = defaultApiClient }: AppProps) {
     setToast({ id: toastIdRef.current, tone, text });
   }, []);
 
+  const handleSessionExpired = useCallback(() => {
+    setAuthState((prev) =>
+      prev?.auth_enabled ? { ...prev, authenticated: false, user: null } : prev,
+    );
+    setSelectedBook(null);
+    setAccountOpen(false);
+    setAddBookOpen(false);
+    setAddBookForSession(false);
+    setLogSessionOpen(false);
+    setLogSessionInitialBook(null);
+    returnToLogSessionRef.current = false;
+    setBooks([]);
+    setTotalBooks(null);
+    setLibraryTotal(null);
+  }, []);
+
+  useEffect(() => {
+    return client.subscribeUnauthorized(() => {
+      handleSessionExpired();
+    });
+  }, [client, handleSessionExpired]);
+
   useEffect(() => {
     const controller = new AbortController();
-    const { authError: queryError, authLinked } = consumeAuthQueryParams();
+    if (initialAuthQueryRef.current === null) {
+      initialAuthQueryRef.current = consumeAuthQueryParams();
+    }
+    const { authError: queryError, authLinked } = initialAuthQueryRef.current;
+    setAuthBootError(null);
 
     client
       .getAuthMe(controller.signal)
@@ -197,6 +228,7 @@ export function App({ client = defaultApiClient }: AppProps) {
         if (controller.signal.aborted) {
           return;
         }
+        setAuthBootError(null);
         setAuthState(me);
         if (queryError) {
           if (me.auth_enabled && me.authenticated) {
@@ -208,19 +240,26 @@ export function App({ client = defaultApiClient }: AppProps) {
             setAuthError(queryError);
           }
         } else if (authLinked && me.auth_enabled && me.authenticated) {
-          const label = authLinked === "github" ? "GitHub" : authLinked === "google" ? "Google" : authLinked;
+          const label =
+            authLinked === "github" ? "GitHub" : authLinked === "google" ? "Google" : authLinked;
           showToast("info", `Connected ${label} to your account.`);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (controller.signal.aborted) {
           return;
         }
-        setAuthState(FALLBACK_SELF_HOSTED_AUTH);
+        if (err instanceof ApiError && err.status === 404) {
+          setAuthBootError(null);
+          setAuthState(FALLBACK_SELF_HOSTED_AUTH);
+          return;
+        }
+        updateHealthy(false);
+        setAuthBootError(formatErrorMessage(err, "Could not reach the Book Tracker API."));
       });
 
     return () => controller.abort();
-  }, [client, showToast]);
+  }, [authBootAttempt, client, showToast, updateHealthy]);
 
   useEffect(() => {
     try {
@@ -311,6 +350,17 @@ export function App({ client = defaultApiClient }: AppProps) {
         setTotalBooks(booksPage.total);
         if (isUnfilteredLibrary) {
           setLibraryTotal(booksPage.total);
+          setAuthState((prev) =>
+            prev?.cloud
+              ? {
+                  ...prev,
+                  cloud: {
+                    ...prev.cloud,
+                    tracked_books_count: booksPage.total,
+                  },
+                }
+              : prev,
+          );
         }
         setLoading(false);
       } catch (err) {
@@ -396,20 +446,15 @@ export function App({ client = defaultApiClient }: AppProps) {
     [client, showToast],
   );
 
-  const handleSessionExpired = useCallback(() => {
-    setAuthState((prev) =>
-      prev?.auth_enabled ? { ...prev, authenticated: false, user: null } : prev,
-    );
-    setSelectedBook(null);
-    setAccountOpen(false);
-    setBooks([]);
-    setTotalBooks(null);
-  }, []);
-
   const handleLogout = useCallback(async () => {
     await client.logout();
     setAccountOpen(false);
     setSelectedBook(null);
+    setAddBookOpen(false);
+    setAddBookForSession(false);
+    setLogSessionOpen(false);
+    setLogSessionInitialBook(null);
+    returnToLogSessionRef.current = false;
     setBooks([]);
     setTotalBooks(null);
     setLibraryTotal(null);
@@ -439,7 +484,7 @@ export function App({ client = defaultApiClient }: AppProps) {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      URL.revokeObjectURL(blobUrl);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
     }
     showToast("info", "Exported your reading archive as JSON.");
   }, [client, showToast]);
@@ -809,6 +854,45 @@ export function App({ client = defaultApiClient }: AppProps) {
   );
 
   if (authState === null) {
+    if (authBootError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center p-gutter-lg bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface">
+          <section
+            role="alert"
+            className="w-full max-w-lg rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error p-gutter-lg flex flex-col gap-gutter-sm"
+          >
+            <div className="flex items-center justify-between gap-gutter-sm">
+              <h1 className="font-headline text-title-lg text-light-on-error-container dark:text-dark-on-error-container">
+                Unable to connect to the backend
+              </h1>
+              <span className="inline-flex items-center gap-1.5 px-gutter-sm py-0.5 rounded-full border border-light-error dark:border-dark-error font-label text-label-sm text-light-on-error-container dark:text-dark-on-error-container">
+                <span aria-hidden="true" className="w-2 h-2 rounded-full bg-light-error dark:bg-dark-error" />
+                <span>API offline</span>
+              </span>
+            </div>
+            <p className="font-body text-body-md text-light-on-error-container dark:text-dark-on-error-container">
+              {authBootError}
+            </p>
+            <p className="font-body text-body-sm text-light-on-error-container/90 dark:text-dark-on-error-container/90">
+              If the backend is waking up from sleep or starting locally, wait a few seconds and retry.
+            </p>
+            <div className="pt-gutter-xs">
+              <button
+                type="button"
+                onClick={() => setAuthBootAttempt((prev) => prev + 1)}
+                className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-xs rounded-full bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error font-label text-label-md hover:opacity-90 transition-opacity"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                  refresh
+                </span>
+                <span>Retry connection</span>
+              </button>
+            </div>
+          </section>
+        </div>
+      );
+    }
+
     return (
       <div className="min-h-screen flex items-center justify-center bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant">
         <span className="font-label text-label-lg">Loading Leafline...</span>
@@ -1009,14 +1093,28 @@ export function App({ client = defaultApiClient }: AppProps) {
               className="rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error p-gutter-lg flex flex-col gap-gutter-sm"
             >
               <h2 className="font-headline text-title-lg text-light-on-error-container dark:text-dark-on-error-container">
-                Unable to connect to the FastAPI backend
+                Unable to connect to the backend
               </h2>
               <p className="font-body text-body-md text-light-on-error-container dark:text-dark-on-error-container">
                 {error}
               </p>
-              <p className="font-mono text-mono-sm text-light-on-error-container dark:text-dark-on-error-container">
-                Start the API locally with: uv run uvicorn src.api.app:app --reload
-              </p>
+              <div className="flex flex-wrap items-center gap-gutter-sm pt-gutter-xs">
+                <button
+                  type="button"
+                  onClick={() => void loadLibrary({ forceHealthCheck: true })}
+                  className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-xs rounded-full bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error font-label text-label-md hover:opacity-90 transition-opacity"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                    refresh
+                  </span>
+                  <span>Retry</span>
+                </button>
+                {!authState.cloud?.official_cloud_mode && (
+                  <span className="font-mono text-mono-sm text-light-on-error-container/90 dark:text-dark-on-error-container/90">
+                    Local API: uv run uvicorn src.api.app:app --reload
+                  </span>
+                )}
+              </div>
             </section>
           )}
 
@@ -1132,6 +1230,7 @@ export function App({ client = defaultApiClient }: AppProps) {
         book={selectedBook}
         client={client}
         cloudMode={Boolean(authState.cloud?.official_cloud_mode)}
+        escapeDisabled={addBookOpen || logSessionOpen || accountOpen || privacyOpen}
         sessionsRefreshKey={sessionsRefreshKey}
         onClose={() => setSelectedBook(null)}
         onSave={handleDrawerSave}
@@ -1146,6 +1245,7 @@ export function App({ client = defaultApiClient }: AppProps) {
       <AddBookModal
         open={addBookOpen}
         client={client}
+        cloudStatus={authState.cloud}
         defaultStatus={addBookForSession ? "reading" : (sectionToStatus(activeSection) ?? "to_read")}
         contextNotice={
           addBookForSession ? "After adding this book, you'll return to Log Session." : null

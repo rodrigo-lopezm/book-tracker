@@ -39,6 +39,23 @@ def _isolate_api_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "RATE_LIMIT_WRITE",
         "TRUST_PROXY_HEADERS",
         "TRUSTED_PROXY_HOPS",
+        "AUTH_ENABLED",
+        "OFFICIAL_CLOUD_MODE",
+        "JWT_SECRET",
+        "JWT_EXPIRE_MINUTES",
+        "COOKIE_SECURE",
+        "COOKIE_SAMESITE",
+        "FRONTEND_URL",
+        "PUBLIC_API_URL",
+        "ADMIN_EMAILS",
+        "SUPPORTER_EMAILS",
+        "GITHUB_CLIENT_ID",
+        "GITHUB_CLIENT_SECRET",
+        "GOOGLE_CLIENT_ID",
+        "GOOGLE_CLIENT_SECRET",
+        "CLOUD_FREE_MAX_BOOKS",
+        "CLOUD_CONSENSUS_QUORUM",
+        "CLOUD_SUPPORTER_URL",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -2127,5 +2144,25 @@ def test_api_session_analytics_hybrid_pace_streaks_and_active_books() -> None:
             assert bob_adv.status_code == 200
             assert bob_adv.json()["session_activity"]["total_sessions"] == 0
             assert bob_adv.json()["active_books"] == []
+            assert bob_adv.headers.get("cache-control") == "no-store"
+            assert "default-src 'none'" in (bob_adv.headers.get("content-security-policy") or "")
+
+            # Bounds guards: 64-bit IDs, huge offset, huge rereads, invalid today -> 422
+            assert client.get("/api/books", params={"offset": 10_000_000}).status_code == 422
+            assert client.get("/api/books/records/999999999999999999999").status_code == 422
+            assert client.get("/api/works/999999999999999999999/editions").status_code == 422
+            assert (
+                client.post("/api/books", json={"title": "Overflow", "rereads": 99_999}).status_code
+                == 422
+            )
+            assert (
+                client.get("/api/analytics/advanced", params={"today": "not-a-date"}).status_code
+                == 422
+            )
+            # Valid today parameter accepted (clamped to UTC +-1 day cleanly)
+            assert (
+                client.get("/api/analytics/advanced", params={"today": "2026-05-15"}).status_code
+                == 200
+            )
     finally:
         repository.close()

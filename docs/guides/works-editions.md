@@ -1,5 +1,7 @@
 # Requirements
 
+> **Historical Milestone Design Guide:** This document captures the original design notes for Milestone 5.1. For current end-to-end architecture, schema, API contracts, and deployment instructions, see [`AGENTS.md`](../../AGENTS.md), [`README.md`](../../README.md), and [`docs/PLAN.md`](../PLAN.md).
+
 ### Overview & Goals
 Milestone 5.1 introduces a first-class **Works vs. Editions** relational model across `src/core/`, `OpenLibraryClient`, `GoogleBooksClient`, and `SQLiteBookRepository`. A **Work** represents the canonical literary piece (e.g., *1984* or *The Hobbit* regardless of language or publisher), while an **Edition** (`books_catalog`) represents a specific ISBN printing with its own language, publisher/editorial, publish date, and cover image. Separating them enables accurate work-level rankings and reading stats without losing exact ISBN edition fidelity.
 

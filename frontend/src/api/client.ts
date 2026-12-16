@@ -97,10 +97,24 @@ async function extractErrorDetail(response: Response): Promise<string> {
 export class BookTrackerApiClient {
   readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly unauthorizedListeners = new Set<() => void>();
 
   constructor(options: ApiClientOptions = {}) {
     this.baseUrl = resolveApiBaseUrl(options.baseUrl);
     this.fetchImpl = options.fetchImpl ?? ((...args) => globalThis.fetch(...args));
+  }
+
+  subscribeUnauthorized(listener: () => void): () => void {
+    this.unauthorizedListeners.add(listener);
+    return () => {
+      this.unauthorizedListeners.delete(listener);
+    };
+  }
+
+  private notifyUnauthorized(): void {
+    for (const listener of this.unauthorizedListeners) {
+      listener();
+    }
   }
 
   private async requestWithStatus<T>(
@@ -123,6 +137,9 @@ export class BookTrackerApiClient {
 
     if (!response.ok) {
       const detail = await extractErrorDetail(response);
+      if (response.status === 401 && path !== "/api/auth/me") {
+        this.notifyUnauthorized();
+      }
       throw new ApiError(response.status, detail, url);
     }
 
@@ -471,6 +488,7 @@ export class BookTrackerApiClient {
     const query = buildQueryString({
       year: params.year,
       top_n: params.top_n,
+      today: params.today,
     });
     return this.request<AnalyticsAdvancedResponse>(`/api/analytics/advanced${query}`, {
       method: "GET",

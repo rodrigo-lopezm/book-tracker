@@ -1,5 +1,7 @@
 # Requirements
 
+> **Historical Milestone Design Guide:** This document captures the original design notes for Milestone 4.1. For current end-to-end architecture, schema, API contracts, and deployment instructions, see [`AGENTS.md`](../../AGENTS.md), [`README.md`](../../README.md), and [`docs/PLAN.md`](../PLAN.md).
+
 ### Overview & Goals
 Milestone 4.1 adds pure data-normalization helpers and personal reading validation rules in `src/core/`. Its goal is to standardize messy metadata coming from external book APIs (author names and subject/BISAC tags) and establish strict domain constraints for reading records (`status`, `rating`, `rereads`) before wiring Google Books, the fallback chain, or CLI persistence in Increments 4.2–4.4.
 

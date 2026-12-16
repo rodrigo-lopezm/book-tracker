@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
-from urllib.parse import urlsplit
 
 from src.core.analytics import AnalyticsEntry, AnalyticsSession
 from src.core.errors import (
@@ -56,12 +55,17 @@ from src.core.normalizers import (
 )
 from src.core.utils import clean_isbn, to_isbn13, validate_isbn
 from src.core.validators import (
+    MAX_DB_ID,
+    MAX_PAGE_NUMBER,
+    MAX_PAGE_OFFSET,
     normalize_display_name,
     normalize_email,
     validate_book_format,
     validate_catalog_source,
+    validate_cover_url,
     validate_duration_minutes,
     validate_literary_form,
+    validate_notes,
     validate_oauth_provider,
     validate_optional_isbn,
     validate_page_count,
@@ -75,6 +79,7 @@ from src.core.validators import (
 )
 
 DEFAULT_DATABASE_PATH = Path("data") / "books.db"
+_SQLITE_SCHEMA_VERSION = 1
 
 _LITERARY_FORM_SQL_VALUES = (
     "'novel', 'short_stories', 'poetry', 'essay', 'drama', "
@@ -147,7 +152,7 @@ def _escape_like_pattern(raw: str) -> str:
 
 
 def _is_positive_id(value: int) -> bool:
-    return not isinstance(value, bool) and isinstance(value, int) and value > 0
+    return not isinstance(value, bool) and isinstance(value, int) and 1 <= value <= MAX_DB_ID
 
 
 _MIN_ISBN_FRAGMENT_LENGTH = 4
@@ -175,8 +180,12 @@ def _extract_isbn_search_terms(raw: str) -> tuple[str | None, str | None]:
 def _validate_pagination(limit: int, offset: int) -> tuple[int, int]:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_PAGE_LIMIT:
         raise ValueError(f"limit must be an integer between 1 and {MAX_PAGE_LIMIT}.")
-    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-        raise ValueError("offset must be a non-negative integer.")
+    if (
+        isinstance(offset, bool)
+        or not isinstance(offset, int)
+        or not 0 <= offset <= MAX_PAGE_OFFSET
+    ):
+        raise ValueError(f"offset must be an integer between 0 and {MAX_PAGE_OFFSET}.")
     return limit, offset
 
 
@@ -801,13 +810,20 @@ def _analytics_session_from_row(row: sqlite3.Row | Mapping[str, Any]) -> Analyti
     )
 
 
+def _format_timestamp(value: Any) -> str | None:
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return str(value.isoformat())
+    return str(value)
+
+
 def _oauth_account_from_row(row: sqlite3.Row | Mapping[str, Any]) -> OAuthAccount:
-    created_at = _row_get(row, "created_at")
     return OAuthAccount(
         provider=validate_oauth_provider(str(row["provider"])),
         provider_user_id=str(row["provider_user_id"]),
         provider_email=_row_get(row, "provider_email"),
-        created_at=str(created_at) if created_at is not None else None,
+        created_at=_format_timestamp(_row_get(row, "created_at")),
     )
 
 
@@ -815,7 +831,6 @@ def _user_from_row(
     row: sqlite3.Row | Mapping[str, Any],
     oauth_rows: Sequence[sqlite3.Row | Mapping[str, Any]] = (),
 ) -> User:
-    created_at = _row_get(row, "created_at")
     raw_role = _row_get(row, "role") or "user"
     raw_tier = _row_get(row, "tier") or "self_hosted"
     return User(
@@ -824,7 +839,7 @@ def _user_from_row(
         display_name=_row_get(row, "display_name"),
         role=validate_user_role(str(raw_role)),
         tier=validate_user_tier(str(raw_tier)),
-        created_at=str(created_at) if created_at is not None else None,
+        created_at=_format_timestamp(_row_get(row, "created_at")),
         oauth_accounts=tuple(_oauth_account_from_row(acc) for acc in oauth_rows),
         has_password=bool(_row_get(row, "password_hash")),
     )
@@ -846,6 +861,7 @@ def _validate_book_fields(
     int | None,
     str | None,
     str | None,
+    str | None,
     CatalogSource,
     str | None,
 ]:
@@ -860,6 +876,7 @@ def _validate_book_fields(
     duration_minutes = validate_duration_minutes(book.duration_minutes)
     language = normalize_language(book.language)
     publisher = normalize_publisher(book.publisher)
+    cover_url = validate_cover_url(book.cover_url)
     source = validate_catalog_source(book.source)
     if book.created_by_user_id is None:
         created_by_user_id = None
@@ -876,6 +893,7 @@ def _validate_book_fields(
         duration_minutes,
         language,
         publisher,
+        cover_url,
         source,
         created_by_user_id,
     )
@@ -923,9 +941,7 @@ def _validate_user_book_fields(
     validated_status = validate_reading_status(status)
     validated_rating = validate_rating(rating)
     validated_rereads = validate_rereads(rereads)
-    if notes is not None and not isinstance(notes, str):
-        raise ValueError("Notes must be a string or None.")
-    clean_notes = notes.strip() or None if notes is not None else None
+    clean_notes = validate_notes(notes)
     validated_read_date = validate_read_date(read_date)
     return (
         clean_user_id,
@@ -955,28 +971,14 @@ def _validate_user_book_patch_fields(
     if not isinstance(rereads, _UnsetType):
         updates["rereads"] = validate_rereads(rereads)
     if not isinstance(notes, _UnsetType):
-        if notes is not None and not isinstance(notes, str):
-            raise ValueError("Notes must be a string or None.")
-        updates["notes"] = notes.strip() or None if notes is not None else None
+        updates["notes"] = validate_notes(notes)
     if not isinstance(read_date, _UnsetType):
         updates["read_date"] = validate_read_date(read_date)
     return clean_user_id, updates
 
 
 def _validate_edition_cover_url(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError("cover_url must be a string or None.")
-    cleaned = value.strip()
-    if not cleaned:
-        return None
-    if len(cleaned) > 2048:
-        raise ValueError("cover_url must be at most 2048 characters.")
-    parsed = urlsplit(cleaned)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        raise ValueError("cover_url must be an http:// or https:// URL.")
-    return cleaned
+    return validate_cover_url(value)
 
 
 def _validate_book_edition_patch_fields(
@@ -1047,13 +1049,22 @@ class SQLiteBookRepository:
             self.database_path,
             check_same_thread=check_same_thread,
         )
-        self._connection.row_factory = sqlite3.Row
-        self._connection.execute("PRAGMA foreign_keys = ON")
-        self._connection.execute("PRAGMA busy_timeout = 5000")
-        if self.database_path != ":memory:":
-            self._connection.execute("PRAGMA journal_mode = WAL")
-        self._connection.executescript(_SCHEMA)
-        self._migrate_schema_and_backfill()
+        try:
+            self._connection.row_factory = sqlite3.Row
+            self._connection.execute("PRAGMA foreign_keys = ON")
+            self._connection.execute("PRAGMA busy_timeout = 5000")
+            version_row = self._connection.execute("PRAGMA user_version").fetchone()
+            schema_version = int(version_row[0]) if version_row is not None else 0
+            if self.database_path == ":memory:" or schema_version < _SQLITE_SCHEMA_VERSION:
+                if self.database_path != ":memory:":
+                    self._connection.execute("PRAGMA journal_mode = WAL")
+                self._connection.executescript(_SCHEMA)
+                self._migrate_schema_and_backfill()
+                if self.database_path != ":memory:":
+                    self._connection.execute(f"PRAGMA user_version = {_SQLITE_SCHEMA_VERSION}")
+        except Exception:
+            self._connection.close()
+            raise
 
     def _ensure_user(self, user_id: str) -> str:
         clean_user_id = _validate_user_id(user_id)
@@ -1449,9 +1460,12 @@ class SQLiteBookRepository:
         external_key: str | None,
         literary_form: LiteraryForm | None = None,
         preserve_explicit_broad: bool = False,
+        private_to_user_id: str | None = None,
     ) -> int:
         clean_title = normalize_title(title)
-        clean_external_key = normalize_work_key(external_key)
+        clean_external_key = (
+            None if private_to_user_id is not None else normalize_work_key(external_key)
+        )
         clean_authors = normalize_authors(authors)
         clean_genres = _merge_genres(
             None,
@@ -1461,39 +1475,101 @@ class SQLiteBookRepository:
         clean_publish_date = normalize_publish_date(publish_date)
         match_key = build_work_match_key(clean_title, clean_authors)
 
-        if clean_external_key is not None:
-            existing = self._connection.execute(
-                f"{_WORK_SELECT} WHERE external_key = ?",
-                (clean_external_key,),
-            ).fetchone()
-            if existing is not None:
-                self._enrich_work_row(
-                    existing,
-                    authors=clean_authors,
-                    genres=clean_genres,
-                    publish_date=clean_publish_date,
-                    match_key=match_key,
-                    literary_form=literary_form,
-                    preserve_explicit_broad=preserve_explicit_broad,
-                )
-                return int(existing["id"])
+        if private_to_user_id is not None:
+            if match_key:
+                # 1. Prefer a work already visible to this user (shared or exclusively owned).
+                #    Only enrich if the work is exclusively owned by this user — never mutate
+                #    a shared work row from a private manual book!
+                existing = self._connection.execute(
+                    f"{_WORK_SELECT} "
+                    "WHERE match_key = ? "
+                    "AND ("
+                    "NOT EXISTS ("
+                    "SELECT 1 FROM books_catalog AS bc_any WHERE bc_any.work_id = works.id"
+                    ") "
+                    "OR EXISTS ("
+                    "SELECT 1 FROM books_catalog AS bc_vis "
+                    "WHERE bc_vis.work_id = works.id "
+                    "AND (bc_vis.created_by_user_id IS NULL OR bc_vis.created_by_user_id = ?)"
+                    ")"
+                    ") "
+                    "ORDER BY id ASC LIMIT 1",
+                    (match_key, private_to_user_id),
+                ).fetchone()
+                if existing is not None:
+                    has_shared_or_other = (
+                        self._connection.execute(
+                            """
+                            SELECT 1
+                            FROM books_catalog
+                            WHERE work_id = ?
+                              AND (
+                                  isbn IS NOT NULL
+                                  OR created_by_user_id IS NULL
+                                  OR created_by_user_id != ?
+                              )
+                            LIMIT 1
+                            """,
+                            (int(existing["id"]), private_to_user_id),
+                        ).fetchone()
+                        is not None
+                    )
+                    if not has_shared_or_other:
+                        self._enrich_work_row(
+                            existing,
+                            authors=clean_authors,
+                            genres=clean_genres,
+                            publish_date=clean_publish_date,
+                            literary_form=literary_form,
+                            preserve_explicit_broad=preserve_explicit_broad,
+                        )
+                    return int(existing["id"])
+        else:
+            if clean_external_key is not None:
+                existing = self._connection.execute(
+                    f"{_WORK_SELECT} WHERE external_key = ?",
+                    (clean_external_key,),
+                ).fetchone()
+                if existing is not None:
+                    self._enrich_work_row(
+                        existing,
+                        authors=clean_authors,
+                        genres=clean_genres,
+                        publish_date=clean_publish_date,
+                        match_key=match_key,
+                        literary_form=literary_form,
+                        preserve_explicit_broad=preserve_explicit_broad,
+                    )
+                    return int(existing["id"])
 
-        if match_key:
-            existing = self._connection.execute(
-                f"{_WORK_SELECT} WHERE match_key = ? ORDER BY id ASC LIMIT 1",
-                (match_key,),
-            ).fetchone()
-            if existing is not None:
-                self._enrich_work_row(
-                    existing,
-                    authors=clean_authors,
-                    genres=clean_genres,
-                    publish_date=clean_publish_date,
-                    external_key=clean_external_key if existing["external_key"] is None else None,
-                    literary_form=literary_form,
-                    preserve_explicit_broad=preserve_explicit_broad,
+            if match_key:
+                external_key_guard = (
+                    "AND external_key IS NULL " if clean_external_key is not None else ""
                 )
-                return int(existing["id"])
+                existing = self._connection.execute(
+                    f"{_WORK_SELECT} "
+                    f"WHERE match_key = ? {external_key_guard}"
+                    "AND NOT EXISTS ("
+                    "SELECT 1 FROM books_catalog AS bc_priv "
+                    "WHERE bc_priv.work_id = works.id "
+                    "AND bc_priv.isbn IS NULL AND bc_priv.created_by_user_id IS NOT NULL"
+                    ") "
+                    "ORDER BY id ASC LIMIT 1",
+                    (match_key,),
+                ).fetchone()
+                if existing is not None:
+                    self._enrich_work_row(
+                        existing,
+                        authors=clean_authors,
+                        genres=clean_genres,
+                        publish_date=clean_publish_date,
+                        external_key=(
+                            clean_external_key if existing["external_key"] is None else None
+                        ),
+                        literary_form=literary_form,
+                        preserve_explicit_broad=preserve_explicit_broad,
+                    )
+                    return int(existing["id"])
 
         cursor = self._connection.execute(
             """
@@ -1549,7 +1625,7 @@ class SQLiteBookRepository:
         self.close()
 
     def get_book_by_id(self, book_id: int) -> Book | None:
-        if isinstance(book_id, bool) or not isinstance(book_id, int) or book_id <= 0:
+        if not _is_positive_id(book_id):
             return None
         row = self._connection.execute(
             f"{_BOOK_SELECT} WHERE books_catalog.id = ?",
@@ -1577,6 +1653,7 @@ class SQLiteBookRepository:
             duration_minutes,
             language,
             publisher,
+            cover_url,
             source,
             created_by_user_id,
         ) = _validate_book_fields(book)
@@ -1595,6 +1672,11 @@ class SQLiteBookRepository:
                 if existing_row is not None:
                     return int(existing_row["id"])
 
+            private_owner = (
+                created_by_user_id
+                if canonical_isbn is None and created_by_user_id is not None
+                else None
+            )
             work_db_id = self._resolve_or_create_work(
                 title=book.title,
                 authors=book.authors,
@@ -1603,6 +1685,7 @@ class SQLiteBookRepository:
                 external_key=book.work_id,
                 literary_form=literary_form,
                 preserve_explicit_broad=(source == "manual"),
+                private_to_user_id=private_owner,
             )
 
             params = (
@@ -1617,7 +1700,7 @@ class SQLiteBookRepository:
                 duration_minutes,
                 language,
                 publisher,
-                book.cover_url,
+                cover_url,
                 source,
                 created_by_user_id,
             )
@@ -1659,6 +1742,8 @@ class SQLiteBookRepository:
             return int(cursor.lastrowid)
 
     def get_work_by_id(self, work_id: int) -> Work | None:
+        if not _is_positive_id(work_id):
+            return None
         row = self._connection.execute(
             f"{_WORK_SELECT} WHERE id = ?",
             (work_id,),
@@ -1749,6 +1834,8 @@ class SQLiteBookRepository:
     ) -> list[Book]:
         if tracked_only and user_id is None:
             raise ValueError("tracked_only requires user_id.")
+        if not _is_positive_id(work_id):
+            return []
         if user_id is not None:
             clean_user_id = _validate_user_id(user_id)
             scoped_select = _USER_BOOK_EDITION_SELECT.format(user_param="?")
@@ -1795,6 +1882,8 @@ class SQLiteBookRepository:
     def link_edition_to_work(self, isbn: str, target_work_id: int) -> None:
         if not validate_isbn(isbn):
             raise ValueError("Cannot link an invalid ISBN.")
+        if not _is_positive_id(target_work_id):
+            raise ValueError(f"Work {target_work_id} not found.")
 
         canonical_isbn = to_isbn13(isbn)
         with self._connection:
@@ -1853,6 +1942,10 @@ class SQLiteBookRepository:
             )
 
     def merge_works(self, source_work_id: int, target_work_id: int) -> Work:
+        if not _is_positive_id(source_work_id):
+            raise ValueError(f"Work {source_work_id} not found.")
+        if not _is_positive_id(target_work_id):
+            raise ValueError(f"Work {target_work_id} not found.")
         with self._connection:
             source = self._connection.execute(
                 f"{_WORK_SELECT} WHERE id = ?",
@@ -2283,6 +2376,24 @@ class SQLiteBookRepository:
             _row_get(owner_row, "isbn") is None
             and _row_get(owner_row, "created_by_user_id") == clean_user_id
         )
+        if is_private_manual and isolate_user_override and work_id is not None:
+            shared_work_row = self._connection.execute(
+                """
+                SELECT 1
+                FROM books_catalog
+                WHERE work_id = ?
+                  AND id != ?
+                  AND (
+                      isbn IS NOT NULL
+                      OR created_by_user_id IS NULL
+                      OR created_by_user_id != ?
+                  )
+                LIMIT 1
+                """,
+                (work_id, book_id, clean_user_id),
+            ).fetchone()
+            if shared_work_row is not None:
+                is_private_manual = False
         if isolate_user_override and not is_private_manual:
             with self._connection:
                 existing_override = self._connection.execute(
@@ -2460,6 +2571,39 @@ class SQLiteBookRepository:
         ).fetchone()
         return int(row["total"]) if row is not None else 0
 
+    def _cleanup_after_user_book_delete(
+        self,
+        *,
+        user_id: str,
+        book_id: int,
+        isbn: str | None,
+        work_id: int | None,
+        created_by_user_id: str | None,
+    ) -> None:
+        self._connection.execute(
+            "DELETE FROM user_book_overrides WHERE user_id = ? AND book_id = ?",
+            (user_id, book_id),
+        )
+        if isbn is None and created_by_user_id == user_id:
+            self._connection.execute(
+                """
+                DELETE FROM books_catalog
+                WHERE id = ?
+                  AND isbn IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM user_books WHERE book_id = ?)
+                """,
+                (book_id, book_id),
+            )
+            if work_id is not None:
+                self._connection.execute(
+                    """
+                    DELETE FROM works
+                    WHERE id = ?
+                      AND NOT EXISTS (SELECT 1 FROM books_catalog WHERE work_id = ?)
+                    """,
+                    (work_id, work_id),
+                )
+
     def delete_user_book(self, user_id: str, isbn: str) -> bool:
         clean_user_id = _validate_user_id(user_id)
         if not validate_isbn(isbn):
@@ -2467,15 +2611,36 @@ class SQLiteBookRepository:
 
         canonical_isbn = to_isbn13(isbn)
         with self._connection:
-            cursor = self._connection.execute(
+            target = self._connection.execute(
                 """
-                DELETE FROM user_books
-                WHERE user_id = ?
-                  AND book_id = (SELECT id FROM books_catalog WHERE isbn = ?)
+                SELECT user_books.id AS record_id,
+                       books_catalog.id AS book_id,
+                       books_catalog.isbn AS isbn,
+                       books_catalog.work_id AS work_id,
+                       books_catalog.created_by_user_id AS created_by_user_id
+                FROM user_books
+                JOIN books_catalog ON books_catalog.id = user_books.book_id
+                WHERE user_books.user_id = ?
+                  AND books_catalog.isbn = ?
                 """,
                 (clean_user_id, canonical_isbn),
+            ).fetchone()
+            if target is None:
+                return False
+            cursor = self._connection.execute(
+                "DELETE FROM user_books WHERE user_id = ? AND id = ?",
+                (clean_user_id, int(target["record_id"])),
             )
-        return cursor.rowcount > 0
+            if cursor.rowcount == 0:
+                return False
+            self._cleanup_after_user_book_delete(
+                user_id=clean_user_id,
+                book_id=int(target["book_id"]),
+                isbn=target["isbn"],
+                work_id=int(target["work_id"]) if target["work_id"] is not None else None,
+                created_by_user_id=target["created_by_user_id"],
+            )
+        return True
 
     def delete_user_book_by_id(self, user_id: str, record_id: int) -> bool:
         clean_user_id = _validate_user_id(user_id)
@@ -2483,6 +2648,21 @@ class SQLiteBookRepository:
             return False
 
         with self._connection:
+            target = self._connection.execute(
+                """
+                SELECT books_catalog.id AS book_id,
+                       books_catalog.isbn AS isbn,
+                       books_catalog.work_id AS work_id,
+                       books_catalog.created_by_user_id AS created_by_user_id
+                FROM user_books
+                JOIN books_catalog ON books_catalog.id = user_books.book_id
+                WHERE user_books.user_id = ?
+                  AND user_books.id = ?
+                """,
+                (clean_user_id, record_id),
+            ).fetchone()
+            if target is None:
+                return False
             cursor = self._connection.execute(
                 """
                 DELETE FROM user_books
@@ -2491,7 +2671,16 @@ class SQLiteBookRepository:
                 """,
                 (clean_user_id, record_id),
             )
-        return cursor.rowcount > 0
+            if cursor.rowcount == 0:
+                return False
+            self._cleanup_after_user_book_delete(
+                user_id=clean_user_id,
+                book_id=int(target["book_id"]),
+                isbn=target["isbn"],
+                work_id=int(target["work_id"]) if target["work_id"] is not None else None,
+                created_by_user_id=target["created_by_user_id"],
+            )
+        return True
 
     def query_user_books(
         self,
@@ -2642,9 +2831,9 @@ class SQLiteBookRepository:
                    works.match_key,
                    works.canonical_title,
                    works.authors,
-                   works.genres,
+                   COALESCE(MAX(ubo.genres), works.genres) AS genres,
                    works.first_publish_date,
-                   works.literary_form,
+                   COALESCE(MAX(ubo.literary_form), works.literary_form) AS literary_form,
                    (
                        SELECT COUNT(*)
                        FROM books_catalog AS bc_all
@@ -2659,6 +2848,8 @@ class SQLiteBookRepository:
             FROM user_books
             JOIN books_catalog ON books_catalog.id = user_books.book_id
             JOIN works ON works.id = books_catalog.work_id
+            LEFT JOIN user_book_overrides ubo
+                   ON ubo.user_id = user_books.user_id AND ubo.book_id = books_catalog.id
             WHERE user_books.user_id = ?
             GROUP BY works.id
             ORDER BY (MAX(user_books.rating) IS NULL) ASC,
@@ -2699,9 +2890,9 @@ class SQLiteBookRepository:
                    works.match_key,
                    works.canonical_title,
                    works.authors,
-                   works.genres,
+                   COALESCE(MAX(ubo.genres), works.genres) AS genres,
                    works.first_publish_date,
-                   works.literary_form,
+                   COALESCE(MAX(ubo.literary_form), works.literary_form) AS literary_form,
                    (
                        SELECT COUNT(*)
                        FROM books_catalog AS bc_all
@@ -2716,6 +2907,8 @@ class SQLiteBookRepository:
             FROM user_books
             JOIN books_catalog ON books_catalog.id = user_books.book_id
             JOIN works ON works.id = books_catalog.work_id
+            LEFT JOIN user_book_overrides ubo
+                   ON ubo.user_id = user_books.user_id AND ubo.book_id = books_catalog.id
             WHERE user_books.user_id = ?
             GROUP BY works.id
             ORDER BY (MAX(user_books.rating) IS NULL) ASC,
@@ -2822,7 +3015,11 @@ class SQLiteBookRepository:
 
                 title = normalized.title
                 authors = normalized.authors
-                genres = normalized.genres
+                genres = (
+                    normalize_genres(current_book.genres, preserve_explicit_broad=True)
+                    if current_book.source == "manual" and current_book.isbn is None
+                    else normalized.genres
+                )
                 publish_date = normalized.publish_date
                 literary_form = normalized.literary_form
                 book_format = normalized.format
@@ -2859,7 +3056,7 @@ class SQLiteBookRepository:
                         and normalized.duration_minutes is None
                         and isinstance(clean_fetched.page_count, int)
                         and not isinstance(clean_fetched.page_count, bool)
-                        and clean_fetched.page_count > 0
+                        and 1 <= clean_fetched.page_count <= MAX_PAGE_NUMBER
                     ):
                         page_count = clean_fetched.page_count
                         refreshed = True
@@ -2870,8 +3067,11 @@ class SQLiteBookRepository:
                         publisher = clean_fetched.publisher
                         refreshed = True
                     if cover_url is None and clean_fetched.cover_url is not None:
-                        cover_url = clean_fetched.cover_url
-                        refreshed = True
+                        try:
+                            cover_url = validate_cover_url(clean_fetched.cover_url)
+                            refreshed = cover_url is not None
+                        except ValueError:
+                            pass
                     if work_external_key is None and clean_fetched.work_id is not None:
                         work_external_key = clean_fetched.work_id
                         refreshed = True
@@ -2982,7 +3182,19 @@ class SQLiteBookRepository:
 
                 clean_title = normalize_title(work_row["canonical_title"])
                 clean_authors = normalize_authors(_decode_authors(work_row["authors"]))
-                clean_genres = _merge_genres(None, _decode_genres(work_row["genres"]))
+                has_private_manual_edition = (
+                    self._connection.execute(
+                        "SELECT 1 FROM books_catalog WHERE work_id = ? "
+                        "AND source = 'manual' AND isbn IS NULL LIMIT 1",
+                        (work_id,),
+                    ).fetchone()
+                    is not None
+                )
+                clean_genres = _merge_genres(
+                    None,
+                    _decode_genres(work_row["genres"]),
+                    preserve_explicit_broad=has_private_manual_edition,
+                )
                 clean_date = normalize_publish_date(work_row["first_publish_date"])
                 clean_external_key = normalize_work_key(work_row["external_key"])
                 clean_match_key = build_work_match_key(clean_title, clean_authors)
@@ -3072,17 +3284,34 @@ class SQLiteBookRepository:
                     )
                 works_updated += 1
 
-        match_groups: dict[str, list[int]] = {}
+        private_work_ids = {
+            int(row["work_id"])
+            for row in self._connection.execute(
+                """
+                SELECT DISTINCT work_id
+                FROM books_catalog
+                WHERE work_id IS NOT NULL
+                  AND isbn IS NULL
+                  AND created_by_user_id IS NOT NULL
+                """
+            ).fetchall()
+        }
+        match_groups: dict[str, list[Work]] = {}
         for work in self.list_works():
-            if work.match_key:
-                match_groups.setdefault(work.match_key, []).append(work.id)
-        for work_ids in match_groups.values():
-            if len(work_ids) < 2:
+            if work.match_key and work.id not in private_work_ids:
+                match_groups.setdefault(work.match_key, []).append(work)
+        for grouped_works in match_groups.values():
+            if len(grouped_works) < 2:
                 continue
-            ordered_ids = sorted(work_ids)
-            target_id = ordered_ids[0]
-            for source_id in ordered_ids[1:]:
-                self.merge_works(source_id, target_id)
+            distinct_ext_keys = {
+                w.external_key for w in grouped_works if w.external_key is not None
+            }
+            if len(distinct_ext_keys) > 1:
+                continue
+            ordered_works = sorted(grouped_works, key=lambda w: w.id)
+            target_id = ordered_works[0].id
+            for source_work in ordered_works[1:]:
+                self.merge_works(source_work.id, target_id)
                 works_merged += 1
 
         return CatalogNormalizationSummary(
@@ -3096,7 +3325,7 @@ class SQLiteBookRepository:
         )
 
     def search_by_title(self, query: str) -> list[Book]:
-        query = query.strip()
+        query = query.replace("\x00", "").strip()
         if not query:
             return []
 
@@ -3435,17 +3664,29 @@ class SQLiteBookRepository:
             current_tier = str(row["tier"])
             next_tier = "pro" if promote_to_pro and current_tier == "free" else current_tier
 
-            self._connection.execute(
-                """
-                UPDATE users
-                SET email = ?,
-                    display_name = ?,
-                    role = ?,
-                    tier = ?
-                WHERE id = ?
-                """,
-                (next_email, next_display_name, next_role, next_tier, clean_user_id),
-            )
+            try:
+                self._connection.execute(
+                    """
+                    UPDATE users
+                    SET email = ?,
+                        display_name = ?,
+                        role = ?,
+                        tier = ?
+                    WHERE id = ?
+                    """,
+                    (next_email, next_display_name, next_role, next_tier, clean_user_id),
+                )
+            except sqlite3.IntegrityError:
+                self._connection.execute(
+                    """
+                    UPDATE users
+                    SET display_name = ?,
+                        role = ?,
+                        tier = ?
+                    WHERE id = ?
+                    """,
+                    (next_display_name, next_role, next_tier, clean_user_id),
+                )
 
         updated = self.get_user_by_id(clean_user_id)
         if updated is None:
@@ -3514,15 +3755,26 @@ class SQLiteBookRepository:
                     raise OAuthAccountConflictError(
                         f"A different {valid_provider} account is already linked to your profile."
                     )
-                self._connection.execute(
-                    """
-                    INSERT INTO user_oauth_accounts (
-                        user_id, provider, provider_user_id, provider_email
+                try:
+                    self._connection.execute(
+                        """
+                        INSERT INTO user_oauth_accounts (
+                            user_id, provider, provider_user_id, provider_email
+                        )
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            clean_user_id,
+                            valid_provider,
+                            clean_provider_user_id,
+                            clean_provider_email,
+                        ),
                     )
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (clean_user_id, valid_provider, clean_provider_user_id, clean_provider_email),
-                )
+                except sqlite3.IntegrityError as exc:
+                    raise OAuthAccountConflictError(
+                        f"This {valid_provider} account could not be linked because it conflicts "
+                        "with an existing linked provider."
+                    ) from exc
 
         updated = self.get_user_by_id(clean_user_id)
         if updated is None:
@@ -3565,8 +3817,11 @@ class SQLiteBookRepository:
         return self.get_user_by_id(clean_user_id)
 
     def update_user_role(self, user_id: str, role: str) -> User | None:
-        clean_user_id = _validate_user_id(user_id)
         valid_role = validate_user_role(role)
+        try:
+            clean_user_id = _validate_user_id(user_id)
+        except ValueError:
+            return None
         with self._connection:
             cursor = self._connection.execute(
                 "UPDATE users SET role = ? WHERE id = ?",
@@ -3577,8 +3832,11 @@ class SQLiteBookRepository:
         return self.get_user_by_id(clean_user_id)
 
     def update_user_tier(self, user_id: str, tier: str) -> User | None:
-        clean_user_id = _validate_user_id(user_id)
         valid_tier = validate_user_tier(tier)
+        try:
+            clean_user_id = _validate_user_id(user_id)
+        except ValueError:
+            return None
         with self._connection:
             cursor = self._connection.execute(
                 "UPDATE users SET tier = ? WHERE id = ?",

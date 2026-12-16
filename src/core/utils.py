@@ -1,5 +1,8 @@
+_ISBN_DASH_TRANSLATION = str.maketrans("", "", "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212")
+
+
 def clean_isbn(raw_isbn: str) -> str:
-    return "".join(raw_isbn.split()).replace("-", "").upper()
+    return "".join(raw_isbn.split()).translate(_ISBN_DASH_TRANSLATION).upper()
 
 
 def _validate_isbn10(isbn: str) -> bool:
@@ -21,7 +24,7 @@ def _validate_isbn10(isbn: str) -> bool:
 
 def _validate_isbn13(isbn: str) -> bool:
     checksum13 = 0
-    if isbn.isascii() and isbn.isdigit():
+    if isbn.isascii() and isbn.isdigit() and isbn.startswith(("978", "979")):
         for i in range(13):
             if i % 2 == 0:
                 checksum13 += int(isbn[i]) * 1

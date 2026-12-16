@@ -584,3 +584,73 @@ def test_forgiving_streaks_rolling_weeks_and_active_books() -> None:
     adv_today = build_analytics_advanced(entries, sessions, today=date(2026, 5, 14))
     assert adv_today.session_activity.current_streak_days == 3
     assert adv_today.session_activity.read_today is True
+
+
+def test_reread_sessions_preserve_completed_fallback_and_cross_year_streak_invariant() -> None:
+    entries = [
+        AnalyticsEntry(
+            record_id=1,
+            status="completed",
+            rating=10,
+            rereads=1,
+            read_date="2024-06-10",
+            work_id=1,
+            work_title="Dune",
+            work_authors=["Frank Herbert"],
+            work_genres=["Science Fiction"],
+            work_literary_form="novel",
+            book_format="paperback",
+            page_count=400,
+            duration_minutes=None,
+            language="en",
+        ),
+        AnalyticsEntry(
+            record_id=2,
+            status="completed",
+            rating=8,
+            rereads=0,
+            read_date="2024-07-01",
+            work_id=1,
+            work_title="Dune",
+            work_authors=["Frank Herbert", "Brian Herbert"],
+            work_genres=["Classics"],
+            work_literary_form="novel",
+            book_format="audiobook",
+            page_count=400,  # audiobook must not contribute page_count fallback
+            duration_minutes=600,
+            language="en",
+        ),
+    ]
+    # Post-completion reread session in 2026 + cross-year live streak across 2025-12-30..2026-01-02
+    sessions = [
+        AnalyticsSession(1, 1, "2025-12-30", pages_read=20, current_page=20, duration_minutes=15),
+        AnalyticsSession(2, 1, "2025-12-31", pages_read=20, current_page=40, duration_minutes=15),
+        AnalyticsSession(3, 1, "2026-01-01", pages_read=25, current_page=65, duration_minutes=20),
+        AnalyticsSession(4, 1, "2026-01-02", pages_read=35, current_page=100, duration_minutes=25),
+    ]
+
+    ov_all = build_analytics_overview(entries, sessions)
+    # Historical 2024 completed 400 pages MUST NOT be erased by 2025/2026 reread sessions.
+    # Total pages = 400 (2024 completion) + 100 (reread sessions) = 500; audio pages ignored.
+    assert ov_all.kpis.total_pages_read == 500
+    assert ov_all.kpis.total_audio_minutes == 600
+    # Multi-edition work unions authors and genres across editions.
+    assert {g.name for g in ov_all.top_genres} == {"Science Fiction", "Classics"}
+    assert {a.name for a in ov_all.top_authors} == {"Frank Herbert", "Brian Herbert"}
+
+    # Year-filtered to 2026: live streak spanning Dec 30..Jan 2 is 4 days,
+    # and longest_streak_days must maintain longest >= current invariant!
+    adv_2026 = build_analytics_advanced(entries, sessions, year=2026, today=date(2026, 1, 2))
+    assert adv_2026.session_activity.current_streak_days == 4
+    assert (
+        adv_2026.session_activity.longest_streak_days
+        >= adv_2026.session_activity.current_streak_days
+    )
+
+    # Future-dated typo session does not hijack the rolling 12-week window anchor.
+    future_sessions = [
+        *sessions,
+        AnalyticsSession(5, 1, "2035-08-01", pages_read=10, current_page=110, duration_minutes=10),
+    ]
+    adv_future = build_analytics_advanced(entries, future_sessions, today=date(2026, 1, 2))
+    assert adv_future.weekly_session_pace[-1].period_start <= "2026-01-02"

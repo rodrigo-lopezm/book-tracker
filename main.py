@@ -1,5 +1,6 @@
 import logging
 import re
+from contextlib import ExitStack
 from dataclasses import dataclass
 
 from dotenv import load_dotenv
@@ -12,6 +13,7 @@ from src.core.providers import FallbackBookProvider
 from src.core.utils import validate_isbn
 from src.core.validators import (
     VALID_READING_STATUSES,
+    validate_notes,
     validate_rating,
     validate_read_date,
     validate_reading_status,
@@ -152,11 +154,16 @@ def prompt_user_book(existing: UserBook | None = None) -> ReadingRecordInput | N
             read_date = None
         else:
             read_date = validate_read_date(raw_read_date) if raw_read_date else default_read_date
+        if raw_notes == "-":
+            notes = None
+        elif raw_notes:
+            notes = validate_notes(raw_notes)
+        else:
+            notes = default_notes
     except ValueError as exc:
         print(f"Invalid reading record: {exc}")
         return None
 
-    notes = None if raw_notes == "-" else (raw_notes or default_notes)
     return ReadingRecordInput(
         status=status,
         rating=rating,
@@ -285,12 +292,15 @@ def main() -> None:
 
     try:
         repository = create_repository(resolve_database_url_from_env())
-    except ConfigurationError as exc:
+    except (ConfigurationError, OSError, RuntimeError) as exc:
         open_library.close()
         print(f"Database configuration error: {exc}")
         return
 
-    with open_library, GoogleBooksClient() as google_books, repository:
+    with ExitStack() as stack:
+        stack.enter_context(open_library)
+        stack.enter_context(repository)
+        google_books = stack.enter_context(GoogleBooksClient())
         fallback_provider = FallbackBookProvider([open_library, google_books])
         cached_provider = CachedBookProvider(fallback_provider, repository)
         run_cli(cached_provider, repository=repository)

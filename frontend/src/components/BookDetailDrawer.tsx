@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { BookTrackerApiClient } from "../api/client";
 import type {
@@ -34,6 +34,7 @@ export interface BookDetailDrawerProps {
   book: UserBookResponse | null;
   client?: BookTrackerApiClient;
   cloudMode?: boolean;
+  escapeDisabled?: boolean;
   sessionsRefreshKey?: number;
   onClose: () => void;
   onSave: (recordId: number, patch: PatchUserBookRequest) => Promise<void>;
@@ -110,6 +111,7 @@ export function BookDetailDrawer({
   book,
   client,
   cloudMode = false,
+  escapeDisabled = false,
   sessionsRefreshKey = 0,
   onClose,
   onSave,
@@ -132,9 +134,11 @@ export function BookDetailDrawer({
   // Reading sessions history state
   const [sessions, setSessions] = useState<ReadingSessionResponse[]>([]);
   const [sessionsProgress, setSessionsProgress] = useState<ReadingProgressResponse | null>(null);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [deletingSessionId, setDeletingSessionId] = useState<number | null>(null);
+  const prevBookRef = useRef<UserBookResponse | null>(null);
 
   // Edition attributes & cover URL editing state
   const [editingEdition, setEditingEdition] = useState(false);
@@ -170,21 +174,49 @@ export function BookDetailDrawer({
 
   useEffect(() => {
     if (!book) {
+      prevBookRef.current = null;
       return;
     }
-    setStatus(book.status);
-    setRating(book.rating);
-    setRereads(String(book.rereads));
-    setReadDate(book.read_date ?? "");
-    setNotes(book.notes ?? "");
-    setSaving(false);
-    setDeleting(false);
-    setConfirmingDelete(false);
-    setFormError(null);
-    setEditingEdition(false);
-    setSavingEdition(false);
-    resetEditionFields(book);
-  }, [book]);
+    const prev = prevBookRef.current;
+    prevBookRef.current = book;
+
+    if (!prev || prev.id !== book.id) {
+      setStatus(book.status);
+      setRating(book.rating);
+      setRereads(String(book.rereads));
+      setReadDate(book.read_date ?? "");
+      setNotes(book.notes ?? "");
+      setSaving(false);
+      setDeleting(false);
+      setConfirmingDelete(false);
+      setFormError(null);
+      setEditingEdition(false);
+      setSavingEdition(false);
+      resetEditionFields(book);
+      return;
+    }
+
+    // Same record refreshed (e.g. after logging a session or applying a community suggestion):
+    // sync only server-changed fields so unsaved local notes/edits are preserved.
+    if (book.status !== prev.status) {
+      setStatus(book.status);
+    }
+    if (book.rating !== prev.rating) {
+      setRating(book.rating);
+    }
+    if (book.rereads !== prev.rereads) {
+      setRereads(String(book.rereads));
+    }
+    if (book.read_date !== prev.read_date) {
+      setReadDate(book.read_date ?? "");
+    }
+    if (book.notes !== prev.notes) {
+      setNotes(book.notes ?? "");
+    }
+    if (!editingEdition) {
+      resetEditionFields(book);
+    }
+  }, [book, editingEdition]);
 
   const currentBookId = book?.id ?? null;
 
@@ -192,11 +224,13 @@ export function BookDetailDrawer({
     if (currentBookId === null || !client) {
       setSessions([]);
       setSessionsProgress(null);
+      setSessionsLoaded(false);
       setSessionsLoading(false);
       setSessionsError(null);
       return;
     }
     const controller = new AbortController();
+    setSessionsLoaded(false);
     setSessionsLoading(true);
     setSessionsError(null);
     client
@@ -210,6 +244,7 @@ export function BookDetailDrawer({
           : [];
         setSessions(validItems);
         setSessionsProgress(res.progress && res.progress.session_count > 0 ? res.progress : null);
+        setSessionsLoaded(true);
         setSessionsLoading(false);
       })
       .catch((err) => {
@@ -221,6 +256,17 @@ export function BookDetailDrawer({
       });
     return () => controller.abort();
   }, [currentBookId, client, sessionsRefreshKey]);
+
+  const editionConsensusFingerprint = book
+    ? [
+        book.book.format ?? "",
+        book.book.literary_form ?? "",
+        book.book.language ?? "",
+        book.book.page_count ?? "",
+        book.book.duration_minutes ?? "",
+        (book.book.genres ?? []).join("|"),
+      ].join("::")
+    : "";
 
   useEffect(() => {
     if (currentBookId === null || !client || !cloudMode) {
@@ -241,10 +287,10 @@ export function BookDetailDrawer({
         }
       });
     return () => controller.abort();
-  }, [currentBookId, client, cloudMode, book?.book]);
+  }, [currentBookId, client, cloudMode, editionConsensusFingerprint]);
 
   useEffect(() => {
-    if (!book) {
+    if (!book || escapeDisabled) {
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -254,7 +300,7 @@ export function BookDetailDrawer({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [book, onClose, saving, savingEdition, deleting]);
+  }, [book, escapeDisabled, onClose, saving, savingEdition, deleting]);
 
   if (!book) {
     return null;
@@ -300,7 +346,7 @@ export function BookDetailDrawer({
   };
   const showPagesInput = editionFormat !== "audiobook";
   const showDurationInput = editionFormat === "" || editionFormat === "audiobook";
-  const effectiveProgress = sessionsProgress ?? book.progress ?? null;
+  const effectiveProgress = sessionsLoaded ? sessionsProgress : (book.progress ?? null);
 
   const handleDeleteSession = async (sessionId: number) => {
     if (!client) {
@@ -313,6 +359,7 @@ export function BookDetailDrawer({
       const refreshed = await client.listReadingSessions(recordId);
       setSessions(refreshed.items);
       setSessionsProgress(refreshed.progress.session_count > 0 ? refreshed.progress : null);
+      setSessionsLoaded(true);
       await onSessionDeleted?.(recordId);
     } catch (err) {
       setSessionsError(err instanceof Error ? err.message : "Could not delete reading session.");
@@ -367,20 +414,56 @@ export function BookDetailDrawer({
     const trimmedPublisher = editionPublisher.trim();
     const trimmedPublishDate = editionPublishDate.trim();
 
+    const nextFormat: BookFormat | null = editionFormat || null;
+    const nextLanguage: string | null = trimmedLanguage || null;
+    const nextPublisher: string | null = trimmedPublisher || null;
+    const nextPublishDate: string | null = trimmedPublishDate || null;
+    const nextLiteraryForm: LiteraryForm | null = editionLiteraryForm || null;
+    const nextGenres: string[] | null = editionGenres.length > 0 ? editionGenres : null;
+    const nextCoverUrl: string | null = trimmedCover || null;
+
+    const patch: PatchBookEditionRequest = {};
+    if (nextFormat !== book.book.format) {
+      patch.format = nextFormat;
+    }
+    if (nextLanguage !== book.book.language) {
+      patch.language = nextLanguage;
+    }
+    if (parsedPages !== book.book.page_count) {
+      patch.page_count = parsedPages;
+    }
+    if (parsedDuration !== book.book.duration_minutes) {
+      patch.duration_minutes = parsedDuration;
+    }
+    if (nextPublisher !== book.book.publisher) {
+      patch.publisher = nextPublisher;
+    }
+    if (nextPublishDate !== book.book.publish_date) {
+      patch.publish_date = nextPublishDate;
+    }
+    if (nextLiteraryForm !== book.book.literary_form) {
+      patch.literary_form = nextLiteraryForm;
+    }
+    const existingGenres = book.book.genres ?? [];
+    const genresChanged =
+      (nextGenres ?? []).length !== existingGenres.length ||
+      (nextGenres ?? []).some((g, idx) => g !== existingGenres[idx]);
+    if (genresChanged) {
+      patch.genres = nextGenres;
+    }
+    if (nextCoverUrl !== book.book.cover_url) {
+      patch.cover_url = nextCoverUrl;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      setEditingEdition(false);
+      return;
+    }
+
     setSavingEdition(true);
     setEditionError(null);
     try {
-      await onSaveEdition(recordId, {
-        format: editionFormat || null,
-        language: trimmedLanguage || null,
-        page_count: parsedPages,
-        duration_minutes: parsedDuration,
-        publisher: trimmedPublisher || null,
-        publish_date: trimmedPublishDate || null,
-        literary_form: editionLiteraryForm || null,
-        genres: editionGenres.length > 0 ? editionGenres : null,
-        cover_url: trimmedCover || null,
-      });
+      await onSaveEdition(recordId, patch);
       setEditingEdition(false);
     } catch (err) {
       setEditionError(err instanceof Error ? err.message : "Could not save edition details.");
@@ -663,6 +746,12 @@ export function BookDetailDrawer({
                 aria-label="Edit edition attributes"
                 className="flex flex-col gap-gutter-sm"
               >
+                {cloudMode && (
+                  <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Edits are saved as personal overrides for your library.
+                  </p>
+                )}
+
                 {editionError && (
                   <div
                     role="alert"
@@ -1192,7 +1281,7 @@ export function BookDetailDrawer({
                   htmlFor="drawer-read-date"
                   className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant"
                 >
-                  Read date (YYYY-MM-DD)
+                  Read date (YYYY, YYYY-MM, or YYYY-MM-DD)
                 </label>
                 <input
                   id="drawer-read-date"

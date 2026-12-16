@@ -12,7 +12,7 @@ This skill is **mandatory every time a milestone in `docs/PLAN.md` is finished**
 
 * **Constructive Skepticism:** Do not assume existing code or prior architectural decisions are optimal just because tests pass. Question assumptions, data contracts, and edge cases objectively.
 * **Read-Only by Default:** Never silently rewrite the codebase during an audit. Produce a structured, prioritized diagnostic report first, and ask the user which findings they want to act on.
-* **Roadmap-Aware (Without Over-Engineering):** Evaluate current code against upcoming milestones in `docs/PLAN.md` (frontend UI, multi-user Argon2/JWT auth, analytics, cloud quotas, GDPR, deployment), flagging design choices that will cause painful rewrites later—while still respecting **Pacing & Simplicity First** for the current milestone.
+* **Roadmap-Aware (Without Over-Engineering):** Evaluate current code against the full architecture and roadmap in `docs/PLAN.md` (decoupled React/Vite frontend, opt-in OAuth 2.0 + PKCE multi-user auth, reading sessions & analytics, `OFFICIAL_CLOUD_MODE` quotas/overrides/consensus, Spain/EU GDPR/ARCO, and self-hosting/cloud deployment), flagging design choices that create operational risk or painful rewrites—while still respecting **Pacing & Simplicity First**.
 * **Evidence-Based Findings:** Every issue must cite exact file paths, function names, or line ranges, and explain *how* it can fail in practice.
 
 ---
@@ -27,7 +27,7 @@ Inspect the repository systematically across all five dimensions:
 * **Secret Leakage:** Scan tracked files, logs, tests, and error messages for hardcoded emails (`USER_AGENT`), API keys, tokens, or local paths. Verify `.env`, `data/*.db`, and caches are excluded in both `.gitignore` and `.aiignore`.
 * **Input Validation & Injection:** Verify that untrusted user inputs (ISBNs, CLI strings, API query parameters, payloads) are strictly validated (`validate_isbn`, `src/core/validators.py`, Pydantic schemas) before hitting network clients or databases. Flag any string interpolation in SQL or shell commands.
 * **Network & External API Safety:** Check `httpx` clients (`src/infrastructure/`) and FastAPI endpoints (`src/api/`) for missing timeouts, unbounded redirects, missing `User-Agent` enforcement, permissive CORS, missing rate limits/security headers, or raw exception/stack-trace leaks to end users.
-* **Future Auth & GDPR Readiness:** Check whether current models and schemas cleanly separate shared catalog data (`works`, `books_catalog`) from private user data (`user_books`) so future multi-user isolation, Argon2 auth, and GDPR account deletion/export will not require breaking schema migrations.
+* **Multi-Tenant Isolation, Auth & GDPR Readiness:** Check whether shared catalog data (`works`, `books_catalog`) is strictly isolated from private user data (`users`, `user_oauth_accounts`, `user_books`, `reading_sessions`, `user_book_overrides`, and private ISBN-less manual books) so multi-user OAuth 2.0 + PKCE sessions, `OFFICIAL_CLOUD_MODE` overrides/consensus, and GDPR export/rectification/erasure (`GET/PATCH/DELETE /api/auth/me*`) preserve strict cross-tenant isolation and cascade integrity.
 
 ### Pillar 2: Logic Bugs, Edge Cases & Silent Failures
 
@@ -37,14 +37,14 @@ Inspect the repository systematically across all five dimensions:
 
 ### Pillar 3: Unexpected Behavioral Regressions & Documentation Drift
 
-* **Contract & Documentation Drift:** Compare actual behavior in `main.py`, `src/`, and `tests/` against `AGENTS.md`, `docs/PLAN.md`, `README.md`, `docs/guides/`, and `skills/`. Flag undocumented behavior changes, missing entries in the `AGENTS.md` repository map, mismatched CLI/API contracts, or stale documentation.
+* **Contract & Documentation Drift:** Compare actual behavior in `main.py`, `src/`, `frontend/`, `scripts/`, deployment manifests (`Dockerfile`, `docker-compose.yml`, `render.yaml`, `fly.toml`, `frontend/nginx.conf`, `vercel.json`, `netlify.toml`), and `tests/` against `AGENTS.md`, `docs/PLAN.md`, `README.md`, `docs/LEGAL_GDPR.md`, `docs/guides/`, and `skills/`. Flag undocumented behavior changes, missing entries in the `AGENTS.md` repository map, mismatched CLI/API contracts, or stale documentation.
 * **Test Blind Spots:** Inspect `tests/` for missing edge-case coverage, brittle assertions, accidental live network calls during `pytest`, or functions that appear tested on the surface but skip failure branches.
 * **Environment & Tooling Consistency:** Verify `pyproject.toml`, `uv.lock`, Ruff rules, and `skills/verify-and-build/scripts/agent_check.py` remain aligned with actual imports and module paths.
 
 ### Pillar 4: Architectural Consistency & Questioning Past Decisions
 
 * **Boundary Violations:** Ensure `main.py` stays thin (no HTTP/parsing/DB logic), `src/core/` has zero dependencies on `src/infrastructure/`, `src/api/`, or external I/O libraries, and `BookProvider` / `BookRepository` interfaces accurately reflect what callers need.
-* **Data Model Critique (`src/core/models.py`):** Challenge current `Book`, `UserBook`, `Work`, and `WorkRanking` fields and types:
+* **Data Model Critique (`src/core/models.py`):** Challenge current `User`, `OAuthAccount`, `EditionOverride`, `UserDataExport`, `Book`, `UserBook`, `Work`, `WorkRanking`, `ReadingSession`, and `ReadingProgress` fields and types:
   * Are mutable defaults avoided?
   * Are works vs. editions and ISBN-10 vs. ISBN-13 canonicalization consistent across SQLite and PostgreSQL?
   * Do repository contracts preserve parity across backends?
@@ -52,7 +52,7 @@ Inspect the repository systematically across all five dimensions:
 
 ### Pillar 5: Future Roadmap Friction (`docs/PLAN.md`)
 
-* **Active & Upcoming Milestones:** Evaluate how cleanly the current architecture supports the next milestones in `docs/PLAN.md` (e.g., decoupled frontend consumption, pagination/filtering contracts, Argon2 + JWT/OAuth user scoping, analytics queries, `OFFICIAL_CLOUD_MODE` quotas, and Spain/EU GDPR compliance).
+* **Production & Future Evolution:** Evaluate how cleanly the current architecture supports self-hosted single-user operation (`AUTH_ENABLED=false`, `OFFICIAL_CLOUD_MODE=false`) alongside hosted cloud operation (React/Vite SPA, PostgreSQL parity, OAuth 2.0 + PKCE user scoping, reading sessions & analytics, `OFFICIAL_CLOUD_MODE` quotas/consensus, Spain/EU GDPR compliance, and multi-worker scaling).
 * **Portability & Blocking Assumptions:** Check for SQLite-specific assumptions, global mutable state, or tight coupling that would hinder cloud PostgreSQL, multi-user isolation, or Docker self-hosting.
 
 ---

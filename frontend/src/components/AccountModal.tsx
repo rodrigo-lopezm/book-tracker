@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { safeHttpUrl } from "../config";
 import type { AuthUserResponse, CloudStatusResponse, OAuthProvider } from "../types/api";
-import { isValidHttpUrl } from "../utils/isbn";
 
 const PROVIDER_LABELS: Record<OAuthProvider, string> = {
   github: "GitHub",
@@ -53,6 +53,8 @@ export function AccountModal({
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const isBusy =
+    busyProvider !== null || signingOut || savingName || exportingData || deletingAccount;
 
   useEffect(() => {
     if (!open) {
@@ -64,17 +66,19 @@ export function AccountModal({
     }
     setNameInput(user?.display_name ?? "");
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isBusy) {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose, user?.display_name]);
+  }, [open, isBusy, onClose, user?.display_name]);
 
   if (!open || !user) {
     return null;
   }
+
+  const safeSupporterUrl = safeHttpUrl(cloudStatus?.supporter_url);
 
   const linkedByProvider = new Map(user.oauth_accounts.map((acc) => [acc.provider, acc]));
   const totalAuthMethods = user.oauth_accounts.length + (user.has_password ? 1 : 0);
@@ -161,7 +165,7 @@ export function AccountModal({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-gutter-md bg-black/50 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
+        if (event.target === event.currentTarget && !isBusy) {
           onClose();
         }
       }}
@@ -187,9 +191,10 @@ export function AccountModal({
           </div>
           <button
             type="button"
+            disabled={isBusy}
             onClick={onClose}
             aria-label="Close account settings"
-            className="w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-state-change"
+            className="w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high disabled:opacity-40 transition-colors duration-state-change"
           >
             <span aria-hidden="true" className="material-symbols-outlined text-[20px]">
               close
@@ -221,11 +226,12 @@ export function AccountModal({
             <div className="pt-gutter-xs">
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={() => {
                   setNameInput(user.display_name ?? "");
                   setEditingName(true);
                 }}
-                className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
+                className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline disabled:opacity-40"
               >
                 Edit display name
               </button>
@@ -290,12 +296,10 @@ export function AccountModal({
                 ? "Thank you for supporting Leafline! Unlimited cloud storage and Advanced Reading Insights are active on your account."
                 : "Library tracking, reading sessions, and Core Analytics are always free. Voluntary supporters unlock unlimited cloud storage and Advanced Reading Insights."}
             </p>
-            {!cloudStatus.advanced_analytics_enabled &&
-              cloudStatus.supporter_url &&
-              isValidHttpUrl(cloudStatus.supporter_url) && (
+            {!cloudStatus.advanced_analytics_enabled && safeSupporterUrl && (
               <div className="pt-gutter-xs">
                 <a
-                  href={cloudStatus.supporter_url}
+                  href={safeSupporterUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-light-primary dark:text-dark-primary hover:underline font-label text-label-md"
@@ -350,7 +354,7 @@ export function AccountModal({
                   {linked ? (
                     <button
                       type="button"
-                      disabled={isOnlyMethod || busyProvider !== null}
+                      disabled={isOnlyMethod || isBusy}
                       title={
                         isOnlyMethod
                           ? "Link another provider before unlinking your only sign-in method."
@@ -391,8 +395,9 @@ export function AccountModal({
               {onOpenPrivacy && (
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={onOpenPrivacy}
-                  className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
+                  className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline disabled:opacity-40"
                 >
                   Privacy &amp; cookies policy
                 </button>
@@ -417,7 +422,7 @@ export function AccountModal({
               {onDeleteAccount && !confirmingDelete && (
                 <button
                   type="button"
-                  disabled={deletingAccount}
+                  disabled={isBusy}
                   onClick={() => setConfirmingDelete(true)}
                   className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-xs rounded-full border border-light-error/70 dark:border-dark-error/70 text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container font-label text-label-md disabled:opacity-50 transition-colors duration-state-change"
                 >
@@ -480,7 +485,7 @@ export function AccountModal({
         <div className="flex items-center justify-between pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
           <button
             type="button"
-            disabled={signingOut}
+            disabled={isBusy}
             onClick={() => void handleLogoutClick()}
             className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full border border-light-error dark:border-dark-error text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container font-label text-label-md disabled:opacity-50 transition-colors duration-state-change"
           >
@@ -492,8 +497,9 @@ export function AccountModal({
 
           <button
             type="button"
+            disabled={isBusy}
             onClick={onClose}
-            className="px-gutter-lg py-gutter-sm rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:opacity-90 transition-opacity duration-state-change"
+            className="px-gutter-lg py-gutter-sm rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:opacity-90 disabled:opacity-40 transition-opacity duration-state-change"
           >
             Done
           </button>

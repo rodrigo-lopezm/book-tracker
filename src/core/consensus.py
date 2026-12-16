@@ -79,7 +79,11 @@ def _median_consensus(
     if total < quorum:
         return None
     median_val = int(round(statistics.median(values)))
-    return median_val, total, total
+    tolerance = max(5, int(round(median_val * 0.05)))
+    cluster_count = sum(1 for val in values if abs(val - median_val) <= tolerance)
+    if cluster_count < quorum or cluster_count * 2 <= total:
+        return None
+    return median_val, cluster_count, total
 
 
 def compute_community_suggestions(
@@ -98,8 +102,9 @@ def compute_community_suggestions(
 
     deduped_by_user: dict[str, EditionOverride] = {}
     for override in overrides:
-        if override.user_id:
-            deduped_by_user[override.user_id] = override
+        clean_uid = override.user_id.strip() if isinstance(override.user_id, str) else ""
+        if clean_uid:
+            deduped_by_user[clean_uid] = override
     unique_overrides = list(deduped_by_user.values())
 
     if len(unique_overrides) < quorum:
@@ -118,7 +123,11 @@ def compute_community_suggestions(
             if valid_fmt is not None:
                 format_votes.append(valid_fmt)
     fmt_consensus = _categorical_consensus(format_votes, quorum=quorum)
-    if fmt_consensus is not None and fmt_consensus[0] != current_book.format:
+    try:
+        current_format = validate_book_format(current_book.format)
+    except ValueError:
+        current_format = None
+    if fmt_consensus is not None and fmt_consensus[0] != current_format:
         suggestions.append(
             CommunityFieldSuggestion(
                 field="format",
@@ -139,7 +148,11 @@ def compute_community_suggestions(
             if valid_form is not None:
                 form_votes.append(valid_form)
     form_consensus = _categorical_consensus(form_votes, quorum=quorum)
-    if form_consensus is not None and form_consensus[0] != current_book.literary_form:
+    try:
+        current_literary_form = validate_literary_form(current_book.literary_form)
+    except ValueError:
+        current_literary_form = None
+    if form_consensus is not None and form_consensus[0] != current_literary_form:
         suggestions.append(
             CommunityFieldSuggestion(
                 field="literary_form",
@@ -168,13 +181,16 @@ def compute_community_suggestions(
             )
         )
 
-    # 4. Canonical genres (each tag endorsed by >= quorum AND strict majority of genre voters)
+    # 4. Canonical genres (exclude fallback-coerced "Other" unless explicitly submitted)
     genre_ballots: list[set[str]] = []
     for ov in unique_overrides:
         if ov.genres is not None:
+            raw_lower = {g.strip().lower() for g in ov.genres if isinstance(g, str)}
+            explicit_other = "other" in raw_lower
             canonical = normalize_genres(list(ov.genres), preserve_explicit_broad=True)
-            if canonical:
-                genre_ballots.append(set(canonical))
+            filtered = [g for g in canonical if g != "Other" or explicit_other]
+            if filtered:
+                genre_ballots.append(set(filtered))
     if len(genre_ballots) >= quorum:
         total_genre_votes = len(genre_ballots)
         tag_counts: Counter[str] = Counter()

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, BookTrackerApiClient } from "../api/client";
+import { safeHttpUrl } from "../config";
 import type {
   AnalyticsAdvancedResponse,
   AnalyticsOverviewResponse,
@@ -18,7 +19,6 @@ import {
   formatSessionDate,
   formatStarValue,
 } from "../utils/formatters";
-import { isValidHttpUrl } from "../utils/isbn";
 import {
   HorizontalRankList,
   SegmentedStatusBar,
@@ -100,6 +100,14 @@ function formatLanguageLabel(raw: string): string {
     return "Unspecified";
   }
   return raw.toUpperCase();
+}
+
+function getLocalTodayIsoDate(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function formatError(err: unknown): string {
@@ -186,12 +194,14 @@ export function AnalyticsView({
 
         const [ov, advResult] = await Promise.all([
           client.getAnalyticsOverview(params, signal),
-          client.getAnalyticsAdvanced(params, signal).catch((advErr) => {
-            if (advErr instanceof ApiError && advErr.status === 403) {
-              return null;
-            }
-            throw advErr;
-          }),
+          client
+            .getAnalyticsAdvanced({ ...params, today: getLocalTodayIsoDate() }, signal)
+            .catch((advErr) => {
+              if (advErr instanceof ApiError && advErr.status === 403) {
+                return null;
+              }
+              throw advErr;
+            }),
         ]);
         if (signal.aborted) {
           return;
@@ -222,6 +232,7 @@ export function AnalyticsView({
     return () => controller.abort();
   }, [loadAnalytics, refreshKey, reloadTick]);
 
+  const safeSupporterUrl = safeHttpUrl(cloudStatus?.supporter_url);
   const availableYears = overview?.available_years ?? advanced?.available_years ?? [];
   const isEmptyLibrary =
     !loading &&
@@ -1052,9 +1063,9 @@ export function AnalyticsView({
                     </p>
                   ) : (
                     <ul className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-                      {advanced.reread_highlights.map((item) => (
+                      {advanced.reread_highlights.map((item, idx) => (
                         <li
-                          key={`${item.work_id ?? item.title}`}
+                          key={`${item.work_id ?? item.title}-${idx}`}
                           className="py-gutter-sm first:pt-0 last:pb-0 flex items-center justify-between gap-gutter-md"
                         >
                           <div className="min-w-0">
@@ -1135,10 +1146,10 @@ export function AnalyticsView({
                 weekly &amp; monthly session pace charts, format &amp; language breakdowns, and
                 unlimited cloud storage—or you can self-host Leafline for free with zero limits.
               </p>
-              {cloudStatus?.supporter_url && isValidHttpUrl(cloudStatus.supporter_url) && (
+              {safeSupporterUrl && (
                 <div className="pt-gutter-xs">
                   <a
-                    href={cloudStatus.supporter_url}
+                    href={safeSupporterUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-xs rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container font-label text-label-md transition-colors duration-state-change"

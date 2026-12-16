@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlsplit
 
 from src.core.models import (
     BookFormat,
@@ -158,6 +159,11 @@ def validate_book_format(book_format: str | None) -> BookFormat | None:
 
 MAX_PAGE_NUMBER = 100_000
 MAX_DURATION_MINUTES = 1_000_000
+MAX_REREADS = 10_000
+MAX_DB_ID = 2_147_483_647
+MAX_PAGE_OFFSET = 1_000_000
+MAX_NOTES_LENGTH = 10_000
+MAX_COVER_URL_LENGTH = 2_048
 
 
 def validate_page_count(page_count: int | None) -> int | None:
@@ -280,9 +286,43 @@ def validate_rating(rating: int | None) -> int | None:
 
 
 def validate_rereads(rereads: int) -> int:
-    if isinstance(rereads, bool) or not isinstance(rereads, int) or rereads < 0:
-        raise ValueError("Rereads must be a non-negative integer.")
+    if (
+        isinstance(rereads, bool)
+        or not isinstance(rereads, int)
+        or rereads < 0
+        or rereads > MAX_REREADS
+    ):
+        raise ValueError(f"Rereads must be a non-negative integer (at most {MAX_REREADS:,}).")
     return rereads
+
+
+def validate_notes(notes: str | None) -> str | None:
+    if notes is None:
+        return None
+    if not isinstance(notes, str):
+        raise ValueError("Notes must be a string or None.")
+    cleaned = notes.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_NOTES_LENGTH:
+        raise ValueError(f"Notes must be at most {MAX_NOTES_LENGTH:,} characters.")
+    return cleaned
+
+
+def validate_cover_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("cover_url must be a string or None.")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_COVER_URL_LENGTH:
+        raise ValueError(f"cover_url must be at most {MAX_COVER_URL_LENGTH} characters.")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("cover_url must be an http:// or https:// URL.")
+    return cleaned
 
 
 def validate_read_date(read_date: str | None) -> str | None:
@@ -305,7 +345,9 @@ def validate_read_date(read_date: str | None) -> str | None:
 
 MAX_SESSION_CHAPTER_LENGTH = 200
 MAX_SESSION_NOTES_LENGTH = 4_000
-_ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+MIN_SESSION_YEAR = 1900
+MAX_SESSION_YEAR = 2999
+_ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
 
 
 def validate_session_date(session_date: str) -> str:
@@ -322,6 +364,10 @@ def validate_session_date(session_date: str) -> str:
         raise ValueError(
             f"Invalid calendar session date {session_date!r}; expected YYYY-MM-DD."
         ) from exc
+    if not (MIN_SESSION_YEAR <= parsed.year <= MAX_SESSION_YEAR):
+        raise ValueError(
+            f"Session date year must be between {MIN_SESSION_YEAR} and {MAX_SESSION_YEAR}."
+        )
     return parsed.isoformat()
 
 

@@ -85,7 +85,7 @@ You must enable at least one provider when `AUTH_ENABLED="true"` (enabling both 
    * `FRONTEND_URL` — e.g., `https://books.example.com`
    * `PUBLIC_API_URL` — e.g., `https://api.books.example.com` (or `https://leafline-api.onrender.com`)
    * `CORS_ALLOWED_ORIGINS` — exact frontend origin (e.g., `https://books.example.com`; never `*`)
-   * `COOKIE_SAMESITE` — `lax` (same parent domain) or `none` (split domains)
+   * `COOKIE_SAMESITE` — prompted (`sync: false`): set to `lax` (same parent domain) or `none` (split domains, requires `COOKIE_SECURE=true`)
    * `ADMIN_EMAILS` — comma-separated verified operator email(s)
    * `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` and/or `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`
    * Optional: `GOOGLE_BOOKS_API_KEY`, `SUPPORTER_EMAILS`, `CLOUD_SUPPORTER_URL`
@@ -121,13 +121,13 @@ All fonts and Material Symbols icons are bundled locally via `@fontsource/*`, so
 
 ### Option A: Vercel (`frontend/vercel.json`)
 1. Import the repository in **Vercel** and set **Root Directory** to `frontend`.
-2. Vercel automatically reads [`frontend/vercel.json`](../../frontend/vercel.json) (Vite build, SPA rewrite, HSTS/XFO/CSP-friendly security headers, immutable asset caching).
+2. Vercel automatically reads [`frontend/vercel.json`](../../frontend/vercel.json) (Vite build, SPA rewrite, strict `Content-Security-Policy` + HSTS/XFO security headers, immutable asset caching).
 3. Add build environment variable:
    * `VITE_API_BASE_URL` = `https://api.books.example.com` (exact backend origin, no trailing slash)
 4. Deploy!
 
 ### Option B: Netlify (`frontend/netlify.toml`)
-1. Import the repository in **Netlify**, set **Base directory** to `frontend` (reads [`frontend/netlify.toml`](../../frontend/netlify.toml)).
+1. Import the repository in **Netlify**, set **Base directory** to `frontend` (reads [`frontend/netlify.toml`](../../frontend/netlify.toml), including SPA fallback and strict `Content-Security-Policy` + security headers).
 2. Add environment variable `VITE_API_BASE_URL` = `https://api.books.example.com`.
 3. Deploy!
 

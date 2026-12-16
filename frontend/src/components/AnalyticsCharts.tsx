@@ -159,7 +159,9 @@ export function HorizontalRankList({
     <ul className="flex flex-col gap-gutter-sm">
       {rows.map((row) => {
         const pct =
-          row.maxValue > 0 ? Math.min(100, Math.max(4, Math.round((row.value / row.maxValue) * 100))) : 0;
+          row.value > 0 && row.maxValue > 0
+            ? Math.min(100, Math.max(4, Math.round((row.value / row.maxValue) * 100)))
+            : 0;
         return (
           <li key={row.key} className="flex flex-col gap-1">
             <div className="flex items-baseline justify-between gap-gutter-sm">

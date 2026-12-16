@@ -2,6 +2,7 @@ import logging
 import os
 from types import TracebackType
 from typing import Any, Self
+from urllib.parse import urlsplit
 
 import httpx
 from dotenv import load_dotenv
@@ -10,6 +11,7 @@ import src.core.utils as utils
 from src.core.interfaces import BookProvider
 from src.core.models import Book
 from src.core.normalizers import normalize_book
+from src.core.validators import MAX_PAGE_NUMBER
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -73,9 +75,11 @@ def _extract_cover_url(volume_info: dict[str, Any]) -> str | None:
         raw_url = image_links.get(key)
         if isinstance(raw_url, str) and raw_url.strip():
             url = raw_url.strip()
-            if url.startswith("http://"):
-                return f"https://{url.removeprefix('http://')}"
-            return url
+            if url.lower().startswith("http://"):
+                url = f"https://{url[7:]}"
+            parsed = urlsplit(url)
+            if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
+                return url
     return None
 
 
@@ -95,7 +99,7 @@ class GoogleBooksClient(BookProvider):
         self.client = client or httpx.Client(
             base_url=self.BASE_URL,
             headers={"Accept": "application/json"},
-            follow_redirects=True,
+            follow_redirects=False,
             timeout=10.0,
         )
 
@@ -192,7 +196,9 @@ class GoogleBooksClient(BookProvider):
         raw_pages = volume_info.get("pageCount")
         page_count = (
             raw_pages
-            if isinstance(raw_pages, int) and not isinstance(raw_pages, bool) and raw_pages > 0
+            if isinstance(raw_pages, int)
+            and not isinstance(raw_pages, bool)
+            and 1 <= raw_pages <= MAX_PAGE_NUMBER
             else None
         )
 

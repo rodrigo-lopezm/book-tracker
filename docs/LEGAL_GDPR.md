@@ -81,12 +81,12 @@ Under GDPR Articles 15–22 and LOPDGDD Articles 12–18, you have the right to 
 
 | Name | Type | Purpose | Duration | Exempt under LSSI-CE Art. 22.2? |
 | :--- | :--- | :--- | :--- | :--- |
-| `bt_session` | `HttpOnly`, `Secure`, `SameSite=Lax` cookie | Signed stateless JWT identifying your active login session (only when `AUTH_ENABLED=true`) | 7 days (or sign-out) | **Yes** — strictly necessary for user-requested authentication |
-| `bt_oauth_state` | `HttpOnly`, `Secure`, `SameSite=Lax` cookie | Signed PKCE + CSRF nonce protecting OAuth sign-in/link redirects | 10 minutes (cleared on callback) | **Yes** — strictly necessary for OAuth security |
+| `bt_session` | `HttpOnly`, `Secure`, `SameSite=Lax` *(or `SameSite=None` for split-domain cloud)* cookie | Signed stateless JWT identifying your active login session (only when `AUTH_ENABLED=true`) | 7 days (or sign-out) | **Yes** — strictly necessary for user-requested authentication |
+| `bt_oauth_state` | `HttpOnly`, `Secure`, `SameSite=Lax` *(or `SameSite=None` for split-domain cloud)* cookie | Signed PKCE + CSRF nonce protecting OAuth sign-in/link redirects | 10 minutes (cleared on callback) | **Yes** — strictly necessary for OAuth security |
 | `book-tracker-theme` | Browser `localStorage` | Remembers Daylight / Nightstand dark-mode preference locally | Persistent (local only) | **Yes** — user-selected UI preference |
 | `book-tracker-view-mode` | Browser `localStorage` | Remembers Cover Grid vs. Table view preference locally | Persistent (local only) | **Yes** — user-selected UI preference |
 
-> **Consent Banner Rule:** Because Leafline uses **only strictly necessary cookies** (zero non-essential or third-party tracking cookies), a blocking cookie-consent wall is not required under LSSI-CE Art. 22.2 / AEPD guidelines; instead, this transparent notice is linked from the Sign-In screen, sidebar, and Account modal. **If any non-essential cookie (e.g., analytics or third-party embed) is ever added in the future**, a blocking opt-in cookie banner with **no pre-checked boxes** and an equally prominent **Reject all** button MUST be deployed before enabling it.
+> **Consent Banner Rule:** Because Leafline uses **only strictly necessary cookies** (zero non-essential or third-party tracking cookies), a blocking cookie-consent wall is not required under LSSI-CE Art. 22.2 / AEPD guidelines; instead, this transparent notice is linked from the Sign-In screen, desktop sidebar, mobile footer, and Account modal. **If any non-essential cookie (e.g., analytics or third-party embed) is ever added in the future**, a blocking opt-in cookie banner with **no pre-checked boxes** and an equally prominent **Reject all** button MUST be deployed before enabling it.
 
 ---
 
@@ -99,7 +99,7 @@ Under GDPR Articles 15–22 and LOPDGDD Articles 12–18, you have the right to 
    * Voluntary supporter contributions help pay for server and database hosting. In appreciation, supporters receive extra hosted perks (unlimited cloud book storage and Advanced Reading Insights on the hosted instance). Contributions are **voluntary support**, not a commercial subscription contract with guaranteed SLAs.
    * **Self-Hosting Freedom:** You can always deploy the open-source codebase yourself (`OFFICIAL_CLOUD_MODE=false`) with zero limits and full access to every feature at no cost.
 4. **Community Consensus Safeguard:** On the hosted cloud (`OFFICIAL_CLOUD_MODE=true`), your edition edits are isolated in your personal overrides (`user_book_overrides`). Aggregate, anonymous quorum-based suggestions may surface only for strictly validated structured fields (`format`, `literary_form`, ISO `language`, canonical `genres`, and median `page_count`/`duration_minutes`)—never your notes, ratings, reading dates, publisher text, or cover URLs.
-5. **Licensing & Non-Commercial Notice:** Book metadata fetched via Open Library and Google Books remains subject to those providers' respective terms and licenses. Refer to the repository license (`[LICENSE_TYPE, e.g., MIT / AGPLv3]`) for software reuse rights; commercial redistribution of third-party book covers or metadata is not granted by this project.
+5. **Licensing & Non-Commercial Notice:** Book metadata fetched via Open Library and Google Books remains subject to those providers' respective terms and licenses. Refer to the repository license (`[PENDING_LICENSE_FILE]` — see `README.md` regarding personal non-commercial self-hosting vs. unauthorized commercial multi-user SaaS hosting) for software reuse rights; commercial redistribution of third-party book covers or metadata is not granted by this project.
 
 ---
 
