@@ -1,7 +1,9 @@
-# Environment variables and secrets
+# Environment variables, keys and secrets
 .env
 .env.*
 !.env.example
+*.pem
+*.key
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -24,8 +26,12 @@ build/
 dist/
 *.egg-info/
 
-#Data
-data/*.db
+# Data & local database files
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 data/
 
 # Frontend (Node / Vite)

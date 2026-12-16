@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 from types import TracebackType
 from typing import Self
 
@@ -11,11 +12,13 @@ from src.core.errors import ConfigurationError
 from src.core.interfaces import BookProvider
 from src.core.models import Book
 from src.core.normalizers import normalize_book, normalize_book_format
+from src.core.validators import MAX_PAGE_NUMBER
 
 DEFAULT_USER_AGENT = "BookTracker/1.0 (unconfigured@example.com)"
 COVERS_URL = "https://covers.openlibrary.org/b/id"
 COVER_SIZE = "M"  # S, M or L
-_MAX_AUTHOR_LOOKUPS = 20
+_MAX_AUTHOR_LOOKUPS = 8
+_AUTHOR_LOOKUP_BUDGET_SECONDS = 8.0
 load_dotenv()
 logger = logging.getLogger(__name__)
 
@@ -103,7 +106,15 @@ class OpenLibraryClient(BookProvider):
             for entry in author_entries
             if isinstance(entry, dict) and isinstance(entry.get("key"), str)
         ][:_MAX_AUTHOR_LOOKUPS]
-        names = (self._author_name(author_key) for author_key in author_keys)
+        author_deadline = time.monotonic() + _AUTHOR_LOOKUP_BUDGET_SECONDS
+        names: list[str] = []
+        for author_key in author_keys:
+            if time.monotonic() >= author_deadline:
+                logger.warning("Author lookup time budget exhausted for ISBN %s", clean_isbn)
+                break
+            resolved_name = self._author_name(author_key)
+            if resolved_name:
+                names.append(resolved_name)
 
         raw_covers = data.get("covers")
         cover_entries = raw_covers if isinstance(raw_covers, list) else []
@@ -177,7 +188,9 @@ class OpenLibraryClient(BookProvider):
         raw_pages = data.get("number_of_pages")
         page_count = (
             raw_pages
-            if isinstance(raw_pages, int) and not isinstance(raw_pages, bool) and raw_pages > 0
+            if isinstance(raw_pages, int)
+            and not isinstance(raw_pages, bool)
+            and 1 <= raw_pages <= MAX_PAGE_NUMBER
             else None
         )
 
@@ -186,7 +199,7 @@ class OpenLibraryClient(BookProvider):
                 isbn=clean_isbn,
                 title=title,
                 publish_date=publish_date,
-                authors=[n for n in names if n],
+                authors=names,
                 genres=genres,
                 work_id=work_id,
                 cover_url=f"{COVERS_URL}/{cover_id}-{COVER_SIZE}.jpg" if cover_id else None,

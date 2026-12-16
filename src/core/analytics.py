@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from src.core.models import (
     BookFormat,
@@ -331,10 +331,18 @@ def _group_by_work(entries: Sequence[AnalyticsEntry]) -> list[_WorkGroup]:
         else:
             if not group.title and entry.work_title:
                 group.title = entry.work_title
-            if not group.authors and entry.work_authors:
-                group.authors = [a for a in entry.work_authors if a]
-            if not group.genres and entry.work_genres:
-                group.genres = [g for g in entry.work_genres if g]
+            if entry.work_authors:
+                existing_authors = {a.casefold() for a in group.authors}
+                for author in entry.work_authors:
+                    if author and author.casefold() not in existing_authors:
+                        group.authors.append(author)
+                        existing_authors.add(author.casefold())
+            if entry.work_genres:
+                existing_genres = {g.casefold() for g in group.genres}
+                for genre in entry.work_genres:
+                    if genre and genre.casefold() not in existing_genres:
+                        group.genres.append(genre)
+                        existing_genres.add(genre.casefold())
             if group.literary_form is None and entry.work_literary_form is not None:
                 group.literary_form = entry.work_literary_form
             if entry.status == "completed":
@@ -366,6 +374,21 @@ def _is_audio_entry(entry: AnalyticsEntry) -> bool:
     )
 
 
+def _session_belongs_to_completed_read(session_date: date, read_date: str | None) -> bool:
+    """Return True if a session occurred on/before the completion read_date (not a later reread)."""
+    if not read_date:
+        return True
+    full_read = _parse_iso_date(read_date)
+    if full_read is not None:
+        return session_date <= full_read
+    read_year, read_month = parse_read_date_parts(read_date)
+    if read_year is None:
+        return True
+    if read_month is not None:
+        return (session_date.year, session_date.month) <= (read_year, read_month)
+    return session_date.year <= read_year
+
+
 def _prepare_valid_sessions(
     entries_by_id: dict[int, AnalyticsEntry],
     sessions: Sequence[AnalyticsSession],
@@ -383,12 +406,17 @@ def _prepare_valid_sessions(
         if parsed_date is None:
             continue
         parsed_sessions.append((session, parsed_date, entry))
-        if session.pages_read is not None and session.pages_read > 0:
+        if (
+            session.pages_read is not None
+            and session.pages_read > 0
+            and _session_belongs_to_completed_read(parsed_date, entry.read_date)
+        ):
             books_with_page_sessions.add(session.user_book_id)
         if (
             session.duration_minutes is not None
             and session.duration_minutes > 0
             and _is_audio_entry(entry)
+            and _session_belongs_to_completed_read(parsed_date, entry.read_date)
         ):
             books_with_audio_sessions.add(session.user_book_id)
 
@@ -496,6 +524,8 @@ def _build_session_activity(
     scoped_dates = sorted({d for _, d, _ in scoped_sessions})
     active_days = len(scoped_dates)
     longest_streak = _longest_consecutive_days(scoped_dates)
+    if current_streak > longest_streak and any(d in scoped_dates for d in (ref_today, yesterday)):
+        longest_streak = current_streak
     total_pages = sum(
         session.pages_read
         for session, _, _ in scoped_sessions
@@ -548,16 +578,14 @@ def _build_weekly_session_pace(
 
     if selected_year is None:
         # Rolling 12-week window anchored to today's ISO week if recent activity exists,
-        # otherwise anchored to the latest session's ISO week so historical data stays visible.
+        # otherwise anchored to the latest non-future session's ISO week so future typos never
+        # hide current reading activity while historical libraries stay visible.
         today_iso = ref_today.isocalendar()
         today_monday = date.fromisocalendar(today_iso.year, today_iso.week, 1)
-        latest_monday = max(week_buckets)
+        non_future_mondays = [m for m in week_buckets if m <= today_monday]
+        latest_monday = max(non_future_mondays) if non_future_mondays else today_monday
         earliest_window_start = today_monday - timedelta(weeks=ROLLING_WEEK_WINDOW - 1)
-        anchor_monday = (
-            max(today_monday, latest_monday)
-            if latest_monday >= earliest_window_start
-            else latest_monday
-        )
+        anchor_monday = today_monday if latest_monday >= earliest_window_start else latest_monday
         window_mondays = [
             anchor_monday - timedelta(weeks=offset)
             for offset in range(ROLLING_WEEK_WINDOW - 1, -1, -1)
@@ -756,11 +784,18 @@ def build_analytics_overview(
             if 0 <= entry.rating <= 10:
                 rating_counts[entry.rating] += 1
         if entry.status == "completed":
-            if entry.record_id not in books_with_page_sessions and entry.page_count is not None:
+            if (
+                entry.record_id not in books_with_page_sessions
+                and entry.book_format != "audiobook"
+                and entry.page_count is not None
+                and entry.page_count > 0
+            ):
                 total_pages_read += entry.page_count
             if (
                 entry.record_id not in books_with_audio_sessions
+                and _is_audio_entry(entry)
                 and entry.duration_minutes is not None
+                and entry.duration_minutes > 0
             ):
                 total_audio_minutes += entry.duration_minutes
 
@@ -821,7 +856,7 @@ def build_analytics_advanced(
 ) -> AnalyticsAdvanced:
     valid_year = validate_analytics_year(year)
     valid_top_n = validate_top_n(top_n)
-    ref_today = today or date.today()
+    ref_today = today or datetime.now(UTC).date()
 
     entries_by_id = {entry.record_id: entry for entry in entries}
     parsed_sessions, books_with_page_sessions, books_with_audio_sessions = _prepare_valid_sessions(
@@ -852,11 +887,18 @@ def build_analytics_advanced(
             key = f"{parsed_year:04d}-{parsed_month:02d}"
             bucket = monthly_totals[key]
             bucket[0] += 1
-            if entry.record_id not in books_with_page_sessions and entry.page_count is not None:
+            if (
+                entry.record_id not in books_with_page_sessions
+                and entry.book_format != "audiobook"
+                and entry.page_count is not None
+                and entry.page_count > 0
+            ):
                 bucket[1] += entry.page_count
             if (
                 entry.record_id not in books_with_audio_sessions
+                and _is_audio_entry(entry)
                 and entry.duration_minutes is not None
+                and entry.duration_minutes > 0
             ):
                 bucket[2] += entry.duration_minutes
 
@@ -908,9 +950,19 @@ def build_analytics_advanced(
             continue
         yearly_editions[parsed_year] += 1
         yearly_works[parsed_year].add(_work_group_key(entry))
-        if entry.record_id not in books_with_page_sessions and entry.page_count is not None:
+        if (
+            entry.record_id not in books_with_page_sessions
+            and entry.book_format != "audiobook"
+            and entry.page_count is not None
+            and entry.page_count > 0
+        ):
             yearly_pages[parsed_year] += entry.page_count
-        if entry.record_id not in books_with_audio_sessions and entry.duration_minutes is not None:
+        if (
+            entry.record_id not in books_with_audio_sessions
+            and _is_audio_entry(entry)
+            and entry.duration_minutes is not None
+            and entry.duration_minutes > 0
+        ):
             yearly_audio[parsed_year] += entry.duration_minutes
         if entry.rating is not None:
             yearly_ratings[parsed_year].append(entry.rating)
@@ -953,11 +1005,18 @@ def build_analytics_advanced(
             format_ratings[fmt].append(entry.rating)
         if entry.status == "completed":
             format_completed[fmt] += 1
-            if entry.record_id not in books_with_page_sessions and entry.page_count is not None:
+            if (
+                entry.record_id not in books_with_page_sessions
+                and entry.book_format != "audiobook"
+                and entry.page_count is not None
+                and entry.page_count > 0
+            ):
                 format_pages[fmt] += entry.page_count
             if (
                 entry.record_id not in books_with_audio_sessions
+                and _is_audio_entry(entry)
                 and entry.duration_minutes is not None
+                and entry.duration_minutes > 0
             ):
                 format_audio[fmt] += entry.duration_minutes
 

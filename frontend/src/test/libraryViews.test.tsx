@@ -707,13 +707,13 @@ describe("Increment 6.2 — Library Views, Drawer, Inline Edits & Works Rankings
       format: "hardcover",
       language: "Spanish",
       page_count: 512,
-      duration_minutes: null,
       publisher: "Debolsillo",
       publish_date: "2020",
-      literary_form: "novel",
       genres: ["Science Fiction", "Fantasy"],
       cover_url: "https://example.com/dune-es.jpg",
     });
+    expect(editionPatches[0].body).not.toHaveProperty("duration_minutes");
+    expect(editionPatches[0].body).not.toHaveProperty("literary_form");
     expect(editionPatches[0].body).not.toHaveProperty("title");
     expect(editionPatches[0].body).not.toHaveProperty("authors");
     expect(editionPatches[0].body).not.toHaveProperty("isbn");

@@ -136,6 +136,10 @@ const config: Config = {
           "14px",
           { lineHeight: "20px", letterSpacing: "0px", fontWeight: "400" },
         ],
+        "body-sm": [
+          "13px",
+          { lineHeight: "18px", letterSpacing: "0px", fontWeight: "400" },
+        ],
         "label-lg": [
           "14px",
           { lineHeight: "18px", letterSpacing: "0.1px", fontWeight: "600" },

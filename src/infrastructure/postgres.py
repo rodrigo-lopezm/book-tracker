@@ -103,6 +103,7 @@ def _reset_initialized_dsns() -> None:
 
 
 _POSTGRES_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    "SELECT pg_advisory_xact_lock(714829301)",
     f"""
     CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
@@ -563,9 +564,21 @@ SELECT works.id AS work_id,
        works.match_key,
        works.canonical_title,
        works.authors,
-       works.genres,
+       COALESCE(
+           (
+               ARRAY_AGG(ubo.genres ORDER BY user_books.id ASC)
+               FILTER (WHERE ubo.genres IS NOT NULL)
+           )[1],
+           works.genres
+       ) AS genres,
        works.first_publish_date,
-       works.literary_form,
+       COALESCE(
+           (
+               ARRAY_AGG(ubo.literary_form ORDER BY user_books.id ASC)
+               FILTER (WHERE ubo.literary_form IS NOT NULL)
+           )[1],
+           works.literary_form
+       ) AS literary_form,
        (
            SELECT COUNT(*)
            FROM books_catalog AS bc_all
@@ -581,6 +594,8 @@ SELECT works.id AS work_id,
 FROM user_books
 JOIN books_catalog ON books_catalog.id = user_books.book_id
 JOIN works ON works.id = books_catalog.work_id
+LEFT JOIN user_book_overrides ubo
+       ON ubo.user_id = user_books.user_id AND ubo.book_id = books_catalog.id
 WHERE user_books.user_id = %s
 GROUP BY works.id
 ORDER BY MAX(user_books.rating) DESC NULLS LAST,
@@ -599,22 +614,34 @@ class PostgresBookRepository:
         initialize_schema: bool = True,
     ) -> None:
         clean_dsn: str | None = None
+        owns_connection = False
         if connection is not None:
             self._connection = connection
         elif dsn is not None and dsn.strip():
             clean_dsn = dsn.strip()
-            self._connection = psycopg.connect(clean_dsn, row_factory=dict_row, autocommit=True)
+            self._connection = psycopg.connect(
+                clean_dsn,
+                row_factory=dict_row,
+                autocommit=True,
+                connect_timeout=10,
+            )
+            owns_connection = True
         else:
             raise ValueError("PostgresBookRepository requires either a DSN or a connection.")
 
-        if initialize_schema:
-            if clean_dsn is None:
-                self._initialize_schema()
-            else:
-                with _INITIALIZED_POSTGRES_DSNS_LOCK:
-                    if clean_dsn not in _INITIALIZED_POSTGRES_DSNS:
-                        self._initialize_schema()
-                        _INITIALIZED_POSTGRES_DSNS.add(clean_dsn)
+        try:
+            if initialize_schema:
+                if clean_dsn is None:
+                    self._initialize_schema()
+                else:
+                    with _INITIALIZED_POSTGRES_DSNS_LOCK:
+                        if clean_dsn not in _INITIALIZED_POSTGRES_DSNS:
+                            self._initialize_schema()
+                            _INITIALIZED_POSTGRES_DSNS.add(clean_dsn)
+        except Exception:
+            if owns_connection:
+                self._connection.close()
+            raise
 
     def _initialize_schema(self) -> None:
         with self._connection.transaction():
@@ -708,9 +735,12 @@ class PostgresBookRepository:
         external_key: str | None,
         literary_form: LiteraryForm | None = None,
         preserve_explicit_broad: bool = False,
+        private_to_user_id: str | None = None,
     ) -> int:
         clean_title = normalize_title(title)
-        clean_external_key = normalize_work_key(external_key)
+        clean_external_key = (
+            None if private_to_user_id is not None else normalize_work_key(external_key)
+        )
         clean_authors = normalize_authors(authors)
         clean_genres = _merge_genres(
             None,
@@ -720,39 +750,101 @@ class PostgresBookRepository:
         clean_publish_date = normalize_publish_date(publish_date)
         match_key = build_work_match_key(clean_title, clean_authors)
 
-        if clean_external_key is not None:
-            existing = self._connection.execute(
-                f"{_WORK_SELECT} WHERE external_key = %s",
-                (clean_external_key,),
-            ).fetchone()
-            if existing is not None:
-                self._enrich_work_row(
-                    existing,
-                    authors=clean_authors,
-                    genres=clean_genres,
-                    publish_date=clean_publish_date,
-                    match_key=match_key,
-                    literary_form=literary_form,
-                    preserve_explicit_broad=preserve_explicit_broad,
-                )
-                return int(existing["id"])
+        if private_to_user_id is not None:
+            if match_key:
+                # 1. Prefer a work already visible to this user (shared or exclusively owned).
+                #    Only enrich if the work is exclusively owned by this user — never mutate
+                #    a shared work row from a private manual book!
+                existing = self._connection.execute(
+                    f"{_WORK_SELECT} "
+                    "WHERE match_key = %s "
+                    "AND ("
+                    "NOT EXISTS ("
+                    "SELECT 1 FROM books_catalog AS bc_any WHERE bc_any.work_id = works.id"
+                    ") "
+                    "OR EXISTS ("
+                    "SELECT 1 FROM books_catalog AS bc_vis "
+                    "WHERE bc_vis.work_id = works.id "
+                    "AND (bc_vis.created_by_user_id IS NULL OR bc_vis.created_by_user_id = %s)"
+                    ")"
+                    ") "
+                    "ORDER BY id ASC LIMIT 1",
+                    (match_key, private_to_user_id),
+                ).fetchone()
+                if existing is not None:
+                    has_shared_or_other = (
+                        self._connection.execute(
+                            """
+                            SELECT 1
+                            FROM books_catalog
+                            WHERE work_id = %s
+                              AND (
+                                  isbn IS NOT NULL
+                                  OR created_by_user_id IS NULL
+                                  OR created_by_user_id != %s
+                              )
+                            LIMIT 1
+                            """,
+                            (int(existing["id"]), private_to_user_id),
+                        ).fetchone()
+                        is not None
+                    )
+                    if not has_shared_or_other:
+                        self._enrich_work_row(
+                            existing,
+                            authors=clean_authors,
+                            genres=clean_genres,
+                            publish_date=clean_publish_date,
+                            literary_form=literary_form,
+                            preserve_explicit_broad=preserve_explicit_broad,
+                        )
+                    return int(existing["id"])
+        else:
+            if clean_external_key is not None:
+                existing = self._connection.execute(
+                    f"{_WORK_SELECT} WHERE external_key = %s",
+                    (clean_external_key,),
+                ).fetchone()
+                if existing is not None:
+                    self._enrich_work_row(
+                        existing,
+                        authors=clean_authors,
+                        genres=clean_genres,
+                        publish_date=clean_publish_date,
+                        match_key=match_key,
+                        literary_form=literary_form,
+                        preserve_explicit_broad=preserve_explicit_broad,
+                    )
+                    return int(existing["id"])
 
-        if match_key:
-            existing = self._connection.execute(
-                f"{_WORK_SELECT} WHERE match_key = %s ORDER BY id ASC LIMIT 1",
-                (match_key,),
-            ).fetchone()
-            if existing is not None:
-                self._enrich_work_row(
-                    existing,
-                    authors=clean_authors,
-                    genres=clean_genres,
-                    publish_date=clean_publish_date,
-                    external_key=clean_external_key if existing["external_key"] is None else None,
-                    literary_form=literary_form,
-                    preserve_explicit_broad=preserve_explicit_broad,
+            if match_key:
+                external_key_guard = (
+                    "AND external_key IS NULL " if clean_external_key is not None else ""
                 )
-                return int(existing["id"])
+                existing = self._connection.execute(
+                    f"{_WORK_SELECT} "
+                    f"WHERE match_key = %s {external_key_guard}"
+                    "AND NOT EXISTS ("
+                    "SELECT 1 FROM books_catalog AS bc_priv "
+                    "WHERE bc_priv.work_id = works.id "
+                    "AND bc_priv.isbn IS NULL AND bc_priv.created_by_user_id IS NOT NULL"
+                    ") "
+                    "ORDER BY id ASC LIMIT 1",
+                    (match_key,),
+                ).fetchone()
+                if existing is not None:
+                    self._enrich_work_row(
+                        existing,
+                        authors=clean_authors,
+                        genres=clean_genres,
+                        publish_date=clean_publish_date,
+                        external_key=(
+                            clean_external_key if existing["external_key"] is None else None
+                        ),
+                        literary_form=literary_form,
+                        preserve_explicit_broad=preserve_explicit_broad,
+                    )
+                    return int(existing["id"])
 
         inserted = self._connection.execute(
             """
@@ -795,7 +887,7 @@ class PostgresBookRepository:
         return int(inserted["id"])
 
     def get_book_by_id(self, book_id: int) -> Book | None:
-        if isinstance(book_id, bool) or not isinstance(book_id, int) or book_id <= 0:
+        if not _is_positive_id(book_id):
             return None
         row = self._connection.execute(
             f"{_BOOK_SELECT} WHERE books_catalog.id = %s",
@@ -823,6 +915,7 @@ class PostgresBookRepository:
             duration_minutes,
             language,
             publisher,
+            cover_url,
             source,
             created_by_user_id,
         ) = _validate_book_fields(book)
@@ -843,6 +936,11 @@ class PostgresBookRepository:
                 if existing_row is not None:
                     return int(existing_row["id"])
 
+            private_owner = (
+                created_by_user_id
+                if canonical_isbn is None and created_by_user_id is not None
+                else None
+            )
             work_db_id = self._resolve_or_create_work(
                 title=book.title,
                 authors=book.authors,
@@ -851,6 +949,7 @@ class PostgresBookRepository:
                 external_key=book.work_id,
                 literary_form=literary_form,
                 preserve_explicit_broad=(source == "manual"),
+                private_to_user_id=private_owner,
             )
 
             params = (
@@ -865,7 +964,7 @@ class PostgresBookRepository:
                 duration_minutes,
                 language,
                 publisher,
-                book.cover_url,
+                cover_url,
                 source,
                 created_by_user_id,
             )
@@ -929,6 +1028,8 @@ class PostgresBookRepository:
         return [_book_from_row(row) for row in rows]
 
     def get_work_by_id(self, work_id: int) -> Work | None:
+        if not _is_positive_id(work_id):
+            return None
         row = self._connection.execute(
             f"{_WORK_SELECT} WHERE id = %s",
             (work_id,),
@@ -1019,6 +1120,8 @@ class PostgresBookRepository:
     ) -> list[Book]:
         if tracked_only and user_id is None:
             raise ValueError("tracked_only requires user_id.")
+        if not _is_positive_id(work_id):
+            return []
         if user_id is not None:
             clean_user_id = _validate_user_id(user_id)
             scoped_select = _USER_BOOK_EDITION_SELECT.format(user_param="%s")
@@ -1060,6 +1163,8 @@ class PostgresBookRepository:
     def link_edition_to_work(self, isbn: str, target_work_id: int) -> None:
         if not validate_isbn(isbn):
             raise ValueError("Cannot link an invalid ISBN.")
+        if not _is_positive_id(target_work_id):
+            raise ValueError(f"Work {target_work_id} not found.")
 
         canonical_isbn = to_isbn13(isbn)
         with self._connection.transaction():
@@ -1118,6 +1223,10 @@ class PostgresBookRepository:
             )
 
     def merge_works(self, source_work_id: int, target_work_id: int) -> Work:
+        if not _is_positive_id(source_work_id):
+            raise ValueError(f"Work {source_work_id} not found.")
+        if not _is_positive_id(target_work_id):
+            raise ValueError(f"Work {target_work_id} not found.")
         with self._connection.transaction():
             source = self._connection.execute(
                 f"{_WORK_SELECT} WHERE id = %s",
@@ -1546,6 +1655,24 @@ class PostgresBookRepository:
             _row_get(owner_row, "isbn") is None
             and _row_get(owner_row, "created_by_user_id") == clean_user_id
         )
+        if is_private_manual and isolate_user_override and work_id is not None:
+            shared_work_row = self._connection.execute(
+                """
+                SELECT 1
+                FROM books_catalog
+                WHERE work_id = %s
+                  AND id != %s
+                  AND (
+                      isbn IS NOT NULL
+                      OR created_by_user_id IS NULL
+                      OR created_by_user_id != %s
+                  )
+                LIMIT 1
+                """,
+                (work_id, book_id, clean_user_id),
+            ).fetchone()
+            if shared_work_row is not None:
+                is_private_manual = False
         if isolate_user_override and not is_private_manual:
             with self._connection.transaction():
                 existing_override = self._connection.execute(
@@ -1727,6 +1854,39 @@ class PostgresBookRepository:
         ).fetchone()
         return int(row["total"]) if row is not None else 0
 
+    def _cleanup_after_user_book_delete(
+        self,
+        *,
+        user_id: str,
+        book_id: int,
+        isbn: str | None,
+        work_id: int | None,
+        created_by_user_id: str | None,
+    ) -> None:
+        self._connection.execute(
+            "DELETE FROM user_book_overrides WHERE user_id = %s AND book_id = %s",
+            (user_id, book_id),
+        )
+        if isbn is None and created_by_user_id == user_id:
+            self._connection.execute(
+                """
+                DELETE FROM books_catalog
+                WHERE id = %s
+                  AND isbn IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM user_books WHERE book_id = %s)
+                """,
+                (book_id, book_id),
+            )
+            if work_id is not None:
+                self._connection.execute(
+                    """
+                    DELETE FROM works
+                    WHERE id = %s
+                      AND NOT EXISTS (SELECT 1 FROM books_catalog WHERE work_id = %s)
+                    """,
+                    (work_id, work_id),
+                )
+
     def delete_user_book(self, user_id: str, isbn: str) -> bool:
         clean_user_id = _validate_user_id(user_id)
         if not validate_isbn(isbn):
@@ -1734,15 +1894,36 @@ class PostgresBookRepository:
 
         canonical_isbn = to_isbn13(isbn)
         with self._connection.transaction():
-            cursor = self._connection.execute(
+            target = self._connection.execute(
                 """
-                DELETE FROM user_books
-                WHERE user_id = %s
-                  AND book_id = (SELECT id FROM books_catalog WHERE isbn = %s)
+                SELECT user_books.id AS record_id,
+                       books_catalog.id AS book_id,
+                       books_catalog.isbn AS isbn,
+                       books_catalog.work_id AS work_id,
+                       books_catalog.created_by_user_id AS created_by_user_id
+                FROM user_books
+                JOIN books_catalog ON books_catalog.id = user_books.book_id
+                WHERE user_books.user_id = %s
+                  AND books_catalog.isbn = %s
                 """,
                 (clean_user_id, canonical_isbn),
+            ).fetchone()
+            if target is None:
+                return False
+            cursor = self._connection.execute(
+                "DELETE FROM user_books WHERE user_id = %s AND id = %s",
+                (clean_user_id, int(target["record_id"])),
             )
-        return bool(cursor.rowcount and cursor.rowcount > 0)
+            if not cursor.rowcount or cursor.rowcount == 0:
+                return False
+            self._cleanup_after_user_book_delete(
+                user_id=clean_user_id,
+                book_id=int(target["book_id"]),
+                isbn=target["isbn"],
+                work_id=int(target["work_id"]) if target["work_id"] is not None else None,
+                created_by_user_id=target["created_by_user_id"],
+            )
+        return True
 
     def delete_user_book_by_id(self, user_id: str, record_id: int) -> bool:
         clean_user_id = _validate_user_id(user_id)
@@ -1750,6 +1931,21 @@ class PostgresBookRepository:
             return False
 
         with self._connection.transaction():
+            target = self._connection.execute(
+                """
+                SELECT books_catalog.id AS book_id,
+                       books_catalog.isbn AS isbn,
+                       books_catalog.work_id AS work_id,
+                       books_catalog.created_by_user_id AS created_by_user_id
+                FROM user_books
+                JOIN books_catalog ON books_catalog.id = user_books.book_id
+                WHERE user_books.user_id = %s
+                  AND user_books.id = %s
+                """,
+                (clean_user_id, record_id),
+            ).fetchone()
+            if target is None:
+                return False
             cursor = self._connection.execute(
                 """
                 DELETE FROM user_books
@@ -1758,7 +1954,16 @@ class PostgresBookRepository:
                 """,
                 (clean_user_id, record_id),
             )
-        return bool(cursor.rowcount and cursor.rowcount > 0)
+            if not cursor.rowcount or cursor.rowcount == 0:
+                return False
+            self._cleanup_after_user_book_delete(
+                user_id=clean_user_id,
+                book_id=int(target["book_id"]),
+                isbn=target["isbn"],
+                work_id=int(target["work_id"]) if target["work_id"] is not None else None,
+                created_by_user_id=target["created_by_user_id"],
+            )
+        return True
 
     def query_user_books(
         self,
@@ -2248,17 +2453,30 @@ class PostgresBookRepository:
             current_tier = str(row["tier"])
             next_tier = "pro" if promote_to_pro and current_tier == "free" else current_tier
 
-            self._connection.execute(
-                """
-                UPDATE users
-                SET email = %s,
-                    display_name = %s,
-                    role = %s,
-                    tier = %s
-                WHERE id = %s
-                """,
-                (next_email, next_display_name, next_role, next_tier, clean_user_id),
-            )
+            try:
+                with self._connection.transaction():
+                    self._connection.execute(
+                        """
+                        UPDATE users
+                        SET email = %s,
+                            display_name = %s,
+                            role = %s,
+                            tier = %s
+                        WHERE id = %s
+                        """,
+                        (next_email, next_display_name, next_role, next_tier, clean_user_id),
+                    )
+            except psycopg.errors.UniqueViolation:
+                self._connection.execute(
+                    """
+                    UPDATE users
+                    SET display_name = %s,
+                        role = %s,
+                        tier = %s
+                    WHERE id = %s
+                    """,
+                    (next_display_name, next_role, next_tier, clean_user_id),
+                )
 
         updated = self.get_user_by_id(clean_user_id)
         if updated is None:
@@ -2327,15 +2545,26 @@ class PostgresBookRepository:
                     raise OAuthAccountConflictError(
                         f"A different {valid_provider} account is already linked to your profile."
                     )
-                self._connection.execute(
-                    """
-                    INSERT INTO user_oauth_accounts (
-                        user_id, provider, provider_user_id, provider_email
+                try:
+                    self._connection.execute(
+                        """
+                        INSERT INTO user_oauth_accounts (
+                            user_id, provider, provider_user_id, provider_email
+                        )
+                        VALUES (%s, %s, %s, %s)
+                        """,
+                        (
+                            clean_user_id,
+                            valid_provider,
+                            clean_provider_user_id,
+                            clean_provider_email,
+                        ),
                     )
-                    VALUES (%s, %s, %s, %s)
-                    """,
-                    (clean_user_id, valid_provider, clean_provider_user_id, clean_provider_email),
-                )
+                except psycopg.errors.UniqueViolation as exc:
+                    raise OAuthAccountConflictError(
+                        f"This {valid_provider} account could not be linked because it conflicts "
+                        "with an existing linked provider."
+                    ) from exc
 
         updated = self.get_user_by_id(clean_user_id)
         if updated is None:
@@ -2378,8 +2607,11 @@ class PostgresBookRepository:
         return self.get_user_by_id(clean_user_id)
 
     def update_user_role(self, user_id: str, role: str) -> User | None:
-        clean_user_id = _validate_user_id(user_id)
         valid_role = validate_user_role(role)
+        try:
+            clean_user_id = _validate_user_id(user_id)
+        except ValueError:
+            return None
         with self._connection.transaction():
             cursor = self._connection.execute(
                 "UPDATE users SET role = %s WHERE id = %s",
@@ -2390,8 +2622,11 @@ class PostgresBookRepository:
         return self.get_user_by_id(clean_user_id)
 
     def update_user_tier(self, user_id: str, tier: str) -> User | None:
-        clean_user_id = _validate_user_id(user_id)
         valid_tier = validate_user_tier(tier)
+        try:
+            clean_user_id = _validate_user_id(user_id)
+        except ValueError:
+            return None
         with self._connection.transaction():
             cursor = self._connection.execute(
                 "UPDATE users SET tier = %s WHERE id = %s",

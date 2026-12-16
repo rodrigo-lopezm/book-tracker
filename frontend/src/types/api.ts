@@ -240,6 +240,7 @@ export interface MergeWorksRequest {
 export interface AnalyticsQueryParams {
   year?: number;
   top_n?: number;
+  today?: string;
 }
 
 export interface AnalyticsKpisResponse {

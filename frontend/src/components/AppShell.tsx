@@ -124,12 +124,13 @@ export function AppShell({
           <button
             type="button"
             onClick={onOpenAddBook}
+            aria-label="Add Book"
             className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container transition-colors duration-state-change ease-state-change shrink-0"
           >
             <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
               add
             </span>
-            <span className="font-label text-label-md">Add Book</span>
+            <span className="hidden sm:inline font-label text-label-md">Add Book</span>
           </button>
 
           <button
@@ -287,6 +288,20 @@ export function AppShell({
         {/* Main Canvas */}
         <main className="flex-1 min-w-0 p-gutter-md md:p-gutter-lg pb-24 md:pb-gutter-xl max-w-7xl">
           {children}
+          {onOpenPrivacy && (
+            <footer className="md:hidden mt-gutter-xl pt-gutter-md border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 flex items-center justify-between gap-gutter-sm">
+              <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {APP_NAME}
+              </span>
+              <button
+                type="button"
+                onClick={onOpenPrivacy}
+                className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
+              >
+                Privacy, Cookies &amp; Export
+              </button>
+            </footer>
+          )}
         </main>
       </div>
 

@@ -40,6 +40,40 @@ jobs:
       - name: Run verification gate
         run: uv run python skills/verify-and-build/scripts/agent_check.py
 
+  postgres-live-verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: booktracker
+          POSTGRES_PASSWORD: ci-test-password
+          POSTGRES_DB: booktracker_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run live PostgreSQL repository integration tests
+        env:
+          TEST_POSTGRES_URL: postgresql://booktracker:ci-test-password@127.0.0.1:5432/booktracker_test
+        run: uv run python -m pytest tests/test_database_factory.py -k live -v
+
   docker-verify:
     runs-on: ubuntu-latest
     steps:

@@ -49,6 +49,7 @@ from src.core.models import (
     WorkRanking,
 )
 from src.core.validators import (
+    MAX_DB_ID,
     normalize_display_name,
     validate_book_format,
     validate_current_page,
@@ -81,8 +82,8 @@ MAX_LIST_ITEM_LENGTH = 200
 
 
 def _validate_positive_work_id(value: object) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError("Work ID must be a positive integer.")
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_DB_ID:
+        raise ValueError(f"Work ID must be an integer between 1 and {MAX_DB_ID}.")
     return value
 
 

@@ -21,18 +21,18 @@ export function PrivacyModal({
   const [exportError, setExportError] = useState<string | null>(null);
 
   useEffect(() => {
+    setExportError(null);
     if (!open) {
-      setExportError(null);
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !exporting) {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+  }, [open, exporting, onClose]);
 
   if (!open) {
     return null;
@@ -57,7 +57,7 @@ export function PrivacyModal({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-gutter-md bg-black/50 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
+        if (event.target === event.currentTarget && !exporting) {
           onClose();
         }
       }}
@@ -82,9 +82,10 @@ export function PrivacyModal({
           </div>
           <button
             type="button"
+            disabled={exporting}
             onClick={onClose}
             aria-label="Close privacy and data notice"
-            className="w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-state-change"
+            className="w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high disabled:opacity-40 transition-colors duration-state-change"
           >
             <span aria-hidden="true" className="material-symbols-outlined text-[20px]">
               close
@@ -118,13 +119,16 @@ export function PrivacyModal({
               JSON.
             </li>
             <li>
-              <strong>Rectification (Art. 16):</strong> Update your display name in Account Settings
-              or edit any reading record or session directly.
+              <strong>Rectification (Art. 16):</strong>{" "}
+              {authEnabled
+                ? "Update your display name in Account Settings or edit any reading record or session directly."
+                : "Edit any tracked book, edition metadata, or reading session directly in your library."}
             </li>
             <li>
-              <strong>Erasure (Art. 17):</strong> Permanently delete your account and cascade-erase
-              all linked OAuth identities, reading records, reading sessions, overrides, and private
-              manual books in Account Settings.
+              <strong>Erasure (Art. 17):</strong>{" "}
+              {authEnabled
+                ? "Permanently delete your account and cascade-erase all linked OAuth identities, reading records, reading sessions, overrides, and private manual books in Account Settings."
+                : "Remove individual books or sessions anytime in the app, or delete your local database file directly on your own host."}
             </li>
             <li>
               <strong>No passwords stored:</strong> Authentication uses OAuth 2.0 + PKCE (S256), and
@@ -173,8 +177,9 @@ export function PrivacyModal({
 
           <button
             type="button"
+            disabled={exporting}
             onClick={onClose}
-            className="px-gutter-lg py-gutter-sm rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:opacity-90 transition-opacity duration-state-change"
+            className="px-gutter-lg py-gutter-sm rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:opacity-90 disabled:opacity-40 transition-opacity duration-state-change"
           >
             Close
           </button>

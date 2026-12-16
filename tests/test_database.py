@@ -2144,3 +2144,40 @@ def test_sqlite_reading_sessions_crud_promotion_progress_cascade_and_isolation()
             (alice_record_id,),
         ).fetchone()
         assert int(remaining_rows["cnt"]) == 0
+
+
+def test_sqlite_series_distinct_external_keys_do_not_collapse_and_fts_strips_nul() -> None:
+    with SQLiteBookRepository(":memory:") as repo:
+        # Two distinct installments sharing the same pre-colon title prefix & author
+        # must NEVER collapse into one work when they carry distinct external_keys.
+        repo.save_book(
+            Book(
+                isbn="9780261102354",
+                title="The Lord of the Rings: The Fellowship of the Ring",
+                authors=["J. R. R. Tolkien"],
+                work_id="/works/OL14933414W",
+                source="open_library",
+            )
+        )
+        repo.save_book(
+            Book(
+                isbn="9780261102361",
+                title="The Lord of the Rings: The Two Towers",
+                authors=["J. R. R. Tolkien"],
+                work_id="/works/OL14933415W",
+                source="open_library",
+            )
+        )
+        w1 = repo.get_work_for_isbn("9780261102354")
+        w2 = repo.get_work_for_isbn("9780261102361")
+        assert w1 is not None and w2 is not None
+        assert w1.id != w2.id
+
+        # Retroactive normalize_catalog must ALSO keep distinct external_key works separate.
+        summary = repo.normalize_catalog()
+        assert summary.works_merged == 0
+        assert len(repo.list_works()) == 2
+
+        # NUL bytes in search_by_title do not crash FTS5.
+        assert repo.search_by_title("Lord\x00") != []
+        assert repo.search_by_title("\x00") == []

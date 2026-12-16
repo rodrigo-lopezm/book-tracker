@@ -141,16 +141,19 @@ docker compose up -d --build
 
 By default, `AUTH_ENABLED="false"` keeps personal self-hosting completely login-free and unrestricted (every request runs under the local admin profile).
 
-If you want to share a hosted or household instance across multiple accounts with separate libraries, set `AUTH_ENABLED="true"` in `.env`, configure a random `JWT_SECRET` (at least 32 characters), and add GitHub and/or Google OAuth 2.0 credentials (see [`.env.example`](../../.env.example)):
+If you want to share a hosted or household instance across multiple accounts with separate libraries, set `AUTH_ENABLED="true"` in `.env`, configure a unique random `JWT_SECRET` (at least 32 characters — `.env.example` placeholder strings are rejected at startup), and add GitHub and/or Google OAuth 2.0 credentials (see [`.env.example`](../../.env.example)):
 
 ```env
 AUTH_ENABLED="true"
-JWT_SECRET="replace-with-a-random-secret-at-least-32-characters-long"
+JWT_SECRET="generate-a-real-random-secret-at-least-32-chars"
 COOKIE_SECURE="true"          # Set to "false" ONLY for local http:// development
 FRONTEND_URL="https://books.example.com"
+PUBLIC_API_URL="https://books.example.com"   # Recommended behind an outer TLS proxy
+TRUST_PROXY_HEADERS="true"    # Required when an outer proxy terminates HTTPS
+TRUSTED_PROXY_HOPS="2"        # 1 = built-in web Nginx only; 2 = outer TLS proxy + web Nginx
 ADMIN_EMAILS="you@example.com"
 GITHUB_CLIENT_ID="..."
 GITHUB_CLIENT_SECRET="..."
 ```
 
-Register the OAuth callback URL as `<your-origin>/api/auth/github/callback` (and/or `/api/auth/google/callback`). Once signed in, users can link or unlink additional OAuth providers from **Account & Sign-In** in the sidebar.
+Generate a random secret locally with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Register the OAuth callback URL as `<PUBLIC_API_URL>/api/auth/github/callback` (and/or `/api/auth/google/callback`). Once signed in, users can link or unlink additional OAuth providers from **Account & Sign-In** in the sidebar.

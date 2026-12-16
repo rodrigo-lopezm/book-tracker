@@ -31,6 +31,10 @@ SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
 )
+API_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("Cache-Control", "no-store"),
+    ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"),
+)
 
 
 def parse_bool_env(raw: str | None, *, default: bool, name: str) -> bool:
@@ -323,8 +327,9 @@ class RateLimitMiddleware:
             return
 
         active_limiter = default_limiter
+        path_lower = path.lower()
         if method in {"GET", "HEAD"} and any(
-            path.startswith(prefix) for prefix in self._strict_get_prefixes
+            path_lower.startswith(prefix) for prefix in self._strict_get_prefixes
         ):
             lookup_limiter: Limiter | None = getattr(
                 getattr(app, "state", None), "lookup_limiter", None
@@ -362,11 +367,16 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        is_api_path = str(scope.get("path", "")).lower().startswith("/api/")
+
         async def send_with_security_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 for header_name, header_value in SECURITY_HEADERS:
                     headers.setdefault(header_name, header_value)
+                if is_api_path:
+                    for header_name, header_value in API_SECURITY_HEADERS:
+                        headers.setdefault(header_name, header_value)
             await send(message)
 
         await self.app(scope, receive, send_with_security_headers)

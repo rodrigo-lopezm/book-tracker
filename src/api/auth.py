@@ -7,7 +7,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import jwt
 from fastapi import HTTPException, Request, Response, status
@@ -20,6 +20,14 @@ from src.infrastructure.oauth import OAuthProviderConfig
 
 JWT_ALGORITHM = "HS256"
 MIN_JWT_SECRET_LENGTH = 32
+_PLACEHOLDER_JWT_SECRETS: frozenset[str] = frozenset(
+    {
+        "replace-with-a-random-secret-at-least-32-characters-long",
+        "replace-with-a-random-64-char-hex-secret",
+        "change-me-to-a-random-secret-key-at-least-32-chars",
+        "generate-a-real-random-secret-at-least-32-chars",
+    }
+)
 DEFAULT_JWT_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days
 OAUTH_STATE_TTL_SECONDS = 600  # 10 minutes
 DEFAULT_FRONTEND_URL = "http://localhost:5173"
@@ -137,10 +145,17 @@ class AuthConfig:
                     "COOKIE_SAMESITE='strict' breaks OAuth account-linking redirects; "
                     "use 'lax' or 'none'."
                 )
-            if len(self.jwt_secret.strip()) < MIN_JWT_SECRET_LENGTH:
+            cleaned_secret = self.jwt_secret.strip()
+            if len(cleaned_secret) < MIN_JWT_SECRET_LENGTH:
                 raise ConfigurationError(
                     f"JWT_SECRET must be at least {MIN_JWT_SECRET_LENGTH} characters when "
                     "AUTH_ENABLED=true."
+                )
+            lower_secret = cleaned_secret.lower()
+            if lower_secret in _PLACEHOLDER_JWT_SECRETS or lower_secret.startswith("replace-with-"):
+                raise ConfigurationError(
+                    "JWT_SECRET must not use an example placeholder value when AUTH_ENABLED=true. "
+                    "Generate a high-entropy random secret."
                 )
             if self.github is None and self.google is None:
                 raise ConfigurationError(
@@ -432,9 +447,23 @@ def _extract_origin_from_url(raw_url: str) -> str | None:
 def _request_origin(request: Request) -> str:
     scheme = request.url.scheme.lower()
     if bool(getattr(request.app.state, "trust_proxy_headers", False)):
-        forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
-        if forwarded_proto in {"http", "https"}:
-            scheme = forwarded_proto
+        raw_protos = [
+            part.strip().lower()
+            for part in request.headers.get("x-forwarded-proto", "").split(",")
+            if part.strip()
+        ]
+        if raw_protos:
+            raw_hops = getattr(request.app.state, "trusted_proxy_hops", 1)
+            trusted_hops = (
+                raw_hops
+                if isinstance(raw_hops, int) and not isinstance(raw_hops, bool) and raw_hops > 0
+                else 1
+            )
+            forwarded_proto = (
+                raw_protos[-trusted_hops] if len(raw_protos) >= trusted_hops else raw_protos[0]
+            )
+            if forwarded_proto in {"http", "https"}:
+                scheme = forwarded_proto
     host = (request.headers.get("host") or request.url.netloc).strip().lower()
     return f"{scheme}://{host}"
 
@@ -500,5 +529,14 @@ def build_frontend_redirect_url(
     base = f"{config.frontend_url}{safe_path}"
     if not query_params:
         return base
-    separator = "&" if "?" in base else "?"
-    return f"{base}{separator}{urlencode(query_params)}"
+    parsed = urlsplit(base)
+    merged_query = [*parse_qsl(parsed.query, keep_blank_values=True), *query_params.items()]
+    return urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            urlencode(merged_query),
+            parsed.fragment,
+        )
+    )

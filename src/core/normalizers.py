@@ -263,11 +263,20 @@ def normalize_title(raw: str | None) -> str:
     return cleaned or "Unknown title"
 
 
+_AUTHOR_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "v", "vi", "phd", "md", "esq", "dds"})
+
+
 def normalize_author(raw: str) -> str:
     author = " ".join(raw.split())
 
     if author.count(",") == 1:
         last, first = (part.strip() for part in author.split(",", 1))
+        suffix_check = re.sub(r"[^a-z]+", "", first.lower())
+        if suffix_check in _AUTHOR_SUFFIXES:
+            clean_name = last.strip(_AUTHOR_EDGE_CHARS)
+            clean_suffix = first.lstrip(_AUTHOR_EDGE_CHARS).rstrip(_NON_PERIOD_EDGE_CHARS)
+            if clean_name and clean_suffix:
+                return f"{clean_name}, {clean_suffix}"
         last = last.strip(_AUTHOR_EDGE_CHARS)
         first = _strip_first_name_edges(first)
         if first and last:
@@ -474,7 +483,195 @@ def normalize_genre_filter(raw: str | None) -> str | None:
 
 
 _PUBLISHER_EDGE_CHARS = string.whitespace + ",;:"
-_UNKNOWN_LANGUAGE_CODES = frozenset({"und", "mul", "zxx", "unknown", "none", "n a"})
+_UNKNOWN_LANGUAGE_CODES = frozenset({"und", "mul", "zxx", "unknown", "none", "n a", "na"})
+# Standard ISO 639-1 2-letter codes (excluding 'na' which collides with 'N/A' in book metadata).
+_ISO_639_1_CODES = frozenset(
+    {
+        "aa",
+        "ab",
+        "ae",
+        "af",
+        "ak",
+        "am",
+        "an",
+        "ar",
+        "as",
+        "av",
+        "ay",
+        "az",
+        "ba",
+        "be",
+        "bg",
+        "bh",
+        "bi",
+        "bm",
+        "bn",
+        "bo",
+        "br",
+        "bs",
+        "ca",
+        "ce",
+        "ch",
+        "co",
+        "cr",
+        "cs",
+        "cu",
+        "cv",
+        "cy",
+        "da",
+        "de",
+        "dv",
+        "dz",
+        "ee",
+        "el",
+        "en",
+        "eo",
+        "es",
+        "et",
+        "eu",
+        "fa",
+        "ff",
+        "fi",
+        "fj",
+        "fo",
+        "fr",
+        "fy",
+        "ga",
+        "gd",
+        "gl",
+        "gn",
+        "gu",
+        "gv",
+        "ha",
+        "he",
+        "hi",
+        "ho",
+        "hr",
+        "ht",
+        "hu",
+        "hy",
+        "hz",
+        "ia",
+        "id",
+        "ie",
+        "ig",
+        "ii",
+        "ik",
+        "io",
+        "is",
+        "it",
+        "iu",
+        "ja",
+        "jv",
+        "ka",
+        "kg",
+        "ki",
+        "kj",
+        "kk",
+        "kl",
+        "km",
+        "kn",
+        "ko",
+        "kr",
+        "ks",
+        "ku",
+        "kv",
+        "kw",
+        "ky",
+        "la",
+        "lb",
+        "lg",
+        "li",
+        "ln",
+        "lo",
+        "lt",
+        "lu",
+        "lv",
+        "mg",
+        "mh",
+        "mi",
+        "mk",
+        "ml",
+        "mn",
+        "mr",
+        "ms",
+        "mt",
+        "my",
+        "nb",
+        "nd",
+        "ne",
+        "ng",
+        "nl",
+        "nn",
+        "no",
+        "nr",
+        "nv",
+        "ny",
+        "oc",
+        "oj",
+        "om",
+        "or",
+        "os",
+        "pa",
+        "pi",
+        "pl",
+        "ps",
+        "pt",
+        "qu",
+        "rm",
+        "rn",
+        "ro",
+        "ru",
+        "rw",
+        "sa",
+        "sc",
+        "sd",
+        "se",
+        "sg",
+        "si",
+        "sk",
+        "sl",
+        "sm",
+        "sn",
+        "so",
+        "sq",
+        "sr",
+        "ss",
+        "st",
+        "su",
+        "sv",
+        "sw",
+        "ta",
+        "te",
+        "tg",
+        "th",
+        "ti",
+        "tk",
+        "tl",
+        "tn",
+        "to",
+        "tr",
+        "ts",
+        "tt",
+        "tw",
+        "ty",
+        "ug",
+        "uk",
+        "ur",
+        "uz",
+        "ve",
+        "vi",
+        "vo",
+        "wa",
+        "wo",
+        "xh",
+        "yi",
+        "yo",
+        "za",
+        "zh",
+        "zu",
+    }
+)
 _LANGUAGE_ALIASES: dict[str, str] = {
     "eng": "en",
     "english": "en",
@@ -603,8 +800,13 @@ def normalize_language(raw: str | None) -> str | None:
     if not cleaned:
         return None
 
-    if "/" in cleaned:
+    if "/languages/" in cleaned:
         cleaned = cleaned.rsplit("/", 1)[-1].strip()
+    elif "/" in cleaned:
+        return None
+
+    if re.search(r"\d", cleaned):
+        return None
 
     primary = re.split(r"[-_]", cleaned, maxsplit=1)[0].strip()
     normalized = re.sub(r"[^a-z]+", " ", primary).strip()
@@ -614,7 +816,13 @@ def normalize_language(raw: str | None) -> str | None:
     if normalized in _LANGUAGE_ALIASES:
         return _LANGUAGE_ALIASES[normalized]
 
-    if len(normalized) == 2 and normalized.isalpha():
+    # For BCP-47 tags like "en-US", "zh-Hans", or "zh-Hans-CN", reject bogus suffixes
+    # such as "no-such-lang".
+    if normalized in _ISO_639_1_CODES:
+        if "-" in cleaned or "_" in cleaned:
+            rest = re.split(r"[-_]", cleaned, maxsplit=1)[1].strip()
+            if not re.fullmatch(r"(?:[a-z]{2}|[a-z]{4}(?:[-_][a-z]{2})?)", rest):
+                return None
         return normalized
 
     return None
@@ -816,6 +1024,24 @@ def normalize_book(book: Book, *, preserve_explicit_broad: bool = False) -> Book
         if isinstance(book.created_by_user_id, str)
         else None
     )
+    safe_page_count = (
+        book.page_count
+        if (
+            not isinstance(book.page_count, bool)
+            and isinstance(book.page_count, int)
+            and 1 <= book.page_count <= 100_000
+        )
+        else None
+    )
+    safe_duration = (
+        book.duration_minutes
+        if (
+            not isinstance(book.duration_minutes, bool)
+            and isinstance(book.duration_minutes, int)
+            and 1 <= book.duration_minutes <= 1_000_000
+        )
+        else None
+    )
     return Book(
         isbn=isbn,
         title=normalize_title(book.title),
@@ -831,8 +1057,8 @@ def normalize_book(book: Book, *, preserve_explicit_broad: bool = False) -> Book
         format=normalize_book_format(book.format),
         language=normalize_language(book.language),
         publisher=normalize_publisher(book.publisher),
-        page_count=book.page_count,
-        duration_minutes=book.duration_minutes,
+        page_count=safe_page_count,
+        duration_minutes=safe_duration,
         source=book.source,
         created_by_user_id=created_by_user_id,
     )

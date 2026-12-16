@@ -72,6 +72,7 @@ def main() -> int:
         ROOT / "pyproject.toml",
         ROOT / "uv.lock",
         ROOT / "main.py",
+        ROOT / "scripts" / "normalize_catalog.py",
         SRC / "api" / "app.py",
         SRC / "api" / "auth.py",
         SRC / "api" / "cloud.py",
@@ -123,8 +124,8 @@ def main() -> int:
                 "src.infrastructure.postgres, src.api.app, src.api.auth, src.api.cloud, "
                 "src.api.dependencies, src.api.schemas, src.api.security, "
                 "src.api.routes.analytics, src.api.routes.auth, src.api.routes.books, "
-                "src.api.routes.works; "
-                "print('All core, infrastructure, and API modules imported successfully.')"
+                "src.api.routes.works, scripts.normalize_catalog; "
+                "print('All core, infrastructure, API, and script modules imported successfully.')"
             ),
         ],
         env,

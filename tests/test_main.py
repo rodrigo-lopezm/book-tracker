@@ -47,8 +47,8 @@ def test_format_book_includes_optional_edition_details() -> None:
         authors=["George Orwell"],
         genres=["Classics", "Science Fiction"],
         publish_date="1949",
-        literary_form="Novel",
-        format="Paperback",
+        literary_form="novel",
+        format="paperback",
         language="en",
         publisher="Signet Classics",
     )
@@ -58,8 +58,8 @@ def test_format_book_includes_optional_edition_details() -> None:
         "Author(s): George Orwell\n"
         "Publish date: 1949\n"
         "Genre(s): Classics, Science Fiction\n"
-        "Literary form: Novel\n"
-        "Format: Paperback\n"
+        "Literary form: novel\n"
+        "Format: paperback\n"
         "Language: en\n"
         "Publisher: Signet Classics"
     )
@@ -435,9 +435,12 @@ def test_main_reports_invalid_database_url(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    created_clients: list[object] = []
+
     class DummyOpenLibrary:
         def __init__(self) -> None:
             self.closed = False
+            created_clients.append(self)
 
         def close(self) -> None:
             self.closed = True
@@ -447,6 +450,8 @@ def test_main_reports_invalid_database_url(
 
     cli.main()
 
+    assert len(created_clients) == 1
+    assert getattr(created_clients[0], "closed", False) is True
     assert "Database configuration error" in captured_text(capsys)
 
 

@@ -48,7 +48,7 @@ book-tracker/
 ├── main.py                     # Thin CLI entry point
 ├── .env / .env.example         # Local secrets & config (USER_AGENT, DATABASE_URL, CORS/rate limits, optional OAuth/JWT & Cloud mode)
 ├── .aiignore / .gitignore      # Privacy & Git exclusions
-├── .github/workflows/CI.yml    # CI: runs agent_check.py + Docker Compose smoke checks on PRs and main
+├── .github/workflows/CI.yml    # CI: runs agent_check.py, live PostgreSQL integration tests & Docker Compose smoke checks on PRs and main
 ├── data/                       # Local SQLite DBs & sample fixtures (DBs ignored by Git)
 ├── docs/
 │   ├── PLAN.md                 # Phased roadmap & live progress tracker
@@ -64,13 +64,13 @@ book-tracker/
 │   ├── tailwind.config.ts      # Stitch design tokens
 │   └── src/
 │       ├── api/client.ts       # Typed BookTrackerApiClient (auth, GDPR export/erasure, books, overrides, consensus, sessions, works & analytics)
-│       ├── config.ts           # API base URL resolver (origin or same-origin '/') & cover URL sanitizer
+│       ├── config.ts           # API base URL resolver (origin or same-origin '/') & strict HTTP(S) URL sanitizer (`safeHttpUrl` / `safeCoverUrl`)
 │       ├── components/         # AccountModal, AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, AuthSignInView, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, LogSessionModal, PrivacyModal, StarRating, Toast, WorksView
 │       ├── hooks/              # useTheme (light/dark)
 │       ├── types/api.ts        # API contract types
 │       ├── utils/              # filters.ts, formatters.ts, isbn.ts
 │       └── test/               # Vitest + Testing Library suites
-├── scripts/                    # Standalone maintenance or seeding scripts (e.g., normalize_catalog.py)
+├── scripts/                    # Standalone maintenance scripts (e.g., normalize_catalog.py, verified by agent_check.py)
 ├── skills/                     # Modular domain & workflow skills (mandatory where noted in Section 5)
 │   ├── book-api-normalizer/SKILL.md
 │   ├── codebase-auditor/SKILL.md

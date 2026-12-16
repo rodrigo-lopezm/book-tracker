@@ -1,5 +1,7 @@
 # Requirements
 
+> **Historical Milestone Design Guide:** This document captures the original design notes for Milestone 4.4. For current end-to-end architecture, schema, API contracts, and deployment instructions, see [`AGENTS.md`](../../AGENTS.md), [`README.md`](../../README.md), and [`docs/PLAN.md`](../PLAN.md).
+
 ### Overview & Goals
 Milestone 4.4 completes the Milestone 4 MVP by hardening the **personal reading records layer** (`src/core/` and `src/infrastructure/database.py`) so it is clean, validated, and ready for Milestone 5's FastAPI endpoints and Milestone 6's Stitch-based web UI. It fixes two existing database assumptions—missing `(user_id, book_id)` uniqueness and unvalidated `user_books` writes—and exposes a **minimal** CLI interface in `main.py` strictly as a thin smoke/usage wrapper over the repository.
 

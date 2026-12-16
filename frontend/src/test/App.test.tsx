@@ -111,10 +111,32 @@ describe("App foundation shell", () => {
     expect(screen.getByText("0 books tracked")).toBeInTheDocument();
   });
 
-  it("shows clear error banner when backend is unreachable", async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockRejectedValue(new TypeError("Failed to fetch"));
+  it("shows clear error banner when backend is unreachable and recovers on retry without latching self-hosted mode", async () => {
+    const user = userEvent.setup();
+    let calls = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      calls += 1;
+      const url = String(input);
+      if (calls === 1) {
+        throw new TypeError("Failed to fetch");
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: false,
+          providers: ["github", "google"],
+          user: null,
+          cloud: {
+            official_cloud_mode: true,
+            advanced_analytics_enabled: false,
+            max_tracked_books: 500,
+            tracked_books_count: null,
+            supporter_url: null,
+          },
+        });
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
 
     const client = new BookTrackerApiClient({
       baseUrl: "http://localhost:8000",
@@ -124,9 +146,62 @@ describe("App foundation shell", () => {
     render(<App client={client} />);
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Unable to connect to the FastAPI backend");
+    expect(alert).toHaveTextContent("Unable to connect to the backend");
     expect(alert).toHaveTextContent("Failed to fetch");
     expect(screen.getByText("API offline")).toBeInTheDocument();
+
+    // Clicking Retry re-queries /api/auth/me and properly loads the Cloud Sign-In view.
+    await user.click(screen.getByRole("button", { name: /retry connection/i }));
+    expect(await screen.findByRole("link", { name: /continue with github/i })).toBeInTheDocument();
+  });
+
+  it("handles 401 session expiry centrally across API calls and returns to Sign-In", async () => {
+    const user = userEvent.setup();
+    let expireSession = false;
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: true,
+          providers: ["github"],
+          user: {
+            id: "u-1",
+            email: "reader@example.com",
+            display_name: "Reader",
+            role: "user",
+            tier: "free",
+            has_password: false,
+            oauth_accounts: [{ provider: "github", provider_email: "reader@example.com", linked_at: null }],
+          },
+        });
+      }
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      if (url.includes("/api/books") && init?.method === "PATCH" && expireSession) {
+        return jsonResponse({ detail: "Authentication required." }, 401);
+      }
+      if (url.includes("/api/books")) {
+        return jsonResponse({ items: [SAMPLE_BOOK], total: 1, limit: 12, offset: 0 });
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    render(<App client={client} />);
+    expect(await screen.findByText("Piranesi")).toBeInTheDocument();
+
+    expireSession = true;
+    const statusSelect = screen.getByLabelText(/status for piranesi/i);
+    await user.selectOptions(statusSelect, "completed");
+
+    expect(await screen.findByRole("link", { name: /continue with github/i })).toBeInTheDocument();
   });
 
   it("toggles Nightstand dark mode and updates html.dark class", async () => {

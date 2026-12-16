@@ -14,7 +14,7 @@ export function resolveApiBaseUrl(raw?: string): string {
   return normalized || DEFAULT_API_BASE_URL;
 }
 
-export function safeCoverUrl(url: string | null | undefined): string | null {
+export function safeHttpUrl(url: string | null | undefined): string | null {
   if (!url) {
     return null;
   }
@@ -24,11 +24,15 @@ export function safeCoverUrl(url: string | null | undefined): string | null {
   }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+    if ((parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname)) {
       return parsed.toString();
     }
     return null;
   } catch {
     return null;
   }
+}
+
+export function safeCoverUrl(url: string | null | undefined): string | null {
+  return safeHttpUrl(url);
 }

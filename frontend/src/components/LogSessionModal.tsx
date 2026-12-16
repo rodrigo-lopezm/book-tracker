@@ -15,6 +15,7 @@ import {
   formatProgressSummary,
 } from "../utils/formatters";
 import { BookCover } from "./BookCover";
+import { cleanIsbn, toIsbn13 } from "../utils/isbn";
 
 export interface LogSessionModalProps {
   open: boolean;
@@ -195,14 +196,21 @@ export function LogSessionModal({
   }, [open, submitting, markingCompleted, onClose]);
 
   const filteredPickerBooks = useMemo(() => {
-    const query = pickerSearch.trim().toLowerCase();
-    if (!query) {
+    const rawQuery = pickerSearch.trim();
+    if (!rawQuery) {
       return pickerBooks;
     }
+    const query = rawQuery.toLowerCase();
+    const cleanedQuery = cleanIsbn(rawQuery);
+    const canonicalIsbn13 = toIsbn13(rawQuery);
     return pickerBooks.filter((item) => {
       const titleMatch = item.book.title.toLowerCase().includes(query);
       const authorMatch = item.book.authors.some((a) => a.toLowerCase().includes(query));
-      const isbnMatch = item.book.isbn?.toLowerCase().includes(query) ?? false;
+      const storedIsbn = item.book.isbn ?? "";
+      const isbnMatch =
+        storedIsbn.toLowerCase().includes(query) ||
+        (cleanedQuery.length >= 4 && storedIsbn.toUpperCase().includes(cleanedQuery)) ||
+        (canonicalIsbn13 !== null && storedIsbn === canonicalIsbn13);
       return titleMatch || authorMatch || isbnMatch;
     });
   }, [pickerBooks, pickerSearch]);
@@ -517,9 +525,9 @@ export function LogSessionModal({
               {!pickerLoading && !pickerError && filteredPickerBooks.length === 0 && (
                 <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg text-center flex flex-col items-center gap-gutter-sm">
                   <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    {pickerBooks.length === 0
-                      ? "Your library is empty. Add a book first to log a reading session."
-                      : "No matching books found in your library."}
+                    {pickerSearch.trim().length > 0
+                      ? "No matching books found in your library."
+                      : "Your library is empty. Add a book first to log a reading session."}
                   </p>
                   <button
                     type="button"

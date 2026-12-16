@@ -122,9 +122,12 @@ def main(argv: list[str] | None = None) -> int:
         with ExitStack() as stack:
             provider = _build_refresh_provider(stack) if args.refresh_missing else None
             summary = run_normalization(args.db, dry_run=args.dry_run, provider=provider)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, sqlite3.Error, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("Catalog normalization interrupted.", file=sys.stderr)
+        return 130
 
     print(format_summary(summary, args.db))
     return 0

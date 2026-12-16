@@ -1,5 +1,7 @@
 # Requirements
 
+> **Historical Milestone Design Guide:** This document captures the original design notes for Milestone 2. For current end-to-end architecture, schema, API contracts, and deployment instructions, see [`AGENTS.md`](../../AGENTS.md), [`README.md`](../../README.md), and [`docs/PLAN.md`](../PLAN.md).
+
 ### Overview & Goals
 Milestone 2 adds a simple interactive terminal loop in `main.py`. The user types an ISBN and sees the book's title, authors, and publish date. The steps follow the pacing and simplicity rules in `AGENTS.md`.
 

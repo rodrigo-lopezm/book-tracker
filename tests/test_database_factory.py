@@ -387,7 +387,17 @@ def test_postgres_repository_works_rankings_and_crud_contract() -> None:
             FakePostgresCursor(fetchall_result=[ranking_row]),
             FakePostgresCursor(),  # _ensure_user
             FakePostgresCursor(fetchone_result={"id": 99}),  # save_user_book
-            FakePostgresCursor(rowcount=1),  # delete_user_book
+            FakePostgresCursor(
+                fetchone_result={
+                    "record_id": 99,
+                    "book_id": 42,
+                    "isbn": DUNE_ISBN13,
+                    "work_id": 3,
+                    "created_by_user_id": None,
+                }
+            ),  # delete_user_book target lookup
+            FakePostgresCursor(rowcount=1),  # DELETE FROM user_books
+            FakePostgresCursor(rowcount=0),  # DELETE FROM user_book_overrides
         ]
     )
     repo = PostgresBookRepository(connection=conn, initialize_schema=False)
@@ -408,7 +418,8 @@ def test_postgres_repository_works_rankings_and_crud_contract() -> None:
     assert "ON CONFLICT(user_id, book_id) DO UPDATE" in conn.executed[3][0]
 
     assert repo.delete_user_book("local", "0441172717") is True
-    assert "DELETE FROM user_books" in conn.executed[4][0]
+    assert any("DELETE FROM user_books" in sql for sql, _ in conn.executed)
+    assert any("DELETE FROM user_book_overrides" in sql for sql, _ in conn.executed)
     assert repo.delete_user_book("local", "not-an-isbn") is False
 
 
@@ -437,8 +448,10 @@ def test_postgres_dsn_connects_with_autocommit_and_initializes_schema_once_per_d
 
         assert len(connect_calls) == 2
         assert connect_calls[0][1]["autocommit"] is True
+        assert connect_calls[0][1]["connect_timeout"] == 10
         assert connect_calls[1][1]["autocommit"] is True
-        # First repo initializes the DDL statements; second reuses the per-DSN init marker.
+        # First repo initializes the DDL statements (with advisory lock); second reuses marker.
+        assert "pg_advisory_xact_lock" in connections[0].executed[0][0]
         assert len(connections[0].executed) == len(pg_module._POSTGRES_SCHEMA_STATEMENTS)
         assert connections[0].transactions_started == 1
         assert len(connections[1].executed) == 0
@@ -638,9 +651,33 @@ def test_postgres_resolve_or_create_work_handles_concurrent_external_key_conflic
     reason="Set TEST_POSTGRES_URL to run live PostgreSQL integration tests.",
 )
 def test_postgres_repository_live_roundtrip() -> None:
+    import uuid
+
     dsn = os.environ["TEST_POSTGRES_URL"]
+    uid = f"pg-live-{uuid.uuid4().hex[:12]}"
     with create_repository(dsn) as repo:
         assert isinstance(repo, PostgresBookRepository)
+        user = repo.create_user_with_oauth(
+            user_id=uid,
+            email=f"{uid}@example.com",
+            display_name="PG Live Reader",
+            role="user",
+            tier="free",
+            provider="github",
+            provider_user_id=f"gh-{uid}",
+            provider_email=f"{uid}@example.com",
+        )
+        assert user.id == uid
+        linked = repo.link_oauth_account(
+            user_id=uid,
+            provider="google",
+            provider_user_id=f"gg-{uid}",
+            provider_email=f"{uid}@example.com",
+        )
+        assert len(linked.oauth_accounts) == 2
+        unlinked = repo.unlink_oauth_account(user_id=uid, provider="google")
+        assert unlinked is not None and len(unlinked.oauth_accounts) == 1
+
         book_id = repo.save_book(
             Book(
                 isbn=DUNE_ISBN13,
@@ -649,21 +686,51 @@ def test_postgres_repository_live_roundtrip() -> None:
                 genres=["Science Fiction"],
                 publish_date="1965-08-01",
                 language="en",
+                source="open_library",
             )
         )
-        repo.save_user_book("pg-smoke-user", book_id, status="completed", rating=5, rereads=1)
+        record_id = repo.save_user_book(uid, book_id, status="to_read", rating=9, rereads=1)
+        patched = repo.patch_book_edition_by_record_id(
+            uid,
+            record_id,
+            book_format="hardcover",
+            literary_form="novel",
+            genres=["Classics"],
+            page_count=412,
+            isolate_user_override=True,
+        )
+        assert patched is not None and patched.has_user_override is True
+
+        rankings, rank_total = repo.query_user_work_rankings(uid, limit=10, offset=0)
+        assert rank_total == 1
+        assert rankings[0].work.literary_form == "novel"
+        assert rankings[0].work.genres == ["Classics"]
+
+        session_res = repo.add_reading_session(
+            uid, record_id, session_date="2026-05-14", pages_read=40, current_page=40
+        )
+        assert session_res is not None
+        assert session_res[1].status == "reading"
+
         items, total = repo.query_user_books(
-            "pg-smoke-user",
-            genre="sci-fi",
-            min_rating=4,
+            uid,
+            genre="classics",
+            min_rating=8,
             sort_by="rating",
             sort_dir="desc",
             limit=10,
             offset=0,
         )
-        assert total >= 1
-        assert any(item.book.isbn == DUNE_ISBN13 for item in items)
-        assert repo.delete_user_book("pg-smoke-user", DUNE_ISBN13) is True
+        assert total == 1 and items[0].book.isbn == DUNE_ISBN13
+
+        exported = repo.export_user_data(uid)
+        assert exported is not None
+        assert len(exported.books) == 1
+        assert len(exported.books[0].sessions) == 1
+        assert len(exported.edition_overrides) == 1
+
+        assert repo.delete_user_account(uid) is True
+        assert repo.get_user_by_id(uid) is None
 
 
 def test_factory_memory_shortcut_and_unset_env_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -838,7 +905,18 @@ def test_postgres_user_book_by_id_crud_and_isbn_q_search_contract() -> None:
             FakePostgresCursor(rowcount=1),  # patch_user_book_by_id UPDATE
             FakePostgresCursor(fetchone_result=user_book_row),  # patch_user_book_by_id reload
             FakePostgresCursor(fetchone_result=user_book_row),  # patch_user_book_by_id empty
-            FakePostgresCursor(rowcount=1),  # delete_user_book_by_id
+            FakePostgresCursor(
+                fetchone_result={
+                    "book_id": 50,
+                    "isbn": None,
+                    "work_id": 9,
+                    "created_by_user_id": "local",
+                }
+            ),  # delete_user_book_by_id target lookup
+            FakePostgresCursor(rowcount=1),  # DELETE FROM user_books
+            FakePostgresCursor(rowcount=0),  # DELETE FROM user_book_overrides
+            FakePostgresCursor(rowcount=1),  # DELETE private books_catalog
+            FakePostgresCursor(rowcount=1),  # DELETE orphaned works
             FakePostgresCursor(fetchone_result={"total": 1}),  # q exact ISBN count
             FakePostgresCursor(fetchall_result=[user_book_row]),  # q exact ISBN select
             FakePostgresCursor(fetchone_result={"total": 1}),  # q prefix ISBN count
@@ -869,19 +947,24 @@ def test_postgres_user_book_by_id_crud_and_isbn_q_search_contract() -> None:
 
     assert repo.patch_user_book_by_id("local", 12) is not None
     assert repo.delete_user_book_by_id("local", 12) is True
-    assert "DELETE FROM user_books" in conn.executed[6][0]
-    assert conn.executed[6][1] == ("local", 12)
+    assert any(
+        "DELETE FROM user_books" in sql and params == ("local", 12) for sql, params in conn.executed
+    )
+    assert any("DELETE FROM user_book_overrides" in sql for sql, _ in conn.executed)
+    assert any("DELETE FROM books_catalog" in sql for sql, _ in conn.executed)
 
     # Valid ISBN-10 in q adds exact canonical ISBN-13 match
+    before_exact = len(conn.executed)
     repo.query_user_books("local", q="0-441-17271-7")
-    exact_sql, exact_params = conn.executed[7]
+    exact_sql, exact_params = conn.executed[before_exact]
     assert "books_catalog.isbn = %s" in exact_sql
     assert exact_params is not None
     assert DUNE_ISBN13 in exact_params
 
     # Digit prefix in q adds LIKE fragment match
+    before_prefix = len(conn.executed)
     repo.query_user_books("local", q="978-0441")
-    prefix_sql, prefix_params = conn.executed[9]
+    prefix_sql, prefix_params = conn.executed[before_prefix]
     assert "books_catalog.isbn LIKE %s ESCAPE '\\'" in prefix_sql
     assert prefix_params is not None
     assert "%9780441%" in prefix_params
@@ -1313,3 +1396,182 @@ def test_postgres_cloud_overrides_and_gdpr_repository_contracts() -> None:
     assert any("DELETE FROM users WHERE id = %s" in sql for sql, _ in conn.executed)
     assert any("DELETE FROM books_catalog" in sql for sql, _ in conn.executed)
     assert any("DELETE FROM works" in sql for sql, _ in conn.executed)
+
+
+def test_postgres_oauth_consensus_override_reset_and_init_hardening_contracts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.core.errors import LastAuthMethodError
+    from src.infrastructure import postgres as pg_module
+
+    user_row = {
+        "id": "u-oauth",
+        "email": "oauth@example.com",
+        "display_name": "OAuth User",
+        "password_hash": None,
+        "role": "user",
+        "tier": "free",
+        "created_at": "2026-12-15T12:00:00+00:00",
+    }
+    gh_row = {
+        "provider": "github",
+        "provider_user_id": "gh-1",
+        "provider_email": "oauth@example.com",
+        "created_at": "2026-12-15T12:00:00+00:00",
+    }
+    gg_row = {
+        "provider": "google",
+        "provider_user_id": "gg-1",
+        "provider_email": "oauth@example.com",
+        "created_at": "2026-12-15T12:00:00+00:00",
+    }
+    book_row = {
+        "user_book_id": 11,
+        "user_id": "u-oauth",
+        "status": "reading",
+        "rating": 9,
+        "rereads": 0,
+        "notes": None,
+        "read_date": None,
+        "isbn": DUNE_ISBN13,
+        "title": "Dune",
+        "authors": ["Frank Herbert"],
+        "genres": ["Science Fiction"],
+        "publish_date": "1965",
+        "literary_form": "novel",
+        "format": "hardcover",
+        "page_count": 412,
+        "duration_minutes": None,
+        "language": "en",
+        "publisher": "Ace",
+        "cover_url": None,
+        "source": "open_library",
+        "created_by_user_id": None,
+        "work_external_key": "/works/OL893415W",
+        "has_user_override": False,
+        "session_count": 0,
+    }
+    override_row = {
+        "user_id": "u-other",
+        "book_id": 42,
+        "format": "hardcover",
+        "language": "en",
+        "page_count": 412,
+        "duration_minutes": None,
+        "publisher": None,
+        "publish_date": None,
+        "cover_url": None,
+        "literary_form": "novel",
+        "genres": ["Science Fiction"],
+        "updated_at": "2026-12-15T12:00:00+00:00",
+    }
+
+    conn = FakePostgresConnection(
+        responses=[
+            # get_user_by_id
+            FakePostgresCursor(fetchone_result=user_row),
+            FakePostgresCursor(fetchall_result=[gh_row]),
+            # get_user_by_email
+            FakePostgresCursor(fetchone_result=user_row),
+            FakePostgresCursor(fetchall_result=[gh_row]),
+            # get_user_by_oauth
+            FakePostgresCursor(fetchone_result={"user_id": "u-oauth"}),
+            FakePostgresCursor(fetchone_result=user_row),
+            FakePostgresCursor(fetchall_result=[gh_row]),
+            # create_user_with_oauth
+            FakePostgresCursor(fetchone_result=None),
+            FakePostgresCursor(fetchone_result=None),
+            FakePostgresCursor(),  # INSERT users
+            FakePostgresCursor(),  # INSERT user_oauth_accounts
+            FakePostgresCursor(fetchone_result=user_row),
+            FakePostgresCursor(fetchall_result=[gh_row]),
+            # sync_oauth_login
+            FakePostgresCursor(fetchone_result=user_row),
+            FakePostgresCursor(),  # UPDATE provider_email
+            FakePostgresCursor(),  # UPDATE users
+            FakePostgresCursor(fetchone_result={**user_row, "role": "admin"}),
+            FakePostgresCursor(fetchall_result=[gh_row]),
+            # link_oauth_account
+            FakePostgresCursor(fetchone_result={"id": "u-oauth"}),
+            FakePostgresCursor(fetchone_result=None),
+            FakePostgresCursor(fetchone_result=None),
+            FakePostgresCursor(),  # INSERT google
+            FakePostgresCursor(fetchone_result=user_row),
+            FakePostgresCursor(fetchall_result=[gh_row, gg_row]),
+            # unlink_oauth_account (success with 2 methods)
+            FakePostgresCursor(fetchone_result={"id": "u-oauth", "password_hash": None}),
+            FakePostgresCursor(fetchall_result=[{"provider": "github"}, {"provider": "google"}]),
+            FakePostgresCursor(),  # DELETE google
+            FakePostgresCursor(fetchone_result=user_row),
+            FakePostgresCursor(fetchall_result=[gh_row]),
+            # unlink_oauth_account (blocked as last method)
+            FakePostgresCursor(fetchone_result={"id": "u-oauth", "password_hash": None}),
+            FakePostgresCursor(fetchall_result=[{"provider": "github"}]),
+            # update_user_role
+            FakePostgresCursor(rowcount=1),
+            FakePostgresCursor(fetchone_result={**user_row, "role": "admin"}),
+            FakePostgresCursor(fetchall_result=[gh_row]),
+            # delete_user_book_override_by_record_id
+            FakePostgresCursor(fetchone_result={"book_id": 42}),
+            FakePostgresCursor(rowcount=1),
+            FakePostgresCursor(fetchone_result=book_row),
+            # get_edition_consensus_inputs
+            FakePostgresCursor(
+                fetchone_result={"book_id": 42, "isbn": DUNE_ISBN13, "created_by_user_id": None}
+            ),
+            FakePostgresCursor(fetchone_result=book_row),
+            FakePostgresCursor(fetchall_result=[override_row]),
+        ]
+    )
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    assert repo.get_user_by_id("u-oauth") is not None
+    assert repo.get_user_by_email("oauth@example.com") is not None
+    assert repo.get_user_by_oauth("github", "gh-1") is not None
+    created = repo.create_user_with_oauth(
+        user_id="u-oauth",
+        email="oauth@example.com",
+        display_name="OAuth User",
+        provider="github",
+        provider_user_id="gh-1",
+    )
+    assert created.id == "u-oauth"
+    synced = repo.sync_oauth_login(
+        user_id="u-oauth",
+        provider="github",
+        provider_user_id="gh-1",
+        email="oauth@example.com",
+        promote_to_admin=True,
+    )
+    assert synced.role == "admin"
+    linked = repo.link_oauth_account(user_id="u-oauth", provider="google", provider_user_id="gg-1")
+    assert len(linked.oauth_accounts) == 2
+    unlinked = repo.unlink_oauth_account(user_id="u-oauth", provider="google")
+    assert unlinked is not None and len(unlinked.oauth_accounts) == 1
+    with pytest.raises(LastAuthMethodError):
+        repo.unlink_oauth_account(user_id="u-oauth", provider="github")
+
+    role_user = repo.update_user_role("u-oauth", "admin")
+    assert role_user is not None and role_user.role == "admin"
+    assert repo.update_user_tier("   ", "pro") is None
+
+    reset = repo.delete_user_book_override_by_record_id("u-oauth", 11)
+    assert reset is not None and reset.has_user_override is False
+    consensus_inputs = repo.get_edition_consensus_inputs("u-oauth", 11)
+    assert consensus_inputs is not None and len(consensus_inputs[1]) == 1
+
+    # Verify connection is closed cleanly if schema initialization raises.
+    pg_module._reset_initialized_dsns()
+    leaked_conn = FakePostgresConnection()
+
+    def failing_execute(_sql: str, _params: Any = None) -> FakePostgresCursor:
+        raise RuntimeError("DDL boom")
+
+    leaked_conn.execute = failing_execute  # type: ignore[method-assign]
+    monkeypatch.setattr(pg_module.psycopg, "connect", lambda *_a, **_kw: leaked_conn)
+    try:
+        with pytest.raises(RuntimeError, match="DDL boom"):
+            PostgresBookRepository("postgresql://u:p@db.example.com:5432/faildb")
+        assert leaked_conn.closed is True
+    finally:
+        pg_module._reset_initialized_dsns()

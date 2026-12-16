@@ -32,8 +32,10 @@ services:
         value: "10080"
       - key: COOKIE_SECURE
         value: "true"
+      # Set "lax" for same-site custom subdomains (e.g. app.example.com + api.example.com)
+      # or "none" for cross-site hosting (e.g. *.vercel.app + *.onrender.com).
       - key: COOKIE_SAMESITE
-        value: "lax"
+        sync: false
       - key: TRUST_PROXY_HEADERS
         value: "true"
       - key: TRUSTED_PROXY_HOPS

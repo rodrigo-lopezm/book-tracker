@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ApiError, BookTrackerApiClient } from "../api/client";
 import type {
   BookFormat,
   BookLookupResponse,
+  CloudStatusResponse,
   LiteraryForm,
   ReadingStatus,
   TrackBookRequest,
@@ -28,6 +29,7 @@ import { StarRating } from "./StarRating";
 export interface AddBookModalProps {
   open: boolean;
   client: BookTrackerApiClient;
+  cloudStatus?: CloudStatusResponse;
   defaultStatus?: ReadingStatus;
   contextNotice?: string | null;
   onClose: () => void;
@@ -49,6 +51,7 @@ const INPUT_CLASSES =
 export function AddBookModal({
   open,
   client,
+  cloudStatus,
   defaultStatus = "to_read",
   contextNotice = null,
   onClose,
@@ -86,9 +89,12 @@ export function AddBookModal({
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const lookupAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!open) {
+      lookupAbortRef.current?.abort();
+      lookupAbortRef.current = null;
       return;
     }
     setMode("isbn");
@@ -118,6 +124,10 @@ export function AddBookModal({
     setManualNotes("");
     setSubmitting(false);
     setErrorMessage(null);
+    return () => {
+      lookupAbortRef.current?.abort();
+      lookupAbortRef.current = null;
+    };
   }, [open, defaultStatus]);
 
   useEffect(() => {
@@ -146,12 +156,18 @@ export function AddBookModal({
       return;
     }
 
+    lookupAbortRef.current?.abort();
+    const controller = new AbortController();
+    lookupAbortRef.current = controller;
     setLookingUp(true);
     setErrorMessage(null);
     setLookupResult(null);
 
     try {
-      const result = await client.lookupBook(cleaned);
+      const result = await client.lookupBook(cleaned, controller.signal);
+      if (controller.signal.aborted) {
+        return;
+      }
       setLookupResult(result);
       setFallbackCoverUrl("");
       if (result.existing_record) {
@@ -164,6 +180,9 @@ export function AddBookModal({
         setIsbnNotes("");
       }
     } catch (err) {
+      if (controller.signal.aborted) {
+        return;
+      }
       if (err instanceof ApiError && err.status === 404) {
         setManualIsbn(cleaned);
         setShowMoreDetails(true);
@@ -176,7 +195,12 @@ export function AddBookModal({
         setErrorMessage(err instanceof Error ? err.message : "ISBN lookup failed.");
       }
     } finally {
-      setLookingUp(false);
+      if (lookupAbortRef.current === controller) {
+        lookupAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setLookingUp(false);
+      }
     }
   };
 
@@ -352,6 +376,21 @@ export function AddBookModal({
           </div>
         )}
 
+        {/* Cloud Free Quota Notice (when at cap) */}
+        {cloudStatus?.official_cloud_mode &&
+          cloudStatus.max_tracked_books !== null &&
+          cloudStatus.tracked_books_count !== null &&
+          cloudStatus.tracked_books_count >= cloudStatus.max_tracked_books && (
+            <div
+              role="note"
+              className="mx-gutter-lg mt-gutter-md rounded-md bg-light-secondary-container/40 dark:bg-dark-secondary-container/40 border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-surface dark:text-dark-on-surface"
+            >
+              Free cloud library limit ({cloudStatus.tracked_books_count}/
+              {cloudStatus.max_tracked_books} books) reached. You can still update already-tracked
+              editions, support Leafline for unlimited cloud storage, or self-host for free.
+            </div>
+          )}
+
         {/* Mode Switch Tabs */}
         <div className="px-gutter-lg pt-gutter-md">
           <div
@@ -363,12 +402,13 @@ export function AddBookModal({
               type="button"
               role="tab"
               aria-selected={mode === "isbn"}
+              disabled={lookingUp || submitting}
               onClick={() => {
                 setMode("isbn");
                 setManualNotice(null);
                 setErrorMessage(null);
               }}
-              className={`inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full font-label text-label-md transition-colors duration-state-change ${
+              className={`inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full font-label text-label-md disabled:opacity-50 transition-colors duration-state-change ${
                 mode === "isbn"
                   ? "bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary"
                   : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
@@ -383,11 +423,12 @@ export function AddBookModal({
               type="button"
               role="tab"
               aria-selected={mode === "manual"}
+              disabled={lookingUp || submitting}
               onClick={() => {
                 setMode("manual");
                 setErrorMessage(null);
               }}
-              className={`inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full font-label text-label-md transition-colors duration-state-change ${
+              className={`inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full font-label text-label-md disabled:opacity-50 transition-colors duration-state-change ${
                 mode === "manual"
                   ? "bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary"
                   : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -537,6 +536,9 @@ def test_oauth_routes_use_strict_write_rate_limit_and_self_hosted_default(tmp_pa
     assert limited_client.get("/api/auth/github/login", follow_redirects=False).status_code == 302
     assert limited_client.get("/api/auth/github/login", follow_redirects=False).status_code == 429
 
+    # 1b. Mixed-case provider path cannot bypass strict write-tier rate limit.
+    assert limited_client.get("/api/auth/GITHUB/login", follow_redirects=False).status_code == 429
+
     # 2. Default self-hosted mode (AUTH_ENABLED=false): no login required and OAuth routes 404.
     local_client, _ = _create_auth_test_client(
         tmp_path,
@@ -548,5 +550,60 @@ def test_oauth_routes_use_strict_write_rate_limit_and_self_hosted_default(tmp_pa
     assert me.json()["user"]["role"] == "admin"
     assert local_client.get("/api/auth/github/login").status_code == 404
     assert local_client.get("/api/books").status_code == 200
-    # Verify invalid state cookie is rejected cleanly without crashing.
-    _ = json.dumps({"ok": True})
+
+    # 3. Missing, tampered, or mismatched OAuth state cookies redirect to ?auth_error=invalid_state.
+    auth_client, _ = _create_auth_test_client(tmp_path, oauth_client=_build_mock_oauth_client())
+    missing_state = auth_client.get(
+        "/api/auth/github/callback",
+        params={"code": "gh-code", "state": "bogus"},
+        follow_redirects=False,
+    )
+    assert missing_state.status_code == 302
+    assert "auth_error=invalid_state" in missing_state.headers["location"]
+
+    auth_client.cookies.set("bt_oauth_state", "not-a-valid-jwt")
+    tampered_state = auth_client.get(
+        "/api/auth/github/callback",
+        params={"code": "gh-code", "state": "bogus"},
+        follow_redirects=False,
+    )
+    assert tampered_state.status_code == 302
+    assert "auth_error=invalid_state" in tampered_state.headers["location"]
+
+    # 4. Public .env.example placeholder JWT_SECRET is rejected when AUTH_ENABLED=true.
+    with pytest.raises(ConfigurationError, match="placeholder"):
+        AuthConfig(
+            auth_enabled=True,
+            jwt_secret="replace-with-a-random-secret-at-least-32-characters-long",
+            github=_DEFAULT_GITHUB_CONFIG,
+        )
+
+    # 5. build_frontend_redirect_url places query params before any URL #fragment.
+    from src.api.auth import build_frontend_redirect_url
+
+    redirect_url = build_frontend_redirect_url(
+        _make_auth_config(),
+        next_path="/#analytics",
+        query_params={"auth_error": "invalid_state"},
+    )
+    assert redirect_url == f"{TEST_FRONTEND_URL}/?auth_error=invalid_state#analytics"
+
+    # 6. Blank user_id on admin tier PATCH returns 404 (not 500).
+    admin_client, _ = _create_auth_test_client(
+        tmp_path,
+        oauth_client=_build_mock_oauth_client(),
+        auth_config=_make_auth_config(admin_emails=frozenset({"ada@example.com"})),
+    )
+    start = admin_client.get("/api/auth/github/login", follow_redirects=False)
+    state_nonce = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
+    admin_client.get(
+        "/api/auth/github/callback",
+        params={"code": "ok", "state": state_nonce},
+        follow_redirects=False,
+    )
+    blank_tier = admin_client.patch(
+        "/api/auth/users/%20/tier",
+        json={"tier": "pro"},
+        headers={"Origin": TEST_FRONTEND_URL},
+    )
+    assert blank_tier.status_code == 404

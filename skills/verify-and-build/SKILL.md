@@ -21,7 +21,7 @@ description: Mandatory skill for implementing Book Tracker features cleanly with
 - Write corresponding Python tests under `tests/test_<module>.py` and frontend tests under `frontend/src/test/`.
 
 ## 3. Mandatory Verification Gate
-Run the bundled verification script using `uv` before concluding any coding task (it verifies Python imports, Ruff lint/format, `pytest`, offline CLI smoke check, plus `frontend/` TypeScript typecheck, ESLint, Vitest, and Vite build):
+Run the bundled verification script using `uv` before concluding any coding task (it verifies Python imports including `scripts/normalize_catalog.py`, Ruff lint/format, `pytest`, offline CLI smoke check, plus `frontend/` TypeScript typecheck, ESLint, Vitest, and Vite build):
 
 ```bash
 uv run python skills/verify-and-build/scripts/agent_check.py

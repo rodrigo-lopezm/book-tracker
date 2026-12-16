@@ -1,5 +1,7 @@
 # Requirements
 
+> **Historical Milestone Design Guide:** This document captures the original design notes for Milestone 4.3. For current end-to-end architecture, schema, API contracts, and deployment instructions, see [`AGENTS.md`](../../AGENTS.md), [`README.md`](../../README.md), and [`docs/PLAN.md`](../PLAN.md).
+
 ### Overview & Goals
 Milestone 4.3 wires the complete book-lookup fallback chain (`Local DB -> Open Library -> Google Books -> Manual Entry`) into `main.py` and unifies normalization across **every filterable and sortable `Book` field** (`isbn`, `title`, `authors`, `genres`, `publish_date`). After this increment, a book fetched from Open Library, Google Books, or manual entry produces consistent, comparable, sortable metadata—so filtering and sorting behave identically regardless of which provider supplied the record.
 
