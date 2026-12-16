@@ -100,18 +100,27 @@ describe("Milestone 9.1 — OAuth Authentication & Account Linking UI", () => {
         };
         return jsonResponse(currentUser);
       }
+      if (url.endsWith("/api/auth/google/link?next=%2F") && method === "POST") {
+        return jsonResponse({
+          authorize_url: "https://accounts.google.com/o/oauth2/v2/auth?state=nonce-1",
+        });
+      }
       if (url.endsWith("/api/auth/logout") && method === "POST") {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith("/api/auth/logout-all") && method === "POST") {
         return new Response(null, { status: 204 });
       }
       return jsonResponse({ detail: "Not found" }, 404);
     });
 
+    const navigateMock = vi.fn();
     const client = new BookTrackerApiClient({
       baseUrl: "http://127.0.0.1:8000",
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
-    render(<App client={client} />);
+    render(<App client={client} onNavigate={navigateMock} />);
 
     await screen.findByRole("heading", { name: /my library/i });
     const accountButtons = screen.getAllByRole("button", { name: /manage account/i });
@@ -136,14 +145,125 @@ describe("Milestone 9.1 — OAuth Authentication & Account Linking UI", () => {
       expect(remainingUnlink).toHaveLength(1);
       expect(remainingUnlink[0]).toBeDisabled();
     });
-    expect(screen.getByRole("link", { name: /link google/i })).toHaveAttribute(
-      "href",
-      "http://127.0.0.1:8000/api/auth/google/link?next=%2F",
-    );
+    const linkGoogleBtn = screen.getByRole("button", { name: /link google/i });
+    await user.click(linkGoogleBtn);
+    await waitFor(() => {
+      expect(navigateMock).toHaveBeenCalledWith(
+        "https://accounts.google.com/o/oauth2/v2/auth?state=nonce-1",
+      );
+    });
+  });
 
-    // Sign out -> returns cleanly to Sign In view.
-    await user.click(screen.getByRole("button", { name: /sign out/i }));
+  it("supports single-device sign out via POST /api/auth/logout", async () => {
+    const user = userEvent.setup();
+    let logoutCalls = 0;
+    const currentUser: AuthUserResponse = {
+      id: "user-123",
+      email: "ada@example.com",
+      display_name: "Ada Reader",
+      role: "user",
+      tier: "free",
+      has_password: false,
+      oauth_accounts: [
+        { provider: "github", provider_email: "ada@example.com", linked_at: "2026-12-13" },
+      ],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: true,
+          providers: ["github", "google"],
+          user: currentUser,
+        } satisfies AuthMeResponse);
+      }
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      if (url.includes("/api/books")) {
+        return jsonResponse({ items: [], total: 0, limit: 12, offset: 0 });
+      }
+      if (url.endsWith("/api/auth/logout") && method === "POST") {
+        logoutCalls += 1;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    render(<App client={client} />);
+    await screen.findByRole("heading", { name: /my library/i });
+    const accountButtons = screen.getAllByRole("button", { name: /manage account/i });
+    await user.click(accountButtons[accountButtons.length - 1]);
+
+    const dialog = await screen.findByRole("dialog", { name: /account & sign-in/i });
+    await user.click(within(dialog).getByRole("button", { name: /^sign out$/i }));
+
     expect(await screen.findByRole("heading", { name: /sign in to leafline/i })).toBeInTheDocument();
+    expect(logoutCalls).toBe(1);
+  });
+
+  it("supports signing out all devices via POST /api/auth/logout-all", async () => {
+    const user = userEvent.setup();
+    let logoutAllCalls = 0;
+    const currentUser: AuthUserResponse = {
+      id: "user-123",
+      email: "ada@example.com",
+      display_name: "Ada Reader",
+      role: "user",
+      tier: "free",
+      has_password: false,
+      oauth_accounts: [
+        { provider: "github", provider_email: "ada@example.com", linked_at: "2026-12-13" },
+      ],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: true,
+          providers: ["github", "google"],
+          user: currentUser,
+        } satisfies AuthMeResponse);
+      }
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      if (url.includes("/api/books")) {
+        return jsonResponse({ items: [], total: 0, limit: 12, offset: 0 });
+      }
+      if (url.endsWith("/api/auth/logout-all") && method === "POST") {
+        logoutAllCalls += 1;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    render(<App client={client} />);
+    await screen.findByRole("heading", { name: /my library/i });
+    const accountButtons = screen.getAllByRole("button", { name: /manage account/i });
+    await user.click(accountButtons[accountButtons.length - 1]);
+
+    const dialog = await screen.findByRole("dialog", { name: /account & sign-in/i });
+    await user.click(within(dialog).getByRole("button", { name: /sign out all devices/i }));
+
+    expect(await screen.findByRole("heading", { name: /sign in to leafline/i })).toBeInTheDocument();
+    expect(logoutAllCalls).toBe(1);
   });
 
   it("bypasses Sign In completely when auth_enabled is false (self-hosted mode)", async () => {

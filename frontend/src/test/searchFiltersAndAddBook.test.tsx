@@ -437,4 +437,48 @@ describe("Increment 6.3 — Reactive Search, Combined Filters & Add-Book Flow", 
 
     expect(await screen.findByText('Updated "Dune" in your library.')).toBeInTheDocument();
   });
+
+  it("explains 503 upstream provider outages clearly and offers manual entry switch", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/health") {
+        return jsonResponse({ status: "ok" });
+      }
+      if (url.pathname.startsWith("/api/books/lookup/")) {
+        return jsonResponse(
+          {
+            detail:
+              "External catalog lookup is temporarily unavailable (Open Library returned HTTP 503.) Please try again shortly or enter the book manually.",
+          },
+          503,
+        );
+      }
+      return jsonResponse({ items: [], total: 0, limit: 12, offset: 0 });
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock,
+    });
+
+    render(<App client={client} />);
+    await screen.findByText("No books on this shelf yet");
+
+    await user.click(screen.getByRole("button", { name: /add your first book/i }));
+    const dialog = await screen.findByRole("dialog", { name: /add a book/i });
+
+    await user.type(within(dialog).getByLabelText(/isbn-10 or isbn-13/i), "9780441172719");
+    await user.click(within(dialog).getByRole("button", { name: /^lookup$/i }));
+
+    // Stays on ISBN tab with clear 503 reason instead of claiming "not found"
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(/temporarily unavailable/i);
+    expect(alert).toHaveTextContent(/Open Library returned HTTP 503/i);
+
+    // User can opt into Manual mode with ISBN prefilled
+    await user.click(within(alert).getByRole("button", { name: /enter details manually instead/i }));
+    expect(within(dialog).getByRole("note")).toHaveTextContent(/external lookup was unavailable/i);
+    expect(within(dialog).getByLabelText(/isbn \(optional\)/i)).toHaveValue("9780441172719");
+  });
 });

@@ -8,7 +8,7 @@ Open Library API without making actual network requests or requiring external mo
 import httpx
 import pytest
 
-from src.core.errors import ConfigurationError
+from src.core.errors import ConfigurationError, ProviderUnavailableError
 from src.core.models import Book
 from src.infrastructure.open_library import (
     COVER_SIZE,
@@ -362,62 +362,61 @@ def test_get_by_isbn_not_found_404_returns_none():
     assert book is None
 
 
-def test_get_by_isbn_server_error_500_returns_none():
-    """HTTP 500 server error returns None without uncaught exception."""
+def test_get_by_isbn_server_error_500_raises_provider_unavailable():
+    """HTTP 500 server error raises ProviderUnavailableError with status details."""
 
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, text="Internal Server Error")
 
     client = OpenLibraryClient(client=build_mock_client(handler))
-    book = client.get_by_isbn(VALID_ISBN13)
+    with pytest.raises(ProviderUnavailableError, match="HTTP 500") as exc_info:
+        client.get_by_isbn(VALID_ISBN13)
+    assert exc_info.value.provider == "open_library"
+    assert exc_info.value.status_code == 500
 
-    assert book is None
 
-
-def test_get_by_isbn_connection_error_returns_none():
-    """httpx.ConnectError is caught and results in None."""
+def test_get_by_isbn_connection_error_raises_provider_unavailable():
+    """httpx.ConnectError is mapped to ProviderUnavailableError."""
 
     def handler(_request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("Network unreachable")
 
     client = OpenLibraryClient(client=build_mock_client(handler))
-    book = client.get_by_isbn(VALID_ISBN13)
+    with pytest.raises(ProviderUnavailableError, match="could not be reached"):
+        client.get_by_isbn(VALID_ISBN13)
 
-    assert book is None
 
-
-def test_get_by_isbn_timeout_returns_none():
-    """httpx.TimeoutException is caught and results in None."""
+def test_get_by_isbn_timeout_raises_provider_unavailable():
+    """httpx.TimeoutException is mapped to ProviderUnavailableError."""
 
     def handler(_request: httpx.Request) -> httpx.Response:
         raise httpx.TimeoutException("Connection timed out")
 
     client = OpenLibraryClient(client=build_mock_client(handler))
-    book = client.get_by_isbn(VALID_ISBN13)
+    with pytest.raises(ProviderUnavailableError, match="timed out"):
+        client.get_by_isbn(VALID_ISBN13)
 
-    assert book is None
 
-
-def test_get_by_isbn_malformed_json_returns_none():
-    """Invalid JSON response returns None gracefully."""
+def test_get_by_isbn_malformed_json_raises_provider_unavailable():
+    """Invalid JSON response raises ProviderUnavailableError."""
 
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"<html>Internal Error</html>")
 
     client = OpenLibraryClient(client=build_mock_client(handler))
-    book = client.get_by_isbn(VALID_ISBN13)
+    with pytest.raises(ProviderUnavailableError, match="unexpected response"):
+        client.get_by_isbn(VALID_ISBN13)
 
-    assert book is None
 
-
-def test_get_by_isbn_non_dict_json_returns_none():
-    """Non-object JSON payloads return None instead of raising AttributeError."""
+def test_get_by_isbn_non_dict_json_raises_provider_unavailable():
+    """Non-object JSON payloads raise ProviderUnavailableError instead of AttributeError."""
 
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=["unexpected", "list"])
 
     client = OpenLibraryClient(client=build_mock_client(handler))
-    assert client.get_by_isbn(VALID_ISBN13) is None
+    with pytest.raises(ProviderUnavailableError, match="unexpected response"):
+        client.get_by_isbn(VALID_ISBN13)
 
 
 def test_get_by_isbn_ignores_malformed_author_and_cover_entries():

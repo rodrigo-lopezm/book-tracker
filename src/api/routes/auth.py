@@ -39,6 +39,7 @@ from src.api.schemas import (
     AuthUserResponse,
     CloudStatusResponse,
     DeleteAccountRequest,
+    OAuthLinkStartResponse,
     PatchUserProfileRequest,
     UpdateUserTierRequest,
     UserDataExportResponse,
@@ -239,6 +240,20 @@ def logout(
     return response
 
 
+@router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
+def logout_all_devices(
+    repository: RepositoryDep,
+    auth_config: AuthConfigDep,
+    current_user: CurrentUserDep,
+) -> Response:
+    _require_auth_enabled(auth_config)
+    repository.increment_user_token_version(current_user.id)
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    clear_session_cookie(response, auth_config)
+    clear_oauth_state_cookie(response, auth_config)
+    return response
+
+
 @router.get("/{provider}/login")
 def oauth_login_start(
     provider: str,
@@ -273,15 +288,16 @@ def oauth_login_start(
     return response
 
 
-@router.get("/{provider}/link")
+@router.post("/{provider}/link", response_model=OAuthLinkStartResponse)
 def oauth_link_start(
     provider: str,
     request: Request,
+    response: Response,
     auth_config: AuthConfigDep,
     oauth_client: OAuthClientDep,
     current_user: CurrentUserDep,
     next_path: Annotated[str | None, Query(alias="next")] = None,
-) -> RedirectResponse:
+) -> OAuthLinkStartResponse:
     _require_auth_enabled(auth_config)
     valid_provider = _require_enabled_provider(provider, oauth_client)
 
@@ -304,9 +320,8 @@ def oauth_link_start(
         code_challenge=code_challenge,
     )
 
-    response = RedirectResponse(url=authorize_url, status_code=status.HTTP_302_FOUND)
     set_oauth_state_cookie(response, auth_config, state_token)
-    return response
+    return OAuthLinkStartResponse(authorize_url=authorize_url)
 
 
 @router.get("/{provider}/callback")
@@ -360,8 +375,15 @@ def oauth_callback(
         session_claims = (
             decode_session_token(auth_config, session_cookie) if session_cookie else None
         )
+        session_user = (
+            repository.get_user_by_id(session_claims.user_id)
+            if session_claims is not None
+            else None
+        )
         if (
             session_claims is None
+            or session_user is None
+            or session_user.token_version != session_claims.token_version
             or state_claims.user_id is None
             or not hmac.compare_digest(session_claims.user_id, state_claims.user_id)
         ):
@@ -396,13 +418,22 @@ def oauth_callback(
     is_supporter = cloud_config.is_supporter_email(profile.email, verified=profile.email_verified)
     existing_user = repository.get_user_by_oauth(valid_provider, profile.provider_user_id)
     if existing_user is not None:
+        account_is_admin = (
+            is_admin
+            or auth_config.is_admin_email(existing_user.email, verified=True)
+            or any(
+                auth_config.is_admin_email(account.provider_email, verified=True)
+                for account in existing_user.oauth_accounts
+            )
+        )
         user = repository.sync_oauth_login(
             user_id=existing_user.id,
             provider=valid_provider,
             provider_user_id=profile.provider_user_id,
             email=verified_email,
             display_name=profile.display_name,
-            promote_to_admin=is_admin,
+            promote_to_admin=account_is_admin,
+            sync_admin_role=True,
             promote_to_pro=is_supporter,
         )
     else:
@@ -426,7 +457,12 @@ def oauth_callback(
                 next_path=next_path,
             )
 
-    session_token = create_session_token(auth_config, user_id=user.id, role=user.role)
+    session_token = create_session_token(
+        auth_config,
+        user_id=user.id,
+        role=user.role,
+        token_version=user.token_version,
+    )
     target = build_frontend_redirect_url(auth_config, next_path=next_path)
     response = RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
     set_session_cookie(response, auth_config, session_token)

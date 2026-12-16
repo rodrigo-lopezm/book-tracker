@@ -21,17 +21,17 @@ Implemented in `src/core/utils.py`:
 * **Primary Provider (`src/infrastructure/open_library.py`):**
   * Uses `GET https://openlibrary.org/isbn/{clean_isbn}.json?default=false`, resolves author keys via `GET {author_key}.json` (capped at `_MAX_AUTHOR_LOOKUPS = 8` within an 8s total lookup budget), extracts `works[0].key`, `languages[0].key`, `publishers[0]`, `physical_format`, bounded `number_of_pages` (`1 <= page_count <= MAX_PAGE_NUMBER`), `subjects`, cover URLs (`https://covers.openlibrary.org/b/id/{cover_id}-M.jpg`), and sets `source="open_library"`.
   * Enforces a non-default `USER_AGENT` loaded from `.env` (raises `ConfigurationError`, a `ValueError` subclass, at initialization if missing or default).
-  * Uses `httpx` with explicit timeouts and redirect following; returns `None` cleanly on invalid ISBN, `404`, or network errors while logging at `WARNING`/`ERROR`.
+  * Uses `httpx` with explicit timeouts and redirect following; returns `None` cleanly on invalid ISBN or genuine `404` misses, and raises `ProviderUnavailableError` on upstream HTTP errors (`429`, `5xx`), timeouts, network failures, or malformed JSON payloads while logging at `WARNING`/`ERROR`.
 * **Fallback Provider (`src/infrastructure/google_books.py`):**
   * Uses `GET https://www.googleapis.com/books/v1/volumes?q=isbn:{clean_isbn}` with `follow_redirects=False` (preventing `X-Goog-Api-Key` header leakage on unexpected redirects) and sends `GOOGLE_BOOKS_API_KEY` via the `X-Goog-Api-Key` header (never in URL query strings so logs never leak keys).
-  * Selects the volume matching canonical ISBN-13 (falling back to the first item without conflicting ISBNs), extracts `title`, `authors`, `categories`, `publishedDate`, `language`, `publisher`, bounded `pageCount` (`1 <= page_count <= MAX_PAGE_NUMBER`), validated HTTP(S) `imageLinks` (upgraded to HTTPS), and sets `source="google_books"`.
+  * Selects the volume matching canonical ISBN-13 (falling back to the first item without conflicting ISBNs), extracts `title`, `authors`, `categories`, `publishedDate`, `language`, `publisher`, bounded `pageCount` (`1 <= page_count <= MAX_PAGE_NUMBER`), validated HTTP(S) `imageLinks` (upgraded to HTTPS), and sets `source="google_books"`; returns `None` on genuine misses and raises `ProviderUnavailableError` on upstream HTTP (`429`/`5xx`), network, or JSON errors.
 
 ## 3. Fallback Chain
 Resolve in this strict order via `CachedBookProvider(FallbackBookProvider([open_library, google_books]), repository)`:
 1. **Local Catalog (SQLite/PostgreSQL):** Look up by canonical ISBN-13 first. Return immediately if found.
-2. **Open Library (`OpenLibraryClient`):** Primary external source.
-3. **Google Books (`GoogleBooksClient`):** Fallback when Open Library returns `None`.
-4. **Manual Entry:** Prompt the user to supply book metadata if all providers miss (or for ISBN-less manual entries with `isbn=None`, `source="manual"`, and `created_by_user_id` set to the creator).
+2. **Open Library (`OpenLibraryClient`):** Primary external source. If it misses (`None`) or fails (`ProviderUnavailableError`), `FallbackBookProvider` automatically tries Google Books.
+3. **Google Books (`GoogleBooksClient`):** Fallback when Open Library misses or fails. If no provider finds the book and at least one failed with `ProviderUnavailableError`, `FallbackBookProvider` raises `ProviderUnavailableError` (mapped to `503 Service Unavailable` in FastAPI so users know *why* lookup failed).
+4. **Manual Entry:** Prompt the user to supply book metadata if all providers miss or are unavailable (or for ISBN-less manual entries with `isbn=None`, `source="manual"`, and `created_by_user_id` set to the creator).
 
 ## 4. Normalization Rules (`src/core/normalizers.py`)
 * **Single Pipeline:** Always run provider and manual-entry `Book` objects through `normalize_book(book)` for cross-provider parity. Blank `isbn` values normalize to `None`.

@@ -44,7 +44,7 @@ Ensure **none** of the following are tracked or staged:
 * `.venv/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`, `.idea/`
 
 ## 4. Atomic Conventional Commit
-Stage only relevant source, test, documentation, deployment, and configuration files (`main.py`, `src/`, `frontend/`, `tests/`, `docs/`, `skills/`, `scripts/`, `.github/`, `Dockerfile`, `docker-compose.yml`, `render.yaml`, `fly.toml`, `.dockerignore`, `pyproject.toml`, `uv.lock`, `AGENTS.md`, `README.md`, `.gitignore`, `.aiignore`, `.env.example`).
+Stage only relevant source, test, documentation, deployment, and configuration files (`main.py`, `src/`, `frontend/`, `tests/`, `docs/`, `skills/`, `scripts/`, `.github/`, `Dockerfile`, `docker-compose.yml`, `render.yaml`, `fly.toml`, `.dockerignore`, `LICENSE`, `pyproject.toml`, `uv.lock`, `AGENTS.md`, `README.md`, `.gitignore`, `.aiignore`, `.env.example`).
 
 Write a concise **Conventional Commit** message matching the branch scope:
 * `feat(cli): implement interactive ISBN lookup loop`

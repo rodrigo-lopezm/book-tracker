@@ -60,7 +60,7 @@ Before enabling the official hosted cloud (`OFFICIAL_CLOUD_MODE=true`), configur
 * **Active Accounts:** Personal data is retained only while your account remains active.
 * **Deleted Accounts:** Deleting your account immediately and permanently erases your `users` row, cascading automatically (`ON DELETE CASCADE`) across `user_oauth_accounts`, `user_books`, `reading_sessions`, and `user_book_overrides`, and permanently deleting any private ISBN-less manual books created exclusively by you. Shared ISBN catalog records remain anonymized (`created_by_user_id = NULL`).
 * **Database Backups:** Automated infrastructure backups expire and rotate within `[BACKUP_RETENTION_DAYS, e.g., 7–30]` days.
-* **Session Cookies:** Short-lived OAuth PKCE state cookies expire in **10 minutes**; session cookies expire in **7 days** (configurable via `JWT_EXPIRE_MINUTES`) or immediately on sign-out.
+* **Session Cookies:** Short-lived OAuth PKCE state cookies expire in **10 minutes**; session cookies expire in **7 days** (configurable via `JWT_EXPIRE_MINUTES`), immediately on sign-out, or immediately across all devices via **Sign out all devices** (`POST /api/auth/logout-all`, which increments your account's `token_version`).
 
 ### 2.5 Your GDPR & ARCO-POL Rights (Self-Service Endpoints)
 Under GDPR Articles 15–22 and LOPDGDD Articles 12–18, you have the right to **Access, Rectification, Erasure ("Right to be Forgotten"), Restriction, Objection, and Data Portability**:
@@ -99,7 +99,7 @@ Under GDPR Articles 15–22 and LOPDGDD Articles 12–18, you have the right to 
    * Voluntary supporter contributions help pay for server and database hosting. In appreciation, supporters receive extra hosted perks (unlimited cloud book storage and Advanced Reading Insights on the hosted instance). Contributions are **voluntary support**, not a commercial subscription contract with guaranteed SLAs.
    * **Self-Hosting Freedom:** You can always deploy the open-source codebase yourself (`OFFICIAL_CLOUD_MODE=false`) with zero limits and full access to every feature at no cost.
 4. **Community Consensus Safeguard:** On the hosted cloud (`OFFICIAL_CLOUD_MODE=true`), your edition edits are isolated in your personal overrides (`user_book_overrides`). Aggregate, anonymous quorum-based suggestions may surface only for strictly validated structured fields (`format`, `literary_form`, ISO `language`, canonical `genres`, and median `page_count`/`duration_minutes`)—never your notes, ratings, reading dates, publisher text, or cover URLs.
-5. **Licensing & Non-Commercial Notice:** Book metadata fetched via Open Library and Google Books remains subject to those providers' respective terms and licenses. Refer to the repository license (`[PENDING_LICENSE_FILE]` — see `README.md` regarding personal non-commercial self-hosting vs. unauthorized commercial multi-user SaaS hosting) for software reuse rights; commercial redistribution of third-party book covers or metadata is not granted by this project.
+5. **Licensing & Third-Party Metadata Notice:** Book Tracker / Leafline is open-source software licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0-or-later)** (see [`LICENSE`](../LICENSE)). Under AGPLv3 Section 13, anyone operating a modified version as a network service must provide users with access to the corresponding source code under AGPLv3. Book metadata and covers fetched via Open Library and Google Books remain subject to those providers' respective terms and licenses.
 
 ---
 

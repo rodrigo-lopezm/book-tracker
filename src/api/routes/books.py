@@ -31,6 +31,7 @@ from src.api.schemas import (
     WorkResponse,
 )
 from src.core.consensus import compute_community_suggestions
+from src.core.errors import ProviderUnavailableError
 from src.core.interfaces import (
     DEFAULT_PAGE_LIMIT,
     MAX_PAGE_LIMIT,
@@ -205,7 +206,16 @@ def lookup_book(
             ),
         )
 
-    fetched = _fetch_verified_external_book(external_provider, canonical_isbn)
+    try:
+        fetched = _fetch_verified_external_book(external_provider, canonical_isbn)
+    except ProviderUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                f"External catalog lookup is temporarily unavailable ({exc}) "
+                "Please try again shortly or enter the book manually."
+            ),
+        ) from exc
     if fetched is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -539,7 +549,19 @@ def track_book(
     if existing_catalog_book is not None:
         book_id = repository.save_book(existing_catalog_book)
     else:
-        normalized_fetched = _fetch_verified_external_book(external_provider, canonical_isbn)
+        try:
+            normalized_fetched = _fetch_verified_external_book(external_provider, canonical_isbn)
+        except ProviderUnavailableError as exc:
+            if payload.title and payload.title.strip():
+                normalized_fetched = None
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=(
+                        f"External catalog lookup is temporarily unavailable ({exc}) "
+                        "Please try again shortly or provide a 'title' to save it manually."
+                    ),
+                ) from exc
         if normalized_fetched is not None:
             if cloud_config.official_cloud_mode:
                 # Never let user-supplied extras mutate the shared cloud catalog row;

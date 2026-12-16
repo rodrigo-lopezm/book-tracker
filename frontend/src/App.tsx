@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, BookTrackerApiClient, apiClient as defaultApiClient } from "./api/client";
+import { safeHttpUrl } from "./config";
 import { AccountModal } from "./components/AccountModal";
 import { AddBookModal } from "./components/AddBookModal";
 import { AnalyticsView } from "./components/AnalyticsView";
@@ -35,6 +36,7 @@ import { SORT_FIELD_LABELS, formatRatingOutOfFive } from "./utils/formatters";
 
 export interface AppProps {
   client?: BookTrackerApiClient;
+  onNavigate?: (url: string) => void;
 }
 
 type ViewMode = "grid" | "table";
@@ -136,7 +138,7 @@ const FALLBACK_SELF_HOSTED_AUTH: AuthMeResponse = {
   user: null,
 };
 
-export function App({ client = defaultApiClient }: AppProps) {
+export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const { isDark, toggleTheme } = useTheme();
   const [authState, setAuthState] = useState<AuthMeResponse | null>(null);
   const [authBootError, setAuthBootError] = useState<string | null>(null);
@@ -436,6 +438,22 @@ export function App({ client = defaultApiClient }: AppProps) {
     };
   }, [activeSection, authReady, client, loadLibrary, updateHealthy]);
 
+  const handleLinkProvider = useCallback(
+    async (provider: OAuthProvider) => {
+      const { authorize_url } = await client.startOAuthLink(provider, "/");
+      const safeUrl = safeHttpUrl(authorize_url);
+      if (!safeUrl) {
+        throw new Error("Received an invalid OAuth authorization URL.");
+      }
+      if (onNavigate) {
+        onNavigate(safeUrl);
+      } else {
+        window.location.assign(safeUrl);
+      }
+    },
+    [client, onNavigate],
+  );
+
   const handleUnlinkProvider = useCallback(
     async (provider: OAuthProvider) => {
       const updatedUser = await client.unlinkOAuthProvider(provider);
@@ -446,8 +464,7 @@ export function App({ client = defaultApiClient }: AppProps) {
     [client, showToast],
   );
 
-  const handleLogout = useCallback(async () => {
-    await client.logout();
+  const clearSignedOutState = useCallback(() => {
     setAccountOpen(false);
     setSelectedBook(null);
     setAddBookOpen(false);
@@ -461,7 +478,17 @@ export function App({ client = defaultApiClient }: AppProps) {
     setAuthState((prev) =>
       prev ? { ...prev, authenticated: false, user: null } : prev,
     );
-  }, [client]);
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    await client.logout();
+    clearSignedOutState();
+  }, [clearSignedOutState, client]);
+
+  const handleLogoutAll = useCallback(async () => {
+    await client.logoutAll();
+    clearSignedOutState();
+  }, [clearSignedOutState, client]);
 
   const handleUpdateDisplayName = useCallback(
     async (displayName: string | null) => {
@@ -1272,7 +1299,7 @@ export function App({ client = defaultApiClient }: AppProps) {
           user={authState.user}
           cloudStatus={authState.cloud}
           availableProviders={authState.providers}
-          getLinkUrl={(provider) => client.getOAuthUrl(provider, "link", "/")}
+          onLinkProvider={handleLinkProvider}
           onUnlinkProvider={handleUnlinkProvider}
           onUpdateDisplayName={handleUpdateDisplayName}
           onExportData={handleExportData}
@@ -1282,6 +1309,7 @@ export function App({ client = defaultApiClient }: AppProps) {
             setPrivacyOpen(true);
           }}
           onLogout={handleLogout}
+          onLogoutAll={handleLogoutAll}
           onClose={() => setAccountOpen(false)}
         />
       )}

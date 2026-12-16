@@ -5,6 +5,7 @@ import logging
 import httpx
 import pytest
 
+from src.core.errors import ProviderUnavailableError
 from src.core.models import Book
 from src.infrastructure.google_books import GoogleBooksClient
 
@@ -279,10 +280,9 @@ def test_get_by_isbn_ignores_malformed_nested_fields() -> None:
         {"totalItems": 0},
         {"totalItems": 0, "items": []},
         {"totalItems": 1, "items": ["bad-entry", {"volumeInfo": "not-a-dict"}]},
-        ["unexpected", "list"],
     ],
 )
-def test_get_by_isbn_empty_or_unexpected_json_returns_none(payload) -> None:
+def test_get_by_isbn_empty_or_unmatched_json_returns_none(payload) -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=payload)
 
@@ -290,33 +290,55 @@ def test_get_by_isbn_empty_or_unexpected_json_returns_none(payload) -> None:
     assert client.get_by_isbn(VALID_ISBN13) is None
 
 
-@pytest.mark.parametrize("status_code", [404, 429, 500])
-def test_get_by_isbn_http_error_returns_none(status_code: int) -> None:
+def test_get_by_isbn_non_object_json_raises_provider_unavailable() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=["unexpected", "list"])
+
+    client = GoogleBooksClient(client=build_mock_client(handler))
+    with pytest.raises(ProviderUnavailableError, match="unexpected response"):
+        client.get_by_isbn(VALID_ISBN13)
+
+
+def test_get_by_isbn_404_returns_none() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, text="not found")
+
+    client = GoogleBooksClient(client=build_mock_client(handler))
+    assert client.get_by_isbn(VALID_ISBN13) is None
+
+
+@pytest.mark.parametrize("status_code", [429, 500])
+def test_get_by_isbn_http_error_raises_provider_unavailable(status_code: int) -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(status_code, text="error")
 
     client = GoogleBooksClient(client=build_mock_client(handler))
-    assert client.get_by_isbn(VALID_ISBN13) is None
+    with pytest.raises(ProviderUnavailableError, match=f"HTTP {status_code}") as exc_info:
+        client.get_by_isbn(VALID_ISBN13)
+    assert exc_info.value.provider == "google_books"
+    assert exc_info.value.status_code == status_code
 
 
 @pytest.mark.parametrize(
     "error",
     [httpx.ConnectError("Network unreachable"), httpx.TimeoutException("Timed out")],
 )
-def test_get_by_isbn_network_errors_return_none(error: httpx.HTTPError) -> None:
+def test_get_by_isbn_network_errors_raise_provider_unavailable(error: httpx.HTTPError) -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         raise error
 
     client = GoogleBooksClient(client=build_mock_client(handler))
-    assert client.get_by_isbn(VALID_ISBN13) is None
+    with pytest.raises(ProviderUnavailableError):
+        client.get_by_isbn(VALID_ISBN13)
 
 
-def test_get_by_isbn_malformed_json_returns_none() -> None:
+def test_get_by_isbn_malformed_json_raises_provider_unavailable() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"<html>Error</html>")
 
     client = GoogleBooksClient(client=build_mock_client(handler))
-    assert client.get_by_isbn(VALID_ISBN13) is None
+    with pytest.raises(ProviderUnavailableError, match="unexpected response"):
+        client.get_by_isbn(VALID_ISBN13)
 
 
 def test_get_by_isbn_does_not_leak_api_key_in_error_logs(caplog: pytest.LogCaptureFixture) -> None:
@@ -326,10 +348,11 @@ def test_get_by_isbn_does_not_leak_api_key_in_error_logs(caplog: pytest.LogCaptu
         return httpx.Response(500, text="Internal Server Error")
 
     client = GoogleBooksClient(client=build_mock_client(handler), api_key=secret_key)
-    with caplog.at_level(logging.DEBUG):
-        assert client.get_by_isbn(VALID_ISBN13) is None
+    with caplog.at_level(logging.DEBUG), pytest.raises(ProviderUnavailableError) as exc_info:
+        client.get_by_isbn(VALID_ISBN13)
 
     assert secret_key not in caplog.text
+    assert secret_key not in str(exc_info.value)
 
 
 def test_get_by_isbn_normalizes_publish_date_and_multi_genre_categories() -> None:

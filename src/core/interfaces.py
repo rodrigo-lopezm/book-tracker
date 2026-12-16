@@ -288,6 +288,7 @@ class BookRepository(Protocol):
         email: str | None = None,
         display_name: str | None = None,
         promote_to_admin: bool = False,
+        sync_admin_role: bool = False,
         promote_to_pro: bool = False,
     ) -> User: ...
 
@@ -310,6 +311,8 @@ class BookRepository(Protocol):
     def update_user_role(self, user_id: str, role: str) -> User | None: ...
 
     def update_user_tier(self, user_id: str, tier: str) -> User | None: ...
+
+    def increment_user_token_version(self, user_id: str) -> User | None: ...
 
     def update_user_profile(
         self,

@@ -1511,6 +1511,10 @@ def test_postgres_oauth_consensus_override_reset_and_init_hardening_contracts(
             FakePostgresCursor(rowcount=1),
             FakePostgresCursor(fetchone_result={**user_row, "role": "admin"}),
             FakePostgresCursor(fetchall_result=[gh_row]),
+            # increment_user_token_version
+            FakePostgresCursor(rowcount=1),
+            FakePostgresCursor(fetchone_result={**user_row, "token_version": 2}),
+            FakePostgresCursor(fetchall_result=[gh_row]),
             # delete_user_book_override_by_record_id
             FakePostgresCursor(fetchone_result={"book_id": 42}),
             FakePostgresCursor(rowcount=1),
@@ -1554,6 +1558,10 @@ def test_postgres_oauth_consensus_override_reset_and_init_hardening_contracts(
     role_user = repo.update_user_role("u-oauth", "admin")
     assert role_user is not None and role_user.role == "admin"
     assert repo.update_user_tier("   ", "pro") is None
+
+    bumped_user = repo.increment_user_token_version("u-oauth")
+    assert bumped_user is not None and bumped_user.token_version == 2
+    assert repo.increment_user_token_version("   ") is None
 
     reset = repo.delete_user_book_override_by_record_id("u-oauth", 11)
     assert reset is not None and reset.has_user_override is False

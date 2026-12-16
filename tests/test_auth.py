@@ -247,6 +247,7 @@ def test_sqlite_legacy_users_migration_and_oauth_cascade(tmp_path: Path) -> None
         assert migrated is not None
         assert migrated.role == "user"
         assert migrated.display_name is None
+        assert migrated.token_version == 1
 
         created = repo.create_user_with_oauth(
             user_id="user-1",
@@ -398,10 +399,18 @@ def test_oauth_end_to_end_login_anti_takeover_explicit_link_and_unlink(tmp_path:
     assert "auth_error=email_exists" in conflict_cb.headers["location"]
     assert fresh_client.get("/api/auth/me").json()["authenticated"] is False
 
-    # 3. Signed-in user explicitly links Google via /api/auth/google/link.
-    link_start = client.get("/api/auth/google/link", follow_redirects=False)
-    assert link_start.status_code == 302
-    link_state = parse_qs(urlsplit(link_start.headers["location"]).query)["state"][0]
+    # 3. Signed-in user explicitly links Google via CSRF-protected POST /api/auth/google/link.
+    #    GET is rejected (405) and POST without valid Origin is blocked (403).
+    assert client.get("/api/auth/google/link", follow_redirects=False).status_code == 405
+    assert client.post("/api/auth/google/link").status_code == 403
+    link_start = client.post(
+        "/api/auth/google/link",
+        headers={"Origin": TEST_FRONTEND_URL},
+    )
+    assert link_start.status_code == 200
+    authorize_url = link_start.json()["authorize_url"]
+    assert authorize_url.startswith("https://accounts.google.com/")
+    link_state = parse_qs(urlsplit(authorize_url).query)["state"][0]
     link_cb = client.get(
         "/api/auth/google/callback",
         params={"code": "link-code", "state": link_state},
@@ -607,3 +616,68 @@ def test_oauth_routes_use_strict_write_rate_limit_and_self_hosted_default(tmp_pa
         headers={"Origin": TEST_FRONTEND_URL},
     )
     assert blank_tier.status_code == 404
+
+
+def test_admin_emails_auto_demotion_and_logout_all_token_version_revocation(
+    tmp_path: Path,
+) -> None:
+    oauth = _build_mock_oauth_client(
+        github_profile={"id": 500, "login": "boss", "name": "Boss"},
+        github_emails=[{"email": "boss@example.com", "primary": True, "verified": True}],
+        google_userinfo={
+            "sub": "boss-google",
+            "email": "boss.alt@example.com",
+            "email_verified": True,
+            "name": "Boss Google",
+        },
+    )
+    # Step 1: Login with boss@example.com in ADMIN_EMAILS -> promoted to admin.
+    client_a, db_path = _create_auth_test_client(
+        tmp_path,
+        oauth_client=oauth,
+        auth_config=_make_auth_config(admin_emails=frozenset({"boss@example.com"})),
+    )
+    _perform_oauth_login(client_a, "github")
+    assert client_a.get("/api/auth/me").json()["user"]["role"] == "admin"
+
+    # Link secondary Google email while still admin.
+    link_start = client_a.post("/api/auth/google/link", headers={"Origin": TEST_FRONTEND_URL})
+    assert link_start.status_code == 200
+    link_state = parse_qs(urlsplit(link_start.json()["authorize_url"]).query)["state"][0]
+    client_a.get(
+        "/api/auth/google/callback",
+        params={"code": "gg-link", "state": link_state},
+        follow_redirects=False,
+    )
+
+    # Second device (client_b) logs in via secondary Google email -> retains admin because
+    # linked GitHub email is still in ADMIN_EMAILS.
+    client_b = TestClient(client_a.app)
+    _perform_oauth_login(client_b, "google")
+    assert client_b.get("/api/auth/me").json()["user"]["role"] == "admin"
+    assert client_b.get("/api/books").status_code == 200
+
+    # Step 2: Calling POST /api/auth/logout-all from client_a bumps token_version and
+    # immediately revokes BOTH client_a and client_b!
+    revoke = client_a.post("/api/auth/logout-all", headers={"Origin": TEST_FRONTEND_URL})
+    assert revoke.status_code == 204
+    assert client_a.get("/api/auth/me").json()["authenticated"] is False
+    assert client_b.get("/api/auth/me").json()["authenticated"] is False
+    assert client_b.get("/api/books").status_code == 401
+
+    # Re-login issues a fresh JWT matching incremented token_version=2.
+    _perform_oauth_login(client_a, "github")
+    assert client_a.get("/api/auth/me").json()["authenticated"] is True
+    assert client_a.get("/api/books").status_code == 200
+
+    # Step 3: Remove boss@example.com from ADMIN_EMAILS -> re-login auto-demotes to 'user'.
+    app_demoted = create_app(
+        security_config=ApiSecurityConfig(rate_limit_enabled=False),
+        auth_config=_make_auth_config(admin_emails=frozenset()),
+        oauth_client=oauth,
+    )
+    app_demoted.dependency_overrides[get_database_url] = lambda: None
+    app_demoted.dependency_overrides[get_database_path] = lambda: db_path
+    demoted_client = TestClient(app_demoted)
+    _perform_oauth_login(demoted_client, "github")
+    assert demoted_client.get("/api/auth/me").json()["user"]["role"] == "user"

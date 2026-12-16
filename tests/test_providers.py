@@ -3,6 +3,7 @@ from collections.abc import Iterator
 import httpx
 import pytest
 
+from src.core.errors import ProviderUnavailableError
 from src.core.interfaces import BookProvider
 from src.core.models import Book
 from src.core.providers import FallbackBookProvider
@@ -77,6 +78,40 @@ def test_fallback_provider_returns_none_when_all_providers_miss() -> None:
     assert provider.get_by_isbn(VALID_ISBN13) is None
     assert first.requested_isbns == [VALID_ISBN13]
     assert second.requested_isbns == [VALID_ISBN13]
+
+
+def test_fallback_provider_recovers_from_primary_outage_and_raises_when_all_fail() -> None:
+    class FailingProvider(BookProvider):
+        def __init__(self, msg: str) -> None:
+            self.msg = msg
+            self.calls = 0
+
+        def get_by_isbn(self, isbn: str) -> Book | None:
+            self.calls += 1
+            raise ProviderUnavailableError(self.msg)
+
+    expected = Book(isbn=VALID_ISBN13, title="Dune (Recovered)")
+    primary_down = FailingProvider("Open Library HTTP 503")
+    secondary_ok = RecordingProvider(expected)
+    recovered = FallbackBookProvider([primary_down, secondary_ok]).get_by_isbn(VALID_ISBN13)
+    assert recovered == expected
+    assert primary_down.calls == 1
+    assert secondary_ok.requested_isbns == [VALID_ISBN13]
+
+    # Primary outage + secondary miss -> raises primary ProviderUnavailableError
+    primary_fail = FailingProvider("Open Library timed out.")
+    secondary_miss = RecordingProvider(None)
+    with pytest.raises(ProviderUnavailableError, match="Open Library timed out."):
+        FallbackBookProvider([primary_fail, secondary_miss]).get_by_isbn(VALID_ISBN13)
+
+    # Both fail -> raises consolidated ProviderUnavailableError mentioning both
+    both = FallbackBookProvider(
+        [FailingProvider("Open Library HTTP 500"), FailingProvider("Google Books HTTP 429")]
+    )
+    with pytest.raises(
+        ProviderUnavailableError, match="Open Library HTTP 500.*Google Books HTTP 429"
+    ):
+        both.get_by_isbn(VALID_ISBN13)
 
 
 def test_cached_fallback_chain_checks_db_then_primary_then_secondary(

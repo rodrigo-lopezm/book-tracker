@@ -8,6 +8,7 @@ import httpx
 from dotenv import load_dotenv
 
 import src.core.utils as utils
+from src.core.errors import ProviderUnavailableError
 from src.core.interfaces import BookProvider
 from src.core.models import Book
 from src.core.normalizers import normalize_book
@@ -137,25 +138,56 @@ class GoogleBooksClient(BookProvider):
             response.raise_for_status()
             data = response.json()
         except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
             logger.error(
                 "Google Books HTTP %s error for ISBN %s",
-                exc.response.status_code,
+                status_code,
                 cleaned_isbn,
             )
-            return None
-        except (httpx.HTTPError, ValueError) as exc:
+            raise ProviderUnavailableError(
+                f"Google Books returned HTTP {status_code}.",
+                provider="google_books",
+                status_code=status_code,
+            ) from exc
+        except httpx.TimeoutException as exc:
+            logger.error(
+                "Google Books request timed out for ISBN %s (%s)",
+                cleaned_isbn,
+                type(exc).__name__,
+            )
+            raise ProviderUnavailableError(
+                "Google Books request timed out.",
+                provider="google_books",
+            ) from exc
+        except httpx.HTTPError as exc:
             logger.error(
                 "Google Books request failed for ISBN %s (%s)",
                 cleaned_isbn,
                 type(exc).__name__,
             )
-            return None
+            raise ProviderUnavailableError(
+                "Google Books could not be reached.",
+                provider="google_books",
+            ) from exc
+        except ValueError as exc:
+            logger.error(
+                "Malformed JSON payload from Google Books for ISBN %s (%s)",
+                cleaned_isbn,
+                type(exc).__name__,
+            )
+            raise ProviderUnavailableError(
+                "Google Books returned an unexpected response.",
+                provider="google_books",
+            ) from exc
 
         if not isinstance(data, dict):
             logger.error(
                 "Unexpected non-object JSON payload from Google Books for %s", cleaned_isbn
             )
-            return None
+            raise ProviderUnavailableError(
+                "Google Books returned an unexpected response.",
+                provider="google_books",
+            )
 
         items = data.get("items")
         if not isinstance(items, list) or not items:

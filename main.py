@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
-from src.core.errors import ConfigurationError
+from src.core.errors import ConfigurationError, ProviderUnavailableError
 from src.core.interfaces import BookProvider, BookRepository
 from src.core.models import Book, ReadingStatus, UserBook
 from src.core.normalizers import normalize_book
@@ -183,9 +183,20 @@ def _handle_isbn_lookup(
         return
 
     book_id: int | None = None
-    book = provider.get_by_isbn(isbn)
+    try:
+        book = provider.get_by_isbn(isbn)
+    except ProviderUnavailableError as exc:
+        print(f"External catalog lookup failed: {exc}")
+        book = None
+        if repository is None:
+            return
+        book = prompt_manual_book(isbn)
+        if book is None:
+            return
+        book_id = repository.save_book(book)
+
     if book is None:
-        print("Book not found or lookup failed.")
+        print("Book not found in local catalog or external providers.")
         if repository is None:
             return
         book = prompt_manual_book(isbn)

@@ -112,6 +112,7 @@ _POSTGRES_SCHEMA_STATEMENTS: tuple[str, ...] = (
         password_hash TEXT,
         role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ({_USER_ROLE_SQL_VALUES})),
         tier TEXT NOT NULL DEFAULT 'self_hosted' CHECK (tier IN ('free', 'pro', 'self_hosted')),
+        token_version INTEGER NOT NULL DEFAULT 1 CHECK (token_version >= 1),
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
     """,
@@ -119,6 +120,10 @@ _POSTGRES_SCHEMA_STATEMENTS: tuple[str, ...] = (
     (
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user' "
         f"CHECK (role IN ({_USER_ROLE_SQL_VALUES}))"
+    ),
+    (
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1 "
+        "CHECK (token_version >= 1)"
     ),
     f"""
     CREATE TABLE IF NOT EXISTS user_oauth_accounts (
@@ -2413,6 +2418,7 @@ class PostgresBookRepository:
         email: str | None = None,
         display_name: str | None = None,
         promote_to_admin: bool = False,
+        sync_admin_role: bool = False,
         promote_to_pro: bool = False,
     ) -> User:
         clean_user_id = _validate_user_id(user_id)
@@ -2449,7 +2455,10 @@ class PostgresBookRepository:
                     next_email = clean_email
 
             next_display_name = row["display_name"] or clean_display_name
-            next_role = "admin" if promote_to_admin else str(row["role"])
+            if sync_admin_role:
+                next_role = "admin" if promote_to_admin else "user"
+            else:
+                next_role = "admin" if promote_to_admin else str(row["role"])
             current_tier = str(row["tier"])
             next_tier = "pro" if promote_to_pro and current_tier == "free" else current_tier
 
@@ -2631,6 +2640,20 @@ class PostgresBookRepository:
             cursor = self._connection.execute(
                 "UPDATE users SET tier = %s WHERE id = %s",
                 (valid_tier, clean_user_id),
+            )
+            if not cursor.rowcount or cursor.rowcount == 0:
+                return None
+        return self.get_user_by_id(clean_user_id)
+
+    def increment_user_token_version(self, user_id: str) -> User | None:
+        try:
+            clean_user_id = _validate_user_id(user_id)
+        except ValueError:
+            return None
+        with self._connection.transaction():
+            cursor = self._connection.execute(
+                "UPDATE users SET token_version = token_version + 1 WHERE id = %s",
+                (clean_user_id,),
             )
             if not cursor.rowcount or cursor.rowcount == 0:
                 return None

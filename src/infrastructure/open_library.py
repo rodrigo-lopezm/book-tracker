@@ -8,7 +8,7 @@ import httpx
 from dotenv import load_dotenv
 
 import src.core.utils as utils
-from src.core.errors import ConfigurationError
+from src.core.errors import ConfigurationError, ProviderUnavailableError
 from src.core.interfaces import BookProvider
 from src.core.models import Book
 from src.core.normalizers import normalize_book, normalize_book_format
@@ -91,13 +91,39 @@ class OpenLibraryClient(BookProvider):
                 return None
             response.raise_for_status()
             data = response.json()
-        except (httpx.HTTPError, ValueError) as e:
-            logger.error("Request failed for URL %s: %s", url, e)
-            return None
+        except httpx.HTTPStatusError as e:
+            status_code = e.response.status_code
+            logger.error("Open Library HTTP %s error for URL %s", status_code, url)
+            raise ProviderUnavailableError(
+                f"Open Library returned HTTP {status_code}.",
+                provider="open_library",
+                status_code=status_code,
+            ) from e
+        except httpx.TimeoutException as e:
+            logger.error("Open Library request timed out for URL %s: %s", url, e)
+            raise ProviderUnavailableError(
+                "Open Library request timed out.",
+                provider="open_library",
+            ) from e
+        except httpx.HTTPError as e:
+            logger.error("Open Library network request failed for URL %s: %s", url, e)
+            raise ProviderUnavailableError(
+                "Open Library could not be reached.",
+                provider="open_library",
+            ) from e
+        except ValueError as e:
+            logger.error("Malformed JSON payload from Open Library for URL %s: %s", url, e)
+            raise ProviderUnavailableError(
+                "Open Library returned an unexpected response.",
+                provider="open_library",
+            ) from e
 
         if not isinstance(data, dict):
             logger.error("Unexpected non-object JSON payload for URL %s", url)
-            return None
+            raise ProviderUnavailableError(
+                "Open Library returned an unexpected response.",
+                provider="open_library",
+            )
 
         raw_authors = data.get("authors")
         author_entries = raw_authors if isinstance(raw_authors, list) else []
