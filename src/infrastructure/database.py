@@ -13,6 +13,7 @@ from src.core.errors import (
     LastAuthMethodError,
     OAuthAccountConflictError,
     ProviderUnavailableError,
+    UsernameAlreadyExistsError,
 )
 from src.core.interfaces import (
     DEFAULT_PAGE_LIMIT,
@@ -61,6 +62,7 @@ from src.core.validators import (
     MAX_PAGE_OFFSET,
     normalize_display_name,
     normalize_email,
+    normalize_username,
     validate_book_format,
     validate_catalog_source,
     validate_cover_url,
@@ -80,7 +82,7 @@ from src.core.validators import (
 )
 
 DEFAULT_DATABASE_PATH = Path("data") / "books.db"
-_SQLITE_SCHEMA_VERSION = 2
+_SQLITE_SCHEMA_VERSION = 3
 
 _LITERARY_FORM_SQL_VALUES = (
     "'novel', 'short_stories', 'poetry', 'essay', 'drama', "
@@ -261,6 +263,7 @@ _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     email TEXT UNIQUE,
+    username TEXT,
     display_name TEXT,
     password_hash TEXT,
     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ({_USER_ROLE_SQL_VALUES})),
@@ -538,6 +541,7 @@ JOIN user_books ON user_books.id = reading_sessions.user_book_id
 _USER_SELECT = """
 SELECT id,
        email,
+       username,
        display_name,
        password_hash,
        role,
@@ -841,6 +845,7 @@ def _user_from_row(
     return User(
         id=str(row["id"]),
         email=_row_get(row, "email"),
+        username=_row_get(row, "username"),
         display_name=_row_get(row, "display_name"),
         role=validate_user_role(str(raw_role)),
         tier=validate_user_tier(str(raw_tier)),
@@ -1089,11 +1094,14 @@ class SQLiteBookRepository:
             row["name"] for row in self._connection.execute("PRAGMA table_info(users)").fetchall()
         }
         if (
-            "display_name" not in users_columns
+            "username" not in users_columns
+            or "display_name" not in users_columns
             or "role" not in users_columns
             or "token_version" not in users_columns
         ):
             with self._connection:
+                if "username" not in users_columns:
+                    self._connection.execute("ALTER TABLE users ADD COLUMN username TEXT")
                 if "display_name" not in users_columns:
                     self._connection.execute("ALTER TABLE users ADD COLUMN display_name TEXT")
                 if "role" not in users_columns:
@@ -1106,6 +1114,11 @@ class SQLiteBookRepository:
                         "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1 "
                         "CHECK (token_version >= 1)"
                     )
+        with self._connection:
+            self._connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower "
+                "ON users(LOWER(username)) WHERE username IS NOT NULL"
+            )
 
         works_columns = {
             row["name"] for row in self._connection.execute("PRAGMA table_info(works)").fetchall()
@@ -3537,6 +3550,163 @@ class SQLiteBookRepository:
             (clean_email,),
         ).fetchone()
         return self._load_user_row(row)
+
+    def get_user_by_username(self, username: str) -> User | None:
+        try:
+            clean_username = normalize_username(username)
+        except ValueError:
+            return None
+        row = self._connection.execute(
+            f"{_USER_SELECT} WHERE LOWER(username) = ?",
+            (clean_username,),
+        ).fetchone()
+        return self._load_user_row(row)
+
+    def get_user_auth_record_by_identifier(self, identifier: str) -> tuple[User, str | None] | None:
+        if not isinstance(identifier, str) or not identifier.strip():
+            return None
+        cleaned = identifier.strip().lower()
+        row = self._connection.execute(
+            f"{_USER_SELECT} WHERE LOWER(username) = ? OR LOWER(email) = ? LIMIT 1",
+            (cleaned, cleaned),
+        ).fetchone()
+        if row is None:
+            return None
+        user = self._load_user_row(row)
+        if user is None:
+            return None
+        raw_hash = row["password_hash"]
+        return user, (str(raw_hash) if raw_hash else None)
+
+    def get_user_password_hash(self, user_id: str) -> str | None:
+        try:
+            clean_user_id = _validate_user_id(user_id)
+        except ValueError:
+            return None
+        row = self._connection.execute(
+            "SELECT password_hash FROM users WHERE id = ?",
+            (clean_user_id,),
+        ).fetchone()
+        if row is None or not row["password_hash"]:
+            return None
+        return str(row["password_hash"])
+
+    def create_user_with_password(
+        self,
+        *,
+        user_id: str,
+        username: str,
+        password_hash: str,
+        email: str | None = None,
+        display_name: str | None = None,
+        role: str | None = None,
+        tier: str = "self_hosted",
+        auto_promote_first_admin: bool = True,
+    ) -> User:
+        clean_user_id = _validate_user_id(user_id)
+        clean_username = normalize_username(username)
+        if not isinstance(password_hash, str) or not password_hash.strip():
+            raise ValueError("password_hash must be a non-empty string.")
+        clean_email = normalize_email(email)
+        clean_display_name = normalize_display_name(display_name) or clean_username
+        valid_tier = validate_user_tier(tier)
+
+        with self._connection:
+            existing_username = self._connection.execute(
+                "SELECT id FROM users WHERE LOWER(username) = ?",
+                (clean_username,),
+            ).fetchone()
+            if existing_username is not None:
+                raise UsernameAlreadyExistsError(f"Username {clean_username!r} is already taken.")
+
+            if clean_email is not None:
+                existing_email = self._connection.execute(
+                    "SELECT id FROM users WHERE LOWER(email) = ?",
+                    (clean_email,),
+                ).fetchone()
+                if existing_email is not None:
+                    raise EmailAlreadyExistsError("An account with this email already exists.")
+
+            if role is not None:
+                valid_role = validate_user_role(role)
+            elif auto_promote_first_admin:
+                has_existing_auth_user = (
+                    self._connection.execute(
+                        """
+                        SELECT 1
+                        FROM users
+                        WHERE password_hash IS NOT NULL
+                           OR EXISTS (
+                               SELECT 1
+                               FROM user_oauth_accounts uoa
+                               WHERE uoa.user_id = users.id
+                           )
+                        LIMIT 1
+                        """
+                    ).fetchone()
+                    is not None
+                )
+                valid_role = "user" if has_existing_auth_user else "admin"
+            else:
+                valid_role = "user"
+
+            try:
+                self._connection.execute(
+                    """
+                    INSERT INTO users (id, email, username, display_name, password_hash, role, tier)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        clean_user_id,
+                        clean_email,
+                        clean_username,
+                        clean_display_name,
+                        password_hash,
+                        valid_role,
+                        valid_tier,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                message = str(exc).lower()
+                if "username" in message:
+                    raise UsernameAlreadyExistsError(
+                        f"Username {clean_username!r} is already taken."
+                    ) from exc
+                raise EmailAlreadyExistsError("An account with this email already exists.") from exc
+
+        created = self.get_user_by_id(clean_user_id)
+        if created is None:
+            raise RuntimeError("Created user could not be loaded.")
+        return created
+
+    def update_user_password(
+        self,
+        user_id: str,
+        password_hash: str,
+        *,
+        bump_token_version: bool = True,
+    ) -> User | None:
+        if not isinstance(password_hash, str) or not password_hash.strip():
+            raise ValueError("password_hash must be a non-empty string.")
+        try:
+            clean_user_id = _validate_user_id(user_id)
+        except ValueError:
+            return None
+        with self._connection:
+            if bump_token_version:
+                cursor = self._connection.execute(
+                    "UPDATE users SET password_hash = ?, token_version = token_version + 1 "
+                    "WHERE id = ?",
+                    (password_hash, clean_user_id),
+                )
+            else:
+                cursor = self._connection.execute(
+                    "UPDATE users SET password_hash = ? WHERE id = ?",
+                    (password_hash, clean_user_id),
+                )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_user_by_id(clean_user_id)
 
     def get_user_by_oauth(self, provider: str, provider_user_id: str) -> User | None:
         valid_provider = validate_oauth_provider(provider)

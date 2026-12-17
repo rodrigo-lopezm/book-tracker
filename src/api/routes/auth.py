@@ -20,9 +20,13 @@ from src.api.auth import (
     decode_oauth_state_token,
     decode_session_token,
     generate_pkce_pair,
+    hash_password,
+    password_needs_rehash,
     set_oauth_state_cookie,
     set_session_cookie,
     verify_csrf_origin,
+    verify_dummy_password,
+    verify_password,
 )
 from src.api.cloud import CloudConfig
 from src.api.dependencies import (
@@ -37,8 +41,11 @@ from src.api.dependencies import (
 from src.api.schemas import (
     AuthMeResponse,
     AuthUserResponse,
+    ChangePasswordRequest,
     CloudStatusResponse,
     DeleteAccountRequest,
+    LocalLoginRequest,
+    LocalRegisterRequest,
     OAuthLinkStartResponse,
     PatchUserProfileRequest,
     UpdateUserTierRequest,
@@ -49,6 +56,7 @@ from src.core.errors import (
     LastAuthMethodError,
     OAuthAccountConflictError,
     OAuthExchangeError,
+    UsernameAlreadyExistsError,
 )
 from src.core.interfaces import BookRepository
 from src.core.models import OAuthProvider, User, UserDataExport
@@ -71,6 +79,15 @@ def _require_auth_enabled(auth_config: AuthConfig) -> None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Authentication is disabled on this self-hosted instance.",
+        )
+
+
+def _require_local_auth_enabled(auth_config: AuthConfig) -> None:
+    _require_auth_enabled(auth_config)
+    if not auth_config.local_auth_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Local password authentication is not enabled on this server.",
         )
 
 
@@ -121,6 +138,8 @@ def get_auth_me(
         return AuthMeResponse(
             auth_enabled=False,
             authenticated=True,
+            local_auth_enabled=False,
+            allow_registration=False,
             providers=[],
             user=AuthUserResponse.from_domain(current_user) if current_user is not None else None,
             cloud=CloudStatusResponse(
@@ -154,10 +173,151 @@ def get_auth_me(
     return AuthMeResponse(
         auth_enabled=True,
         authenticated=current_user is not None,
+        local_auth_enabled=auth_config.local_auth_enabled,
+        allow_registration=auth_config.local_auth_enabled and auth_config.allow_registration,
         providers=list(oauth_client.enabled_providers),
         user=AuthUserResponse.from_domain(current_user) if current_user is not None else None,
         cloud=cloud_status,
     )
+
+
+@router.post("/register", response_model=AuthUserResponse, status_code=status.HTTP_201_CREATED)
+def local_register(
+    payload: LocalRegisterRequest,
+    request: Request,
+    response: Response,
+    repository: RepositoryDep,
+    auth_config: AuthConfigDep,
+    cloud_config: CloudConfigDep,
+) -> AuthUserResponse:
+    _require_local_auth_enabled(auth_config)
+    verify_csrf_origin(request, auth_config)
+    if not auth_config.allow_registration:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="New account registration is currently disabled on this server.",
+        )
+
+    password_hash = hash_password(payload.password)
+    # Local registration emails are self-declared (not verified by an email/OAuth provider),
+    # so never grant ADMIN_EMAILS or SUPPORTER_EMAILS privileges from payload.email.
+    # On self-hosted LAN instances, the very first registered account automatically becomes admin.
+    tier = "free" if cloud_config.official_cloud_mode else "self_hosted"
+    try:
+        user = repository.create_user_with_password(
+            user_id=str(uuid.uuid4()),
+            username=payload.username,
+            password_hash=password_hash,
+            email=payload.email,
+            display_name=payload.display_name,
+            role=None,
+            tier=tier,
+            auto_promote_first_admin=not cloud_config.official_cloud_mode,
+        )
+    except UsernameAlreadyExistsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="That username is already taken. Please choose another.",
+        ) from exc
+    except EmailAlreadyExistsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with that email address already exists.",
+        ) from exc
+
+    session_token = create_session_token(
+        auth_config,
+        user_id=user.id,
+        role=user.role,
+        token_version=user.token_version,
+    )
+    set_session_cookie(response, auth_config, session_token)
+    return AuthUserResponse.from_domain(user)
+
+
+@router.post("/login", response_model=AuthUserResponse)
+def local_login(
+    payload: LocalLoginRequest,
+    request: Request,
+    response: Response,
+    repository: RepositoryDep,
+    auth_config: AuthConfigDep,
+) -> AuthUserResponse:
+    _require_local_auth_enabled(auth_config)
+    verify_csrf_origin(request, auth_config)
+
+    auth_record = repository.get_user_auth_record_by_identifier(payload.identifier)
+    if auth_record is None or not auth_record[1]:
+        verify_dummy_password(payload.password)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username/email or password.",
+        )
+
+    user, stored_hash = auth_record
+    if not verify_password(payload.password, stored_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username/email or password.",
+        )
+
+    if password_needs_rehash(stored_hash):
+        upgraded = repository.update_user_password(
+            user.id,
+            hash_password(payload.password),
+            bump_token_version=False,
+        )
+        if upgraded is not None:
+            user = upgraded
+
+    session_token = create_session_token(
+        auth_config,
+        user_id=user.id,
+        role=user.role,
+        token_version=user.token_version,
+    )
+    set_session_cookie(response, auth_config, session_token)
+    return AuthUserResponse.from_domain(user)
+
+
+@router.post("/me/password", response_model=AuthUserResponse)
+def change_local_password(
+    payload: ChangePasswordRequest,
+    response: Response,
+    repository: RepositoryDep,
+    auth_config: AuthConfigDep,
+    current_user: CurrentUserDep,
+) -> AuthUserResponse:
+    _require_local_auth_enabled(auth_config)
+    existing_hash = repository.get_user_password_hash(current_user.id)
+    if existing_hash is not None:
+        if not payload.current_password or not verify_password(
+            payload.current_password, existing_hash
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Current password is incorrect.",
+            )
+
+    updated = repository.update_user_password(
+        current_user.id,
+        hash_password(payload.new_password),
+        bump_token_version=True,
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User account not found.",
+        )
+
+    session_token = create_session_token(
+        auth_config,
+        user_id=updated.id,
+        role=updated.role,
+        token_version=updated.token_version,
+    )
+    set_session_cookie(response, auth_config, session_token)
+    return AuthUserResponse.from_domain(updated)
 
 
 @router.patch("/me", response_model=AuthUserResponse)
@@ -418,14 +578,11 @@ def oauth_callback(
     is_supporter = cloud_config.is_supporter_email(profile.email, verified=profile.email_verified)
     existing_user = repository.get_user_by_oauth(valid_provider, profile.provider_user_id)
     if existing_user is not None:
-        account_is_admin = (
-            is_admin
-            or auth_config.is_admin_email(existing_user.email, verified=True)
-            or any(
-                auth_config.is_admin_email(account.provider_email, verified=True)
-                for account in existing_user.oauth_accounts
-            )
+        account_is_admin = is_admin or any(
+            auth_config.is_admin_email(account.provider_email, verified=True)
+            for account in existing_user.oauth_accounts
         )
+        should_sync_admin = (not existing_user.has_password) or bool(auth_config.admin_emails)
         user = repository.sync_oauth_login(
             user_id=existing_user.id,
             provider=valid_provider,
@@ -433,7 +590,7 @@ def oauth_callback(
             email=verified_email,
             display_name=profile.display_name,
             promote_to_admin=account_is_admin,
-            sync_admin_role=True,
+            sync_admin_role=should_sync_admin,
             promote_to_pro=is_supporter,
         )
     else:

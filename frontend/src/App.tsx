@@ -13,11 +13,15 @@ import { BookTable } from "./components/BookTable";
 import { FilterBar } from "./components/FilterBar";
 import { LogSessionModal } from "./components/LogSessionModal";
 import { PrivacyModal } from "./components/PrivacyModal";
+import { SupportView } from "./components/SupportView";
 import { Toast, type ToastMessage } from "./components/Toast";
 import { WorksView } from "./components/WorksView";
 import { useTheme } from "./hooks/useTheme";
 import type {
   AuthMeResponse,
+  ChangePasswordRequest,
+  LocalLoginRequest,
+  LocalRegisterRequest,
   OAuthProvider,
   PatchBookEditionRequest,
   PatchUserBookRequest,
@@ -57,7 +61,7 @@ const SORT_FIELDS: readonly UserBookSortField[] = [
 ] as const;
 
 const SECTION_HEADINGS: Record<
-  Exclude<NavSection, "works" | "analytics">,
+  Exclude<NavSection, "works" | "analytics" | "support">,
   { title: string; subtitle: string }
 > =
   {
@@ -411,7 +415,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       return;
     }
 
-    if (activeSection === "works" || activeSection === "analytics") {
+    if (activeSection === "works" || activeSection === "analytics" || activeSection === "support") {
       libraryAbortRef.current?.abort();
       if (healthyRef.current === true) {
         return;
@@ -437,6 +441,44 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       libraryAbortRef.current?.abort();
     };
   }, [activeSection, authReady, client, loadLibrary, updateHealthy]);
+
+  const handleLocalLogin = useCallback(
+    async (payload: LocalLoginRequest) => {
+      const user = await client.loginLocal(payload);
+      try {
+        const refreshed = await client.getAuthMe();
+        setAuthState(refreshed);
+      } catch {
+        setAuthState((prev) => (prev ? { ...prev, authenticated: true, user } : prev));
+      }
+      setAuthError(null);
+    },
+    [client],
+  );
+
+  const handleLocalRegister = useCallback(
+    async (payload: LocalRegisterRequest) => {
+      const user = await client.registerLocal(payload);
+      try {
+        const refreshed = await client.getAuthMe();
+        setAuthState(refreshed);
+      } catch {
+        setAuthState((prev) => (prev ? { ...prev, authenticated: true, user } : prev));
+      }
+      setAuthError(null);
+      showToast("info", `Welcome to Leafline, ${user.display_name || user.username || "reader"}!`);
+    },
+    [client, showToast],
+  );
+
+  const handleChangePassword = useCallback(
+    async (payload: ChangePasswordRequest) => {
+      const updatedUser = await client.changePassword(payload);
+      setAuthState((prev) => (prev ? { ...prev, user: updatedUser } : prev));
+      showToast("info", "Password updated. Other devices have been signed out.");
+    },
+    [client, showToast],
+  );
 
   const handleLinkProvider = useCallback(
     async (provider: OAuthProvider) => {
@@ -538,7 +580,10 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const handleSearchChange = useCallback(
     (value: string) => {
       setSearchQuery(value);
-      if (value.trim().length > 0 && (activeSection === "works" || activeSection === "analytics")) {
+      if (
+        value.trim().length > 0 &&
+        (activeSection === "works" || activeSection === "analytics" || activeSection === "support")
+      ) {
         setActiveSection("library");
         setOffset(0);
       }
@@ -784,7 +829,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       );
       if (activeSection === "analytics") {
         setAnalyticsRefreshKey((prev) => prev + 1);
-      } else if (activeSection === "works") {
+      } else if (activeSection === "works" || activeSection === "support") {
         setActiveSection("library");
         setOffset(0);
       } else if (offset !== 0) {
@@ -809,7 +854,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       setSelectedBook((prev) => (prev && prev.id === updated.id ? updated : prev));
       setSessionsRefreshKey((prev) => prev + 1);
       setAnalyticsRefreshKey((prev) => prev + 1);
-      if (activeSection !== "works" && activeSection !== "analytics") {
+      if (activeSection !== "works" && activeSection !== "analytics" && activeSection !== "support") {
         if (violatesActiveViewFilters(updated)) {
           void reloadAfterShelfRemoval();
         } else {
@@ -841,7 +886,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       });
       setSelectedBook((prev) => (prev && prev.id === updated.id ? updated : prev));
       setAnalyticsRefreshKey((prev) => prev + 1);
-      if (activeSection !== "works" && activeSection !== "analytics") {
+      if (activeSection !== "works" && activeSection !== "analytics" && activeSection !== "support") {
         if (violatesActiveViewFilters(updated)) {
           await reloadAfterShelfRemoval();
         } else {
@@ -871,7 +916,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const hasPrev = offset > 0;
   const hasNext = totalBooks !== null && offset + books.length < totalBooks;
   const currentHeading =
-    activeSection === "works" || activeSection === "analytics"
+    activeSection === "works" || activeSection === "analytics" || activeSection === "support"
       ? null
       : SECTION_HEADINGS[activeSection];
   const activeFilterCount = countActiveFilters(
@@ -932,7 +977,11 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       <>
         <AuthSignInView
           providers={authState.providers}
+          localAuthEnabled={Boolean(authState.local_auth_enabled)}
+          allowRegistration={Boolean(authState.allow_registration)}
           getLoginUrl={(provider) => client.getOAuthUrl(provider, "login", "/")}
+          onLocalLogin={handleLocalLogin}
+          onLocalRegister={handleLocalRegister}
           authError={authError}
           onDismissError={() => setAuthError(null)}
           onOpenPrivacy={() => setPrivacyOpen(true)}
@@ -976,6 +1025,8 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
           onOpenLogSession={() => handleOpenLogSession(null)}
           onUnauthorized={handleSessionExpired}
         />
+      ) : activeSection === "support" ? (
+        <SupportView />
       ) : (
         <div className="flex flex-col gap-gutter-lg">
           {/* Header & View Toolbar */}
@@ -1298,9 +1349,11 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
           open={accountOpen}
           user={authState.user}
           cloudStatus={authState.cloud}
+          localAuthEnabled={Boolean(authState.local_auth_enabled)}
           availableProviders={authState.providers}
           onLinkProvider={handleLinkProvider}
           onUnlinkProvider={handleUnlinkProvider}
+          onChangePassword={handleChangePassword}
           onUpdateDisplayName={handleUpdateDisplayName}
           onExportData={handleExportData}
           onDeleteAccount={handleDeleteAccount}

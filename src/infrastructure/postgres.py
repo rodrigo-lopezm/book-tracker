@@ -13,6 +13,7 @@ from src.core.errors import (
     EmailAlreadyExistsError,
     LastAuthMethodError,
     OAuthAccountConflictError,
+    UsernameAlreadyExistsError,
 )
 from src.core.interfaces import DEFAULT_PAGE_LIMIT, UNSET, _UnsetType
 from src.core.models import (
@@ -40,6 +41,7 @@ from src.core.utils import to_isbn13, validate_isbn
 from src.core.validators import (
     normalize_display_name,
     normalize_email,
+    normalize_username,
     validate_book_format,
     validate_literary_form,
     validate_oauth_provider,
@@ -145,6 +147,7 @@ _POSTGRES_SCHEMA_STATEMENTS: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         email TEXT UNIQUE,
+        username TEXT,
         display_name TEXT,
         password_hash TEXT,
         role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ({_USER_ROLE_SQL_VALUES})),
@@ -153,6 +156,11 @@ _POSTGRES_SCHEMA_STATEMENTS: tuple[str, ...] = (
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
     """,
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT",
+    (
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower "
+        "ON users (LOWER(username)) WHERE username IS NOT NULL"
+    ),
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT",
     (
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user' "
@@ -2345,6 +2353,165 @@ class PostgresBookRepository:
             (clean_email,),
         ).fetchone()
         return self._load_user_row(row)
+
+    def get_user_by_username(self, username: str) -> User | None:
+        try:
+            clean_username = normalize_username(username)
+        except ValueError:
+            return None
+        row = self._connection.execute(
+            f"{_USER_SELECT} WHERE LOWER(username) = %s",
+            (clean_username,),
+        ).fetchone()
+        return self._load_user_row(row)
+
+    def get_user_auth_record_by_identifier(self, identifier: str) -> tuple[User, str | None] | None:
+        if not isinstance(identifier, str) or not identifier.strip():
+            return None
+        cleaned = identifier.strip().lower()
+        row = self._connection.execute(
+            f"{_USER_SELECT} WHERE LOWER(username) = %s OR LOWER(email) = %s LIMIT 1",
+            (cleaned, cleaned),
+        ).fetchone()
+        if row is None:
+            return None
+        user = self._load_user_row(row)
+        if user is None:
+            return None
+        raw_hash = row["password_hash"]
+        return user, (str(raw_hash) if raw_hash else None)
+
+    def get_user_password_hash(self, user_id: str) -> str | None:
+        try:
+            clean_user_id = _validate_user_id(user_id)
+        except ValueError:
+            return None
+        row = self._connection.execute(
+            "SELECT password_hash FROM users WHERE id = %s",
+            (clean_user_id,),
+        ).fetchone()
+        if row is None or not row["password_hash"]:
+            return None
+        return str(row["password_hash"])
+
+    def create_user_with_password(
+        self,
+        *,
+        user_id: str,
+        username: str,
+        password_hash: str,
+        email: str | None = None,
+        display_name: str | None = None,
+        role: str | None = None,
+        tier: str = "self_hosted",
+        auto_promote_first_admin: bool = True,
+    ) -> User:
+        clean_user_id = _validate_user_id(user_id)
+        clean_username = normalize_username(username)
+        if not isinstance(password_hash, str) or not password_hash.strip():
+            raise ValueError("password_hash must be a non-empty string.")
+        clean_email = normalize_email(email)
+        clean_display_name = normalize_display_name(display_name) or clean_username
+        valid_tier = validate_user_tier(tier)
+
+        with self._connection.transaction():
+            self._connection.execute("SELECT pg_advisory_xact_lock(714829302)")
+            existing_username = self._connection.execute(
+                "SELECT id FROM users WHERE LOWER(username) = %s",
+                (clean_username,),
+            ).fetchone()
+            if existing_username is not None:
+                raise UsernameAlreadyExistsError(f"Username {clean_username!r} is already taken.")
+
+            if clean_email is not None:
+                existing_email = self._connection.execute(
+                    "SELECT id FROM users WHERE LOWER(email) = %s",
+                    (clean_email,),
+                ).fetchone()
+                if existing_email is not None:
+                    raise EmailAlreadyExistsError("An account with this email already exists.")
+
+            if role is not None:
+                valid_role = validate_user_role(role)
+            elif auto_promote_first_admin:
+                has_existing_auth_user = (
+                    self._connection.execute(
+                        """
+                        SELECT 1
+                        FROM users
+                        WHERE password_hash IS NOT NULL
+                           OR EXISTS (
+                               SELECT 1
+                               FROM user_oauth_accounts uoa
+                               WHERE uoa.user_id = users.id
+                           )
+                        LIMIT 1
+                        """
+                    ).fetchone()
+                    is not None
+                )
+                valid_role = "user" if has_existing_auth_user else "admin"
+            else:
+                valid_role = "user"
+
+            try:
+                self._connection.execute(
+                    """
+                    INSERT INTO users (id, email, username, display_name, password_hash, role, tier)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        clean_user_id,
+                        clean_email,
+                        clean_username,
+                        clean_display_name,
+                        password_hash,
+                        valid_role,
+                        valid_tier,
+                    ),
+                )
+            except _unique_violation_exceptions() as exc:
+                diag = getattr(exc, "diag", None)
+                constraint = (getattr(diag, "constraint_name", None) or "").lower()
+                if "username" in constraint:
+                    raise UsernameAlreadyExistsError(
+                        f"Username {clean_username!r} is already taken."
+                    ) from exc
+                raise EmailAlreadyExistsError("An account with this email already exists.") from exc
+
+        created = self.get_user_by_id(clean_user_id)
+        if created is None:
+            raise RuntimeError("Created user could not be loaded.")
+        return created
+
+    def update_user_password(
+        self,
+        user_id: str,
+        password_hash: str,
+        *,
+        bump_token_version: bool = True,
+    ) -> User | None:
+        if not isinstance(password_hash, str) or not password_hash.strip():
+            raise ValueError("password_hash must be a non-empty string.")
+        try:
+            clean_user_id = _validate_user_id(user_id)
+        except ValueError:
+            return None
+        with self._connection.transaction():
+            if bump_token_version:
+                cursor = self._connection.execute(
+                    "UPDATE users SET password_hash = %s, token_version = token_version + 1 "
+                    "WHERE id = %s",
+                    (password_hash, clean_user_id),
+                )
+            else:
+                cursor = self._connection.execute(
+                    "UPDATE users SET password_hash = %s WHERE id = %s",
+                    (password_hash, clean_user_id),
+                )
+            if not cursor.rowcount or cursor.rowcount == 0:
+                return None
+        return self.get_user_by_id(clean_user_id)
 
     def get_user_by_oauth(self, provider: str, provider_user_id: str) -> User | None:
         valid_provider = validate_oauth_provider(provider)

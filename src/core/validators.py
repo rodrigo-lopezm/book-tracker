@@ -250,7 +250,43 @@ def validate_oauth_provider(provider: str) -> OAuthProvider:
 
 MAX_EMAIL_LENGTH = 320
 MAX_DISPLAY_NAME_LENGTH = 120
+MIN_USERNAME_LENGTH = 3
+MAX_USERNAME_LENGTH = 32
+MIN_PASSWORD_LENGTH = 8
+MAX_PASSWORD_LENGTH = 128
 _BASIC_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_USERNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{1,30}[a-z0-9])$", re.ASCII)
+
+
+def normalize_username(username: str) -> str:
+    if not isinstance(username, str):
+        raise ValueError("Username must be a string.")
+    cleaned = username.strip().lower()
+    if (
+        len(cleaned) < MIN_USERNAME_LENGTH
+        or len(cleaned) > MAX_USERNAME_LENGTH
+        or not _USERNAME_RE.match(cleaned)
+    ):
+        raise ValueError(
+            f"Username must be {MIN_USERNAME_LENGTH}-{MAX_USERNAME_LENGTH} characters using "
+            "letters, numbers, dots, hyphens, or underscores (starting and ending with a letter "
+            "or number)."
+        )
+    return cleaned
+
+
+def validate_password(password: str) -> str:
+    if not isinstance(password, str):
+        raise ValueError("Password must be a string.")
+    if len(password) < MIN_PASSWORD_LENGTH or len(password) > MAX_PASSWORD_LENGTH:
+        raise ValueError(
+            f"Password must be between {MIN_PASSWORD_LENGTH} and {MAX_PASSWORD_LENGTH} characters."
+        )
+    if not password.strip():
+        raise ValueError("Password cannot be blank whitespace.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in password):
+        raise ValueError("Password cannot contain control characters.")
+    return password
 
 
 def normalize_email(email: str | None) -> str | None:

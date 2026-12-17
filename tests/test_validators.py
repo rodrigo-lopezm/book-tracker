@@ -373,9 +373,12 @@ def test_reading_session_validators_and_progress_computation():
 
 def test_user_auth_validators() -> None:
     from src.core.validators import (
+        MAX_PASSWORD_LENGTH,
         normalize_display_name,
         normalize_email,
+        normalize_username,
         validate_oauth_provider,
+        validate_password,
         validate_user_role,
     )
 
@@ -398,3 +401,36 @@ def test_user_auth_validators() -> None:
     assert normalize_display_name("  Ada   Lovelace \n") == "Ada Lovelace"
     assert normalize_display_name("   ") is None
     assert len(normalize_display_name("A" * 200) or "") == 120
+
+    assert normalize_username("  Ada_Lovelace.42 ") == "ada_lovelace.42"
+    assert normalize_username("abc") == "abc"
+    assert normalize_username("a-b.c_9") == "a-b.c_9"
+    for bad_username in (
+        "",
+        "ab",
+        "a" * 33,
+        ".leading",
+        "trailing-",
+        "_under",
+        "has space",
+        "user@host",
+        "ñandú",
+        123,
+    ):
+        with pytest.raises(ValueError):
+            normalize_username(bad_username)  # type: ignore[arg-type]
+
+    assert validate_password("correct horse battery staple") == "correct horse battery staple"
+    assert validate_password("12345678") == "12345678"
+    for bad_password in (
+        "",
+        "short77",
+        " " * 10,
+        "a" * (MAX_PASSWORD_LENGTH + 1),
+        "bad\x00pass12",
+        "bad\npass12",
+        "bad\x7fpass12",
+        12345678,
+    ):
+        with pytest.raises(ValueError):
+            validate_password(bad_password)  # type: ignore[arg-type]

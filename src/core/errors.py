@@ -10,6 +10,10 @@ class EmailAlreadyExistsError(AuthConflictError):
     """Raised when an OAuth login email already belongs to another user account."""
 
 
+class UsernameAlreadyExistsError(AuthConflictError):
+    """Raised when a requested local username already belongs to another user account."""
+
+
 class OAuthAccountConflictError(AuthConflictError):
     """Raised when an OAuth provider identity is already linked elsewhere."""
 

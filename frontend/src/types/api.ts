@@ -403,6 +403,7 @@ export interface OAuthAccountResponse {
 export interface AuthUserResponse {
   id: string;
   email: string | null;
+  username?: string | null;
   display_name: string | null;
   role: UserRole;
   tier: UserTier;
@@ -421,9 +422,28 @@ export interface CloudStatusResponse {
 export interface AuthMeResponse {
   auth_enabled: boolean;
   authenticated: boolean;
+  local_auth_enabled?: boolean;
+  allow_registration?: boolean;
   providers: OAuthProvider[];
   user: AuthUserResponse | null;
   cloud?: CloudStatusResponse;
+}
+
+export interface LocalRegisterRequest {
+  username: string;
+  password: string;
+  email?: string | null;
+  display_name?: string | null;
+}
+
+export interface LocalLoginRequest {
+  identifier: string;
+  password: string;
+}
+
+export interface ChangePasswordRequest {
+  current_password?: string | null;
+  new_password: string;
 }
 
 export interface OAuthLinkStartResponse {

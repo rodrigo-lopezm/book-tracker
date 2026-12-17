@@ -145,8 +145,10 @@ def test_postgres_repository_initializes_schema_and_uses_parameterized_queries()
         assert len(conn.executed) == len(_POSTGRES_SCHEMA_STATEMENTS)
         ddl = "\n".join(sql for sql, _ in conn.executed)
         assert "CREATE TABLE IF NOT EXISTS users" in ddl
+        assert "ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT" in ddl
         assert "ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT" in ddl
         assert "ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT" in ddl
+        assert "idx_users_username_lower" in ddl
         assert "CREATE TABLE IF NOT EXISTS user_oauth_accounts" in ddl
         assert "idx_user_oauth_accounts_user_id" in ddl
         assert "CREATE TABLE IF NOT EXISTS works" in ddl
@@ -732,6 +734,29 @@ def test_postgres_repository_live_roundtrip() -> None:
 
         assert repo.delete_user_account(uid) is True
         assert repo.get_user_by_id(uid) is None
+
+        # Verify local password account lifecycle against live PostgreSQL.
+        pw_uid = f"pg-pw-{uuid.uuid4().hex[:12]}"
+        pw_username = f"reader_{uuid.uuid4().hex[:8]}"
+        local_user = repo.create_user_with_password(
+            user_id=pw_uid,
+            username=pw_username,
+            password_hash="$scrypt$test-hash-1",
+            email=f"{pw_uid}@example.com",
+            display_name="PG Local Reader",
+            tier="self_hosted",
+            auto_promote_first_admin=False,
+        )
+        assert local_user.username == pw_username
+        assert local_user.has_password is True
+        assert repo.get_user_by_username(pw_username.upper()) is not None
+        auth_rec = repo.get_user_auth_record_by_identifier(pw_username)
+        assert auth_rec is not None and auth_rec[1] == "$scrypt$test-hash-1"
+        assert repo.get_user_password_hash(pw_uid) == "$scrypt$test-hash-1"
+        updated_pw = repo.update_user_password(pw_uid, "$scrypt$test-hash-2")
+        assert updated_pw is not None and updated_pw.token_version == 2
+        assert repo.get_user_password_hash(pw_uid) == "$scrypt$test-hash-2"
+        assert repo.delete_user_account(pw_uid) is True
 
 
 def test_factory_memory_shortcut_and_unset_env_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1593,3 +1618,102 @@ def test_postgres_oauth_consensus_override_reset_and_init_hardening_contracts(
     monkeypatch.setattr(pg_module, "psycopg", None)
     with pytest.raises(ConfigurationError, match="PostgreSQL support requires"):
         PostgresBookRepository("postgresql://u:p@db.example.com:5432/books")
+
+
+def test_postgres_local_password_user_methods_contract() -> None:
+    from src.core.errors import EmailAlreadyExistsError, UsernameAlreadyExistsError
+
+    pw_user_row = {
+        "id": "u-local-1",
+        "email": "local@example.com",
+        "username": "rodrigo",
+        "display_name": "Rodrigo",
+        "password_hash": "$argon2id$stub-hash",
+        "role": "admin",
+        "tier": "self_hosted",
+        "token_version": 1,
+        "created_at": "2026-12-17T12:00:00+00:00",
+    }
+    conn = FakePostgresConnection(
+        responses=[
+            # get_user_by_username
+            FakePostgresCursor(fetchone_result=pw_user_row),
+            FakePostgresCursor(fetchall_result=[]),
+            # get_user_auth_record_by_identifier
+            FakePostgresCursor(fetchone_result=pw_user_row),
+            FakePostgresCursor(fetchall_result=[]),
+            # get_user_password_hash
+            FakePostgresCursor(fetchone_result={"password_hash": "$argon2id$stub-hash"}),
+            # create_user_with_password (first admin auto-promotion)
+            FakePostgresCursor(),  # pg_advisory_xact_lock
+            FakePostgresCursor(fetchone_result=None),  # existing username
+            FakePostgresCursor(fetchone_result=None),  # existing email
+            FakePostgresCursor(fetchone_result=None),  # has_existing_auth_user -> False => admin
+            FakePostgresCursor(),  # INSERT users
+            FakePostgresCursor(fetchone_result=pw_user_row),  # get_user_by_id
+            FakePostgresCursor(fetchall_result=[]),
+            # create_user_with_password (username conflict)
+            FakePostgresCursor(),  # pg_advisory_xact_lock
+            FakePostgresCursor(fetchone_result={"id": "u-local-1"}),
+            # create_user_with_password (email conflict)
+            FakePostgresCursor(),  # pg_advisory_xact_lock
+            FakePostgresCursor(fetchone_result=None),
+            FakePostgresCursor(fetchone_result={"id": "u-local-1"}),
+            # update_user_password (bump_token_version=True)
+            FakePostgresCursor(rowcount=1),
+            FakePostgresCursor(fetchone_result={**pw_user_row, "token_version": 2}),
+            FakePostgresCursor(fetchall_result=[]),
+            # update_user_password (bump_token_version=False)
+            FakePostgresCursor(rowcount=1),
+            FakePostgresCursor(fetchone_result={**pw_user_row, "token_version": 2}),
+            FakePostgresCursor(fetchall_result=[]),
+        ]
+    )
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    assert repo.get_user_by_username("bad!") is None
+    by_username = repo.get_user_by_username("RODRIGO")
+    assert by_username is not None and by_username.username == "rodrigo"
+
+    assert repo.get_user_auth_record_by_identifier("   ") is None
+    auth_rec = repo.get_user_auth_record_by_identifier("rodrigo")
+    assert auth_rec is not None
+    assert auth_rec[0].id == "u-local-1"
+    assert auth_rec[1] == "$argon2id$stub-hash"
+
+    assert repo.get_user_password_hash("   ") is None
+    assert repo.get_user_password_hash("u-local-1") == "$argon2id$stub-hash"
+
+    created = repo.create_user_with_password(
+        user_id="u-local-1",
+        username="Rodrigo",
+        password_hash="$argon2id$stub-hash",
+        email="local@example.com",
+        display_name="Rodrigo",
+    )
+    assert created.role == "admin"
+    assert created.username == "rodrigo"
+    assert any("pg_advisory_xact_lock" in sql for sql, _ in conn.executed)
+
+    with pytest.raises(UsernameAlreadyExistsError):
+        repo.create_user_with_password(
+            user_id="u-local-2",
+            username="rodrigo",
+            password_hash="$argon2id$stub-hash",
+        )
+
+    with pytest.raises(EmailAlreadyExistsError):
+        repo.create_user_with_password(
+            user_id="u-local-2",
+            username="other_user",
+            password_hash="$argon2id$stub-hash",
+            email="local@example.com",
+        )
+
+    bumped = repo.update_user_password("u-local-1", "$argon2id$new-hash", bump_token_version=True)
+    assert bumped is not None and bumped.token_version == 2
+    assert any("token_version = token_version + 1" in sql for sql, _ in conn.executed)
+
+    rehashed = repo.update_user_password("u-local-1", "$argon2id$rehash", bump_token_version=False)
+    assert rehashed is not None
+    assert repo.update_user_password("   ", "$argon2id$new") is None

@@ -69,3 +69,146 @@ jobs:
           build-args: ${{ matrix.build_args }}
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish-images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build Lite Self-Host Starter Pack assets
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          REPO_LOWER: ${{ github.repository }}
+        run: |
+          VERSION="${TAG_NAME#v}"
+          REPO_SLUG="$(echo "${REPO_LOWER}" | tr '[:upper:]' '[:lower:]')"
+          mkdir -p release-assets
+
+          cat > release-assets/docker-compose.yml <<EOF
+          # Standalone Self-Host Compose file for Book Tracker (Leafline) ${TAG_NAME}
+          # Quick start:
+          #   1. Place this file and .env.example (renamed to .env) in an empty folder
+          #   2. mkdir -p data && edit USER_AGENT in .env
+          #   3. docker compose up -d
+          services:
+            api:
+              image: ghcr.io/${REPO_SLUG}-api:${VERSION}
+              environment:
+                USER_AGENT: \${USER_AGENT:-}
+                GOOGLE_BOOKS_API_KEY: \${GOOGLE_BOOKS_API_KEY:-}
+                DATABASE_URL: \${DATABASE_URL:-sqlite:///data/books.db}
+                CORS_ALLOWED_ORIGINS: \${CORS_ALLOWED_ORIGINS:-http://localhost:8080}
+                AUTH_ENABLED: \${AUTH_ENABLED:-false}
+                LOCAL_AUTH_ENABLED: \${LOCAL_AUTH_ENABLED:-false}
+                ALLOW_REGISTRATION: \${ALLOW_REGISTRATION:-true}
+                JWT_SECRET: \${JWT_SECRET:-}
+                JWT_EXPIRE_MINUTES: \${JWT_EXPIRE_MINUTES:-10080}
+                COOKIE_SECURE: \${COOKIE_SECURE:-true}
+                COOKIE_SAMESITE: \${COOKIE_SAMESITE:-lax}
+                FRONTEND_URL: \${FRONTEND_URL:-http://localhost:8080}
+                PUBLIC_API_URL: \${PUBLIC_API_URL:-}
+                ADMIN_EMAILS: \${ADMIN_EMAILS:-}
+                GITHUB_CLIENT_ID: \${GITHUB_CLIENT_ID:-}
+                GITHUB_CLIENT_SECRET: \${GITHUB_CLIENT_SECRET:-}
+                GOOGLE_CLIENT_ID: \${GOOGLE_CLIENT_ID:-}
+                GOOGLE_CLIENT_SECRET: \${GOOGLE_CLIENT_SECRET:-}
+                TRUST_PROXY_HEADERS: \${TRUST_PROXY_HEADERS:-false}
+                TRUSTED_PROXY_HOPS: \${TRUSTED_PROXY_HOPS:-1}
+              volumes:
+                - ./data:/app/data
+              expose:
+                - "8000"
+              restart: unless-stopped
+
+            web:
+              image: ghcr.io/${REPO_SLUG}-web:${VERSION}
+              ports:
+                - "\${BOOK_TRACKER_PORT:-8080}:8080"
+              depends_on:
+                api:
+                  condition: service_healthy
+              restart: unless-stopped
+          EOF
+
+          cat > release-assets/.env.example <<'EOF'
+          # Required by Open Library for ISBN lookups:
+          USER_AGENT="BookTracker/1.0 (your-email@example.com)"
+
+          # Optional Google Books fallback API key:
+          # GOOGLE_BOOKS_API_KEY=""
+
+          # Optional host port (defaults to http://localhost:8080):
+          # BOOK_TRACKER_PORT="8080"
+
+          # Optional multi-user LAN accounts (leave AUTH_ENABLED="false" for single-user zero-login mode):
+          # AUTH_ENABLED="true"
+          # LOCAL_AUTH_ENABLED="true"
+          # ALLOW_REGISTRATION="true"       # Set "false" once household accounts are created
+          # JWT_SECRET="generate-a-random-secret-at-least-32-characters-long"
+          # COOKIE_SECURE="false"           # Set "false" on plain http:// LANs; keep "true" behind HTTPS
+          # Optional OAuth 2.0 (GitHub / Google) — can be used alone or alongside LOCAL_AUTH_ENABLED="true":
+          # GITHUB_CLIENT_ID=""
+          # GITHUB_CLIENT_SECRET=""
+          # GOOGLE_CLIENT_ID=""
+          # GOOGLE_CLIENT_SECRET=""
+          # ADMIN_EMAILS=""
+          EOF
+
+          # Validate generated standalone Compose file
+          docker compose -f release-assets/docker-compose.yml config --quiet
+
+          # Build clean bare-metal lite zip (runtime source only — no tests, CI, skills, or cloud manifests)
+          STAGE="release-assets/book-tracker-lite-${TAG_NAME}"
+          mkdir -p "${STAGE}/frontend"
+          cp -r src scripts main.py pyproject.toml uv.lock LICENSE README.md "${STAGE}/"
+          cp release-assets/.env.example "${STAGE}/.env.example"
+          cp -r frontend/.env.example frontend/index.html frontend/package.json frontend/package-lock.json \
+                frontend/postcss.config.js frontend/tailwind.config.ts \
+                frontend/tsconfig.json frontend/vite.config.ts \
+                frontend/public frontend/src "${STAGE}/frontend/"
+          rm -rf "${STAGE}/frontend/src/test"
+          (cd release-assets && zip -qr "book-tracker-baremetal-lite-${TAG_NAME}.zip" "book-tracker-lite-${TAG_NAME}")
+
+      - name: Create or update GitHub Release with Lite assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO_LOWER: ${{ github.repository }}
+        run: |
+          VERSION="${TAG_NAME#v}"
+          REPO_SLUG="$(echo "${REPO_LOWER}" | tr '[:upper:]' '[:lower:]')"
+          cat > release-assets/release-notes.md <<EOF
+          ## Book Tracker (Leafline) ${TAG_NAME} — Self-Hosted Release
+
+          ### Quick Start (2-File Docker Deploy — Zero Git Clone)
+          1. Download \`docker-compose.yml\` and \`.env.example\` from the assets below into a new folder.
+          2. Rename \`.env.example\` to \`.env\`, set your \`USER_AGENT\`, and run \`mkdir -p data\`.
+          3. Start with \`docker compose up -d\` and open \`http://localhost:8080\`.
+
+          Multi-arch Docker images (\`linux/amd64\` + \`linux/arm64\`):
+          - \`ghcr.io/${REPO_SLUG}-api:${VERSION}\`
+          - \`ghcr.io/${REPO_SLUG}-web:${VERSION}\`
+
+          ### Bare-Metal Lite Bundle
+          Download \`book-tracker-baremetal-lite-${TAG_NAME}.zip\` for a clean runtime-only source archive (without test suites, CI workflows, or cloud manifests). Full source and tests remain available in the repository under **GNU AGPLv3**.
+          EOF
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" \
+              release-assets/docker-compose.yml \
+              release-assets/.env.example \
+              "release-assets/book-tracker-baremetal-lite-${TAG_NAME}.zip" \
+              --clobber
+          else
+            gh release create "${TAG_NAME}" \
+              release-assets/docker-compose.yml \
+              release-assets/.env.example \
+              "release-assets/book-tracker-baremetal-lite-${TAG_NAME}.zip" \
+              --title "${TAG_NAME} — Self-Hosted Reading Tracker" \
+              --notes-file release-assets/release-notes.md \
+              --generate-notes
+          fi

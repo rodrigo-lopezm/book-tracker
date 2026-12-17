@@ -298,4 +298,134 @@ describe("Milestone 9.1 — OAuth Authentication & Account Linking UI", () => {
     expect(screen.queryByRole("button", { name: /manage account/i })).not.toBeInTheDocument();
     expect(screen.getByText(/local library/i)).toBeInTheDocument();
   });
+
+  it("supports local LAN registration, password change in AccountModal, and Support tab", async () => {
+    const user = userEvent.setup();
+    let signedInUser: AuthUserResponse | null = null;
+    let passwordChanged = false;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: signedInUser !== null,
+          local_auth_enabled: true,
+          allow_registration: true,
+          providers: [],
+          user: signedInUser,
+        } satisfies AuthMeResponse);
+      }
+      if (url.endsWith("/api/auth/register") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          username: string;
+          display_name?: string | null;
+        };
+        signedInUser = {
+          id: "u-lan-1",
+          username: body.username.toLowerCase(),
+          email: null,
+          display_name: body.display_name || body.username,
+          role: "admin",
+          tier: "self_hosted",
+          has_password: true,
+          oauth_accounts: [],
+        };
+        return jsonResponse(signedInUser, 201);
+      }
+      if (url.endsWith("/api/auth/me/password") && method === "POST") {
+        passwordChanged = true;
+        return jsonResponse(signedInUser);
+      }
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      if (url.includes("/api/books")) {
+        return jsonResponse({ items: [], total: 0, limit: 12, offset: 0 });
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    render(<App client={client} />);
+
+    // Local sign-in screen shows Sign in / Create account tabs and no OAuth buttons.
+    expect(await screen.findByRole("heading", { name: /sign in to leafline/i })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /continue with/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /create account/i }));
+    await user.type(screen.getByLabelText(/^username \*/i), "rodrigo");
+    await user.type(screen.getByLabelText(/display name/i), "Rodrigo");
+    await user.type(screen.getByLabelText(/^password \*/i), "secret-pass-123");
+    await user.type(screen.getByLabelText(/confirm password/i), "secret-pass-123");
+    await user.click(screen.getByRole("button", { name: /^create account$/i }));
+
+    expect(await screen.findByRole("heading", { name: /my library/i })).toBeInTheDocument();
+
+    // Open AccountModal -> @rodrigo shown, OAuth list hidden, Change password works.
+    const accountButtons = screen.getAllByRole("button", { name: /manage account/i });
+    await user.click(accountButtons[accountButtons.length - 1]);
+    const dialog = await screen.findByRole("dialog", { name: /account & sign-in/i });
+    expect(within(dialog).getByText("@rodrigo")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/connected sign-in providers/i)).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: /change password/i }));
+    await user.type(within(dialog).getByLabelText(/^current password$/i), "secret-pass-123");
+    await user.type(within(dialog).getByLabelText(/new password \(min 8/i), "new-secret-pass-456");
+    await user.type(within(dialog).getByLabelText(/confirm new password/i), "new-secret-pass-456");
+    await user.click(within(dialog).getByRole("button", { name: /save password/i }));
+
+    await waitFor(() => {
+      expect(passwordChanged).toBe(true);
+    });
+    await user.click(within(dialog).getByRole("button", { name: /^done$/i }));
+
+    // Open Support the Creator tab -> renders voluntary links with zero external images.
+    const supportButtons = screen.getAllByRole("button", { name: /support/i });
+    await user.click(supportButtons[0]);
+    expect(
+      await screen.findByRole("heading", { name: /support the creator/i }),
+    ).toBeInTheDocument();
+    const sponsorsLink = screen.getByRole("link", { name: /sponsor on github/i });
+    expect(sponsorsLink).toHaveAttribute("href", "https://github.com/sponsors/rodrigo-lopezm");
+    const coffeeLink = screen.getByRole("link", { name: /buy me a coffee/i });
+    expect(coffeeLink).toHaveAttribute("href", "https://www.buymeacoffee.com/rlopez");
+    const sourceLink = screen.getByRole("link", { name: /view source/i });
+    expect(sourceLink).toHaveAttribute("href", "https://github.com/rodrigo-lopezm/book-tracker");
+    expect(document.querySelectorAll("img")).toHaveLength(0);
+  });
+
+  it("hides the Create account tab when allow_registration is false", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: false,
+          local_auth_enabled: true,
+          allow_registration: false,
+          providers: [],
+          user: null,
+        } satisfies AuthMeResponse);
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    render(<App client={client} />);
+
+    expect(await screen.findByRole("heading", { name: /sign in to leafline/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/username or email/i)).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /create account/i })).not.toBeInTheDocument();
+  });
 });

@@ -51,6 +51,8 @@ from src.core.models import (
 from src.core.validators import (
     MAX_DB_ID,
     normalize_display_name,
+    normalize_email,
+    normalize_username,
     validate_book_format,
     validate_current_page,
     validate_duration_minutes,
@@ -58,6 +60,7 @@ from src.core.validators import (
     validate_optional_isbn,
     validate_page_count,
     validate_pages_read,
+    validate_password,
     validate_rating,
     validate_read_date,
     validate_reading_session_fields,
@@ -986,6 +989,7 @@ class OAuthAccountResponse(BaseModel):
 class AuthUserResponse(BaseModel):
     id: str
     email: str | None = None
+    username: str | None = None
     display_name: str | None = None
     role: UserRole
     tier: UserTier
@@ -997,6 +1001,7 @@ class AuthUserResponse(BaseModel):
         return cls(
             id=user.id,
             email=user.email,
+            username=user.username,
             display_name=user.display_name,
             role=user.role,
             tier=user.tier,
@@ -1018,9 +1023,67 @@ class CloudStatusResponse(BaseModel):
 class AuthMeResponse(BaseModel):
     auth_enabled: bool
     authenticated: bool
+    local_auth_enabled: bool = False
+    allow_registration: bool = True
     providers: list[OAuthProvider] = Field(default_factory=list)
     user: AuthUserResponse | None = None
     cloud: CloudStatusResponse = Field(default_factory=CloudStatusResponse)
+
+
+class LocalRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str
+    password: str
+    email: str | None = None
+    display_name: str | None = None
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def _check_username(cls, value: object) -> str:
+        return normalize_username(value)  # type: ignore[arg-type]
+
+    @field_validator("password", mode="before")
+    @classmethod
+    def _check_password(cls, value: object) -> str:
+        return validate_password(value)  # type: ignore[arg-type]
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _check_email(cls, value: object) -> str | None:
+        return normalize_email(value)  # type: ignore[arg-type]
+
+    @field_validator("display_name", mode="before")
+    @classmethod
+    def _check_display_name(cls, value: object) -> str | None:
+        return normalize_display_name(value)  # type: ignore[arg-type]
+
+
+class LocalLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    identifier: str = Field(min_length=1, max_length=320)
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("identifier")
+    @classmethod
+    def _check_identifier(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Username or email is required.")
+        return cleaned
+
+
+class ChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str | None = Field(default=None, max_length=128)
+    new_password: str
+
+    @field_validator("new_password", mode="before")
+    @classmethod
+    def _check_new_password(cls, value: object) -> str:
+        return validate_password(value)  # type: ignore[arg-type]
 
 
 class OAuthLinkStartResponse(BaseModel):

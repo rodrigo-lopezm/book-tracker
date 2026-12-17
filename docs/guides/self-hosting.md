@@ -153,21 +153,36 @@ docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d --no-build
 
 ## 7. Optional Multi-User Authentication (`AUTH_ENABLED`)
 
-By default, `AUTH_ENABLED="false"` keeps personal self-hosting completely login-free and unrestricted (every request runs under the local admin profile).
+Book Tracker supports **three** authentication modes so you can pick the right balance for your home network:
 
-If you want to share a hosted or household instance across multiple accounts with separate libraries, set `AUTH_ENABLED="true"` in `.env`, configure a unique random `JWT_SECRET` (at least 32 characters — `.env.example` placeholder strings are rejected at startup), and add GitHub and/or Google OAuth 2.0 credentials (see [`.env.example`](../../.env.example)):
+1. **No Login (Default — `AUTH_ENABLED="false"`):** Zero sign-in screens; everyone accessing the app shares one unrestricted local library.
+2. **Local LAN Passwords (`AUTH_ENABLED="true"` + `LOCAL_AUTH_ENABLED="true"`):** Best for households or shared LANs without a public domain or internet OAuth apps. Each person signs in with their own **username + password** (hashed with **Argon2id**, or memory-hard `scrypt` fallback if native CFFI DLLs are unavailable on Windows bare-metal) and keeps a completely separate reading shelf.
+   - The **first account registered** automatically becomes `admin`.
+   - Once everyone in your household has created an account, set `ALLOW_REGISTRATION="false"` and restart `api` to lock new signups.
+   - **Plain HTTP LANs (`http://192.168.x.x:8080`):** Set `COOKIE_SECURE="false"` when serving without HTTPS (browsers drop `Secure` cookies on plain HTTP). Keep `COOKIE_SECURE="true"` whenever behind HTTPS.
+
+   ```env
+   AUTH_ENABLED="true"
+   LOCAL_AUTH_ENABLED="true"
+   ALLOW_REGISTRATION="true"        # Change to "false" once household members have registered
+   JWT_SECRET="generate-a-real-random-secret-at-least-32-chars"
+   COOKIE_SECURE="false"            # Set "true" when accessed over HTTPS
+   ```
+
+3. **OAuth 2.0 (`GITHUB_*` / `GOOGLE_*`) — Alone or Combined with Local Passwords:** Configure a unique random `JWT_SECRET` (at least 32 characters — `.env.example` placeholder strings are rejected at startup) and add GitHub and/or Google OAuth 2.0 credentials (see [`.env.example`](../../.env.example)):
 
 ```env
 AUTH_ENABLED="true"
+LOCAL_AUTH_ENABLED="false"       # Or "true" to offer both local passwords and OAuth
 JWT_SECRET="generate-a-real-random-secret-at-least-32-chars"
-COOKIE_SECURE="true"          # Set to "false" ONLY for local http:// development
+COOKIE_SECURE="true"             # Set to "false" ONLY for local http:// development/LAN
 FRONTEND_URL="https://books.example.com"
 PUBLIC_API_URL="https://books.example.com"   # Recommended behind an outer TLS proxy
-TRUST_PROXY_HEADERS="true"    # Required when an outer proxy terminates HTTPS
-TRUSTED_PROXY_HOPS="2"        # 1 = built-in web Nginx only; 2 = outer TLS proxy + web Nginx
+TRUST_PROXY_HEADERS="true"       # Required when an outer proxy terminates HTTPS
+TRUSTED_PROXY_HOPS="2"           # 1 = built-in web Nginx only; 2 = outer TLS proxy + web Nginx
 ADMIN_EMAILS="you@example.com"
 GITHUB_CLIENT_ID="..."
 GITHUB_CLIENT_SECRET="..."
 ```
 
-Generate a random secret locally with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Register the OAuth callback URL as `<PUBLIC_API_URL>/api/auth/github/callback` (and/or `/api/auth/google/callback`). Once signed in, users can link or unlink additional OAuth providers from **Account & Sign-In** in the sidebar.
+Generate a random secret locally with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Register the OAuth callback URL as `<PUBLIC_API_URL>/api/auth/github/callback` (and/or `/api/auth/google/callback`). Once signed in, users can manage their local password, link/unlink OAuth providers, or click **Sign out all devices** from **Account & Sign-In** in the sidebar.
