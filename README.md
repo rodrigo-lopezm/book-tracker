@@ -93,9 +93,22 @@ uv run python skills/verify-and-build/scripts/agent_check.py
 
 Self-hosting requires none of the following—they remain completely dormant unless explicitly enabled via `.env`:
 
-- **PostgreSQL Backend:** Set `DATABASE_URL="postgresql://..."` or start Docker Compose with `docker compose --profile postgres up -d --build` (see [Self-Hosting Guide](docs/guides/self-hosting.md#5-switching-to-postgresql---profile-postgres)).
+- **PostgreSQL Backend (Local or External Cloud DB):** Set `DATABASE_URL="postgresql://..."` to connect to either the optional Docker Compose database (`docker compose --profile postgres up -d --build`) **or an external managed PostgreSQL database** (Neon, Supabase, Aiven, or a remote VPS)—see [Self-Hosting Guide](docs/guides/self-hosting.md#5-switching-to-postgresql---profile-postgres).
 - **Optional Multi-User LAN Passwords or OAuth 2.0 (`AUTH_ENABLED=true`):** Choose **no login** (default), **local Argon2id username/password accounts** (`LOCAL_AUTH_ENABLED=true`, first user auto-admin, `ALLOW_REGISTRATION` household lock—ideal for shared offline LANs), **GitHub/Google OAuth 2.0 + PKCE (`S256`)**, or both side-by-side—complete with CSRF-protected `POST` account linking, stateless `HttpOnly` JWT sessions, **"Sign out all devices"** (`token_version`), and self-service JSON export/erasure (see [Self-Hosting Guide](docs/guides/self-hosting.md#7-optional-multi-user-authentication-auth_enabled)).
 - **Optional Hosted Cloud Mode (`OFFICIAL_CLOUD_MODE=true`):** Per-user edition overrides (`user_book_overrides`), quorum-based structured community suggestions, optional cloud quotas, EU free-tier deployment manifests (`render.yaml`, `fly.toml`, `vercel.json`, `netlify.toml`), and Spain/EU GDPR documentation (see [Cloud Production Deployment Guide](docs/guides/cloud-deployment.md) and [Legal & GDPR Compliance](docs/LEGAL_GDPR.md)).
+
+---
+
+## Roadmap (Post-`v1.0.0`)
+
+Future releases focus on zero-lock-in library migration, mobile ergonomics, and lightweight opt-in features—while keeping self-hosting **100% free forever**, with **zero ads, zero tracking, and zero affiliate links**:
+
+- **`v1.1.0` — Migration & Mobile Capture:** Goodreads/StoryGraph CSV bulk import & export, full JSON backup restore, browser camera ISBN barcode scanning, and installable PWA support.
+- **`v1.2.0` — Personalization & Goals:** Annual reading goals, custom shelves/tags, lending tracker & quotes, cover picker / local cover upload, and voluntary Supporter badge + curated editorial reading themes.
+- **`v1.3.0` — Smart Shelf, 80/20 Sharing & Toggles:** Local-first "What to Read Next" picker (with optional BYOK / local Ollama), downloadable "Year in Books" share cards, optional read-only public shelves & private household/book-club views (no public social feed/moderation trap), and lightweight feature toggles for low-resource setups.
+- **`v2.0.0` (If Traction Justifies It):** Managed EU Cloud hosting, Calibre/KOReader importers, and an open-source native mobile barcode-scanner companion app.
+
+See [`docs/PLAN.md`](docs/PLAN.md) for the complete milestone breakdown.
 
 ---
 
@@ -117,7 +130,7 @@ Self-hosting requires none of the following—they remain completely dormant unl
 ├── .github/workflows/               # CI (agent_check.py, live PostgreSQL 16 & Docker smoke) + GHCR Docker releases
 ├── data/                            # Local SQLite database storage (ignored by Git)
 ├── docs/
-│   ├── PLAN.md                      # Phased roadmap and milestone tracker (Milestones 0–9 completed)
+│   ├── PLAN.md                      # Phased roadmap and milestone tracker (v1.0.0 complete + post-v1.0.0 roadmap)
 │   ├── LEGAL_GDPR.md                # Spain/EU GDPR, LOPDGDD, LSSI-CE & ePrivacy documentation
 │   └── guides/                      # Self-hosting, cloud deployment & historical milestone guides
 ├── frontend/                        # React 19 + Vite + TypeScript + Tailwind web UI & Nginx container
