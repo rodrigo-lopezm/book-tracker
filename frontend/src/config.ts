@@ -3,6 +3,8 @@
  */
 export const APP_NAME = "Leafline";
 
+export const SOURCE_REPOSITORY_URL = "https://github.com/rodrigo-lopezm/book-tracker";
+
 export const DEFAULT_API_BASE_URL = "http://localhost:8000";
 
 export function resolveApiBaseUrl(raw?: string): string {

@@ -83,6 +83,7 @@ jobs:
       - name: Validate Docker Compose configuration
         run: |
           docker compose config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.ghcr.yml config --quiet
           docker compose --profile postgres config --quiet
 
       - name: Build and start self-hosting stack

@@ -46,6 +46,15 @@ Book Tracker (**Leafline**) is designed to run privately on a personal computer,
    - `api`: FastAPI + `uvicorn` on internal port `8000`, persisting SQLite data to `./data/books.db` via the `./data:/app/data` bind mount.
    - `web`: Multi-stage React/Vite static bundle served by unprivileged Nginx on `http://localhost:8080` (override with `BOOK_TRACKER_PORT` in `.env`), reverse-proxying `/api/*` and `/health` to `http://api:8000` over the internal Docker network.
 
+   **Using prebuilt multi-arch images (`amd64` + `arm64` / Raspberry Pi):** Once a version tag (such as `v1.0.0`) has been published to GitHub Container Registry (`ghcr.io`), you can skip local building with [`docker-compose.ghcr.yml`](../../docker-compose.ghcr.yml):
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
+   docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d --no-build
+   ```
+
+   Pin a specific version by setting `BOOK_TRACKER_TAG=1.0.0` in `.env` (defaults to `latest`).
+
 4. **Verify health:**
 
    Open `http://localhost:8080` in your browser, or run:
@@ -131,8 +140,13 @@ docker compose exec -T postgres pg_dump -U "${POSTGRES_USER:-booktracker}" "${PO
 ### Updating to a New Version
 
 ```bash
+# If building from source:
 git pull --ff-only
 docker compose up -d --build
+
+# If using prebuilt GHCR images:
+docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d --no-build
 ```
 
 ---

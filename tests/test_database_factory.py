@@ -4,6 +4,7 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -438,7 +439,7 @@ def test_postgres_dsn_connects_with_autocommit_and_initializes_schema_once_per_d
         connections.append(conn)
         return conn
 
-    monkeypatch.setattr(pg_module.psycopg, "connect", fake_connect)
+    monkeypatch.setattr(pg_module, "psycopg", SimpleNamespace(connect=fake_connect))
 
     try:
         with PostgresBookRepository("postgresql://u:p@db.example.com:5432/books"):
@@ -1576,10 +1577,19 @@ def test_postgres_oauth_consensus_override_reset_and_init_hardening_contracts(
         raise RuntimeError("DDL boom")
 
     leaked_conn.execute = failing_execute  # type: ignore[method-assign]
-    monkeypatch.setattr(pg_module.psycopg, "connect", lambda *_a, **_kw: leaked_conn)
+    monkeypatch.setattr(
+        pg_module,
+        "psycopg",
+        SimpleNamespace(connect=lambda *_a, **_kw: leaked_conn),
+    )
     try:
         with pytest.raises(RuntimeError, match="DDL boom"):
             PostgresBookRepository("postgresql://u:p@db.example.com:5432/faildb")
         assert leaked_conn.closed is True
     finally:
         pg_module._reset_initialized_dsns()
+
+    # Missing/blocked psycopg/libpq raises ConfigurationError only when Postgres is requested.
+    monkeypatch.setattr(pg_module, "psycopg", None)
+    with pytest.raises(ConfigurationError, match="PostgreSQL support requires"):
+        PostgresBookRepository("postgresql://u:p@db.example.com:5432/books")

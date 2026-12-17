@@ -7,11 +7,9 @@ from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any, Self
 
-import psycopg
-from psycopg.rows import dict_row
-
 from src.core.analytics import AnalyticsEntry, AnalyticsSession
 from src.core.errors import (
+    ConfigurationError,
     EmailAlreadyExistsError,
     LastAuthMethodError,
     OAuthAccountConflictError,
@@ -92,6 +90,45 @@ from src.infrastructure.database import (
     _validate_user_id,
     _work_from_row,
 )
+
+try:
+    import psycopg as _psycopg_module
+    from psycopg.rows import dict_row as _psycopg_dict_row
+
+    _PSYCOPG_IMPORT_ERROR: ImportError | None = None
+except ImportError as _exc:
+    _psycopg_module = None  # type: ignore[assignment]
+    _psycopg_dict_row = None  # type: ignore[assignment]
+    _PSYCOPG_IMPORT_ERROR = _exc
+
+psycopg: Any = _psycopg_module
+dict_row: Any = _psycopg_dict_row
+
+
+def _unique_violation_exceptions() -> tuple[type[BaseException], ...]:
+    if psycopg is None:
+        return ()
+    errors_mod = getattr(psycopg, "errors", None)
+    unique_violation = getattr(errors_mod, "UniqueViolation", None)
+    if isinstance(unique_violation, type) and issubclass(unique_violation, BaseException):
+        return (unique_violation,)
+    return ()
+
+
+def _connect_postgres(dsn: str) -> Any:
+    if psycopg is None:
+        raise ConfigurationError(
+            "PostgreSQL support requires a working psycopg/libpq installation. "
+            f"Use SQLite (unset DATABASE_URL) for local self-hosting, or ensure libpq is "
+            f"available. Original error: {_PSYCOPG_IMPORT_ERROR}"
+        )
+    return psycopg.connect(
+        dsn,
+        row_factory=dict_row,
+        autocommit=True,
+        connect_timeout=10,
+    )
+
 
 _INITIALIZED_POSTGRES_DSNS: set[str] = set()
 _INITIALIZED_POSTGRES_DSNS_LOCK = threading.Lock()
@@ -624,12 +661,7 @@ class PostgresBookRepository:
             self._connection = connection
         elif dsn is not None and dsn.strip():
             clean_dsn = dsn.strip()
-            self._connection = psycopg.connect(
-                clean_dsn,
-                row_factory=dict_row,
-                autocommit=True,
-                connect_timeout=10,
-            )
+            self._connection = _connect_postgres(clean_dsn)
             owns_connection = True
         else:
             raise ValueError("PostgresBookRepository requires either a DSN or a connection.")
@@ -2394,8 +2426,9 @@ class PostgresBookRepository:
                     """,
                     (clean_user_id, valid_provider, clean_provider_user_id, clean_provider_email),
                 )
-            except psycopg.errors.UniqueViolation as exc:
-                constraint = (exc.diag.constraint_name or "").lower()
+            except _unique_violation_exceptions() as exc:
+                diag = getattr(exc, "diag", None)
+                constraint = (getattr(diag, "constraint_name", None) or "").lower()
                 if "email" in constraint:
                     raise EmailAlreadyExistsError(
                         "An account with this verified email already exists."
@@ -2475,7 +2508,7 @@ class PostgresBookRepository:
                         """,
                         (next_email, next_display_name, next_role, next_tier, clean_user_id),
                     )
-            except psycopg.errors.UniqueViolation:
+            except _unique_violation_exceptions():
                 self._connection.execute(
                     """
                     UPDATE users
@@ -2569,7 +2602,7 @@ class PostgresBookRepository:
                             clean_provider_email,
                         ),
                     )
-                except psycopg.errors.UniqueViolation as exc:
+                except _unique_violation_exceptions() as exc:
                     raise OAuthAccountConflictError(
                         f"This {valid_provider} account could not be linked because it conflicts "
                         "with an existing linked provider."

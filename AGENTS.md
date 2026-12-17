@@ -43,13 +43,16 @@ book-tracker/
 ├── uv.lock                     # Deterministic uv lockfile
 ├── Dockerfile                  # Non-root Python 3.12 + uv backend container image (PORT-aware)
 ├── docker-compose.yml          # Self-hosting stack (web Nginx proxy + api + optional postgres profile)
+├── docker-compose.ghcr.yml     # Compose override for pulling prebuilt multi-arch GHCR images
 ├── render.yaml                 # Render Blueprint for EU Docker FastAPI deployment
 ├── fly.toml                    # Fly.io manifest for EU Docker FastAPI deployment
 ├── .dockerignore               # Root Docker build exclusions
 ├── main.py                     # Thin CLI entry point
 ├── .env / .env.example         # Local secrets & config (USER_AGENT, DATABASE_URL, CORS/rate limits, optional OAuth/JWT & Cloud mode)
 ├── .aiignore / .gitignore      # Privacy & Git exclusions
-├── .github/workflows/CI.yml    # CI: runs agent_check.py, live PostgreSQL integration tests & Docker Compose smoke checks on PRs and main
+├── .github/workflows/
+│   ├── CI.yml                  # CI: runs agent_check.py, live PostgreSQL 16 integration tests & Docker Compose smoke checks
+│   └── docker-release.yml      # Publishes multi-arch (amd64 + arm64) api & web Docker images to GHCR on v* tags
 ├── data/                       # Local SQLite DBs & sample fixtures (DBs ignored by Git)
 ├── docs/
 │   ├── PLAN.md                 # Phased roadmap & live progress tracker
