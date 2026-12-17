@@ -45,7 +45,7 @@ def create_app(
 
     application = FastAPI(
         title="Book Tracker API",
-        version="0.1.0",
+        version="1.0.0",
     )
     application.state.security_config = config
     application.state.auth_config = resolved_auth
