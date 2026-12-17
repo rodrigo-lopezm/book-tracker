@@ -113,6 +113,8 @@ SQLite (`./data/books.db`) is the recommended default for personal self-hosting.
 
 PostgreSQL data is persisted in the named `postgres_data` Docker volume, and `PostgresBookRepository` initializes tables, indexes, and `tsvector` GIN search indexes automatically on first request.
 
+> **Using an External / Cloud-Hosted PostgreSQL Database (Neon, Supabase, Aiven, or Remote VPS):** You do not need `--profile postgres` if you prefer hosting your database in the cloud while running Leafline locally. Simply set `DATABASE_URL="postgresql://user:pass@your-cloud-db-host:5432/book_tracker?sslmode=require"` in `.env` and start the standard 2-container stack (`docker compose up -d`). Leafline automatically initializes its PostgreSQL schema on first connection.
+
 ---
 
 ## 6. Backups & Updates
