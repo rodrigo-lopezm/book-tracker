@@ -7,6 +7,7 @@ import type {
   AuthUserResponse,
   BookLookupResponse,
   BookResponse,
+  ChangePasswordRequest,
   CommunitySuggestionsResponse,
   CreateReadingSessionRequest,
   DeleteAccountRequest,
@@ -14,6 +15,8 @@ import type {
   LinkEditionWorkRequest,
   ListBooksParams,
   ListWorksParams,
+  LocalLoginRequest,
+  LocalRegisterRequest,
   MergeWorksRequest,
   OAuthLinkStartResponse,
   OAuthProvider,
@@ -166,6 +169,36 @@ export class BookTrackerApiClient {
 
   getAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
     return this.request<AuthMeResponse>("/api/auth/me", { method: "GET", signal });
+  }
+
+  registerLocal(
+    payload: LocalRegisterRequest,
+    signal?: AbortSignal,
+  ): Promise<AuthUserResponse> {
+    return this.request<AuthUserResponse>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  loginLocal(payload: LocalLoginRequest, signal?: AbortSignal): Promise<AuthUserResponse> {
+    return this.request<AuthUserResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  changePassword(
+    payload: ChangePasswordRequest,
+    signal?: AbortSignal,
+  ): Promise<AuthUserResponse> {
+    return this.request<AuthUserResponse>("/api/auth/me/password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
   }
 
   updateProfile(

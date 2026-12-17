@@ -3,7 +3,14 @@ import type { ReactNode } from "react";
 import { APP_NAME } from "../config";
 import type { AuthUserResponse } from "../types/api";
 
-export type NavSection = "library" | "reading" | "to_read" | "completed" | "works" | "analytics";
+export type NavSection =
+  | "library"
+  | "reading"
+  | "to_read"
+  | "completed"
+  | "works"
+  | "analytics"
+  | "support";
 
 interface NavItem {
   id: NavSection;
@@ -18,6 +25,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "completed", label: "Completed", icon: "check_circle" },
   { id: "works", label: "Works", icon: "workspace_premium" },
   { id: "analytics", label: "Analytics", icon: "monitoring" },
+  { id: "support", label: "Support", icon: "favorite" },
 ];
 
 export interface AppShellProps {
@@ -239,7 +247,10 @@ export function AppShell({
               >
                 <div className="flex items-center justify-between gap-gutter-xs">
                   <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface truncate">
-                    {authUser.display_name || authUser.email || "Account"}
+                    {authUser.display_name ||
+                      (authUser.username ? `@${authUser.username}` : null) ||
+                      authUser.email ||
+                      "Account"}
                   </span>
                   <span
                     aria-hidden="true"
@@ -308,7 +319,7 @@ export function AppShell({
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-light-surface dark:bg-dark-surface border-t border-light-outline-variant dark:border-dark-outline-variant px-gutter-xs flex items-center justify-around"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-light-surface dark:bg-dark-surface border-t border-light-outline-variant dark:border-dark-outline-variant px-gutter-xs flex items-center justify-around overflow-x-auto"
       >
         {NAV_ITEMS.map((item) => {
           const isActive = item.id === activeSection;

@@ -54,7 +54,7 @@ A fast, minimalist, open-source **self-hosted reading tracker and analytics app*
 
    Open **`http://localhost:8080`** in your browser! (Change `BOOK_TRACKER_PORT` in `.env` if port `8080` is already in use.)
 
-> **Prebuilt Multi-Arch Images (`amd64` + `arm64` / Raspberry Pi):** Once a version tag (e.g., `v1.0.0`) is published to GitHub Container Registry, you can skip local building with:
+> **Zero-Clone Release Pack (Multi-Arch `amd64` + `arm64` / Raspberry Pi):** On every tagged GitHub Release (`v*.*.*`), download the standalone **`docker-compose.yml`** + **`.env.example`** assets directly from the Release page (no `git clone` or local build required), or grab the bare-metal lite `.zip`. From a cloned repo you can also pull GHCR images with:
 > ```bash
 > docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
 > docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d --no-build
@@ -94,7 +94,7 @@ uv run python skills/verify-and-build/scripts/agent_check.py
 Self-hosting requires none of the following—they remain completely dormant unless explicitly enabled via `.env`:
 
 - **PostgreSQL Backend:** Set `DATABASE_URL="postgresql://..."` or start Docker Compose with `docker compose --profile postgres up -d --build` (see [Self-Hosting Guide](docs/guides/self-hosting.md#5-switching-to-postgresql---profile-postgres)).
-- **Optional Multi-User Household Login (`AUTH_ENABLED=true`):** Opt-in GitHub & Google OAuth 2.0 + PKCE (`S256`) login, CSRF-protected `POST` multi-provider account linking, stateless `HttpOnly` JWT sessions with **"Sign out all devices"** (`token_version` revocation), `ADMIN_EMAILS` role sync, and self-service JSON export / account deletion (see [Self-Hosting Guide](docs/guides/self-hosting.md#7-optional-multi-user-authentication-auth_enabled)).
+- **Optional Multi-User LAN Passwords or OAuth 2.0 (`AUTH_ENABLED=true`):** Choose **no login** (default), **local Argon2id username/password accounts** (`LOCAL_AUTH_ENABLED=true`, first user auto-admin, `ALLOW_REGISTRATION` household lock—ideal for shared offline LANs), **GitHub/Google OAuth 2.0 + PKCE (`S256`)**, or both side-by-side—complete with CSRF-protected `POST` account linking, stateless `HttpOnly` JWT sessions, **"Sign out all devices"** (`token_version`), and self-service JSON export/erasure (see [Self-Hosting Guide](docs/guides/self-hosting.md#7-optional-multi-user-authentication-auth_enabled)).
 - **Optional Hosted Cloud Mode (`OFFICIAL_CLOUD_MODE=true`):** Per-user edition overrides (`user_book_overrides`), quorum-based structured community suggestions, optional cloud quotas, EU free-tier deployment manifests (`render.yaml`, `fly.toml`, `vercel.json`, `netlify.toml`), and Spain/EU GDPR documentation (see [Cloud Production Deployment Guide](docs/guides/cloud-deployment.md) and [Legal & GDPR Compliance](docs/LEGAL_GDPR.md)).
 
 ---

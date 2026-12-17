@@ -4,6 +4,8 @@
 export const APP_NAME = "Leafline";
 
 export const SOURCE_REPOSITORY_URL = "https://github.com/rodrigo-lopezm/book-tracker";
+export const GITHUB_SPONSORS_URL = "https://github.com/sponsors/rodrigo-lopezm";
+export const BUY_ME_A_COFFEE_URL = "https://www.buymeacoffee.com/rlopez";
 
 export const DEFAULT_API_BASE_URL = "http://localhost:8000";
 

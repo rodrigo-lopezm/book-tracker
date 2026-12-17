@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
+import logging
 import os
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import jwt
@@ -15,8 +17,135 @@ from fastapi import HTTPException, Request, Response, status
 from src.api.security import parse_bool_env, parse_positive_int_env
 from src.core.errors import ConfigurationError
 from src.core.models import OAuthProvider, UserRole
-from src.core.validators import normalize_email, validate_oauth_provider, validate_user_role
+from src.core.validators import (
+    normalize_email,
+    validate_oauth_provider,
+    validate_password,
+    validate_user_role,
+)
 from src.infrastructure.oauth import OAuthProviderConfig
+
+logger = logging.getLogger(__name__)
+
+try:
+    from argon2 import PasswordHasher as _Argon2PasswordHasher
+    from argon2.exceptions import (
+        InvalidHashError as _Argon2InvalidHashError,
+    )
+    from argon2.exceptions import (
+        VerificationError as _Argon2VerificationError,
+    )
+    from argon2.exceptions import (
+        VerifyMismatchError as _Argon2VerifyMismatchError,
+    )
+
+    _ARGON2_HASHER: Any = _Argon2PasswordHasher()
+    _ARGON2_VERIFY_ERRORS: tuple[type[BaseException], ...] = (
+        _Argon2VerifyMismatchError,
+        _Argon2VerificationError,
+        _Argon2InvalidHashError,
+    )
+except ImportError:
+    _ARGON2_HASHER = None
+    _ARGON2_VERIFY_ERRORS = ()
+
+_SCRYPT_PREFIX = "$scrypt$"
+_SCRYPT_N = 2**15  # 32,768 (OWASP memory-hard fallback when CFFI DLLs are blocked)
+_SCRYPT_R = 8
+_SCRYPT_P = 1
+_SCRYPT_DKLEN = 32
+_SCRYPT_MAXMEM = 64 * 1024 * 1024
+
+
+def _hash_password_scrypt(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=_SCRYPT_N,
+        r=_SCRYPT_R,
+        p=_SCRYPT_P,
+        maxmem=_SCRYPT_MAXMEM,
+        dklen=_SCRYPT_DKLEN,
+    )
+    salt_b64 = base64.urlsafe_b64encode(salt).decode("ascii")
+    dk_b64 = base64.urlsafe_b64encode(dk).decode("ascii")
+    return f"{_SCRYPT_PREFIX}n={_SCRYPT_N}$r={_SCRYPT_R}$p={_SCRYPT_P}${salt_b64}${dk_b64}"
+
+
+def _verify_password_scrypt(password: str, stored_hash: str) -> bool:
+    parts = stored_hash.split("$")
+    # Format: ["", "scrypt", "n=...", "r=...", "p=...", "<salt_b64>", "<dk_b64>"]
+    if len(parts) != 7 or parts[1] != "scrypt":
+        return False
+    try:
+        n_val = int(parts[2].removeprefix("n="))
+        r_val = int(parts[3].removeprefix("r="))
+        p_val = int(parts[4].removeprefix("p="))
+        salt = base64.urlsafe_b64decode(parts[5].encode("ascii"))
+        expected = base64.urlsafe_b64decode(parts[6].encode("ascii"))
+        if n_val <= 1 or r_val <= 0 or p_val <= 0 or len(salt) < 8 or len(expected) < 16:
+            return False
+        derived = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=n_val,
+            r=r_val,
+            p=p_val,
+            maxmem=max(_SCRYPT_MAXMEM, 256 * n_val * r_val),
+            dklen=len(expected),
+        )
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(derived, expected)
+
+
+def hash_password(password: str) -> str:
+    """Hash a validated password with Argon2id (or memory-hard scrypt if CFFI is unavailable)."""
+    valid_password = validate_password(password)
+    if _ARGON2_HASHER is not None:
+        return str(_ARGON2_HASHER.hash(valid_password))
+    return _hash_password_scrypt(valid_password)
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verify a plaintext password against a stored Argon2id or scrypt hash."""
+    if not isinstance(password, str) or not isinstance(stored_hash, str) or not stored_hash:
+        return False
+    if stored_hash.startswith(_SCRYPT_PREFIX):
+        return _verify_password_scrypt(password, stored_hash)
+    if stored_hash.startswith("$argon2"):
+        if _ARGON2_HASHER is None:
+            logger.error("Cannot verify Argon2 hash because argon2-cffi is unavailable.")
+            return False
+        try:
+            return bool(_ARGON2_HASHER.verify(stored_hash, password))
+        except _ARGON2_VERIFY_ERRORS:
+            return False
+    return False
+
+
+def password_needs_rehash(stored_hash: str) -> bool:
+    """Return True if stored_hash should be transparently upgraded to current Argon2id params."""
+    if _ARGON2_HASHER is None:
+        return False
+    if stored_hash.startswith(_SCRYPT_PREFIX):
+        return True
+    if stored_hash.startswith("$argon2"):
+        try:
+            return bool(_ARGON2_HASHER.check_needs_rehash(stored_hash))
+        except _ARGON2_VERIFY_ERRORS:
+            return False
+    return False
+
+
+_DUMMY_PASSWORD_HASH: str = hash_password("dummy-timing-equalization-password-value")
+
+
+def verify_dummy_password(password: str) -> None:
+    """Run constant-cost hash verification on missing accounts to mitigate timing enumeration."""
+    verify_password(password, _DUMMY_PASSWORD_HASH)
+
 
 JWT_ALGORITHM = "HS256"
 MIN_JWT_SECRET_LENGTH = 32
@@ -26,6 +155,7 @@ _PLACEHOLDER_JWT_SECRETS: frozenset[str] = frozenset(
         "replace-with-a-random-64-char-hex-secret",
         "change-me-to-a-random-secret-key-at-least-32-chars",
         "generate-a-real-random-secret-at-least-32-chars",
+        "generate-a-random-secret-at-least-32-characters-long",
     }
 )
 DEFAULT_JWT_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days
@@ -96,6 +226,8 @@ def _parse_provider_config(
 @dataclass(frozen=True)
 class AuthConfig:
     auth_enabled: bool = False
+    local_auth_enabled: bool = False
+    allow_registration: bool = True
     jwt_secret: str = ""
     jwt_expire_minutes: int = DEFAULT_JWT_EXPIRE_MINUTES
     cookie_name: str = SESSION_COOKIE_NAME
@@ -140,7 +272,8 @@ class AuthConfig:
             )
 
         if self.auth_enabled:
-            if normalized_samesite == "strict":
+            has_oauth = self.github is not None or self.google is not None
+            if normalized_samesite == "strict" and has_oauth:
                 raise ConfigurationError(
                     "COOKIE_SAMESITE='strict' breaks OAuth account-linking redirects; "
                     "use 'lax' or 'none'."
@@ -157,10 +290,10 @@ class AuthConfig:
                     "JWT_SECRET must not use an example placeholder value when AUTH_ENABLED=true. "
                     "Generate a high-entropy random secret."
                 )
-            if self.github is None and self.google is None:
+            if not self.local_auth_enabled and not has_oauth:
                 raise ConfigurationError(
-                    "At least one OAuth provider (GitHub or Google) must be configured when "
-                    "AUTH_ENABLED=true."
+                    "At least one OAuth provider (GitHub or Google) or LOCAL_AUTH_ENABLED=true "
+                    "must be configured when AUTH_ENABLED=true."
                 )
 
     @property
@@ -187,6 +320,16 @@ class AuthConfig:
             os.getenv("AUTH_ENABLED"),
             default=False,
             name="AUTH_ENABLED",
+        )
+        local_auth_enabled = parse_bool_env(
+            os.getenv("LOCAL_AUTH_ENABLED"),
+            default=False,
+            name="LOCAL_AUTH_ENABLED",
+        )
+        allow_registration = parse_bool_env(
+            os.getenv("ALLOW_REGISTRATION"),
+            default=True,
+            name="ALLOW_REGISTRATION",
         )
         jwt_secret = os.getenv("JWT_SECRET", "")
         jwt_expire_minutes = parse_positive_int_env(
@@ -225,6 +368,8 @@ class AuthConfig:
         )
         return cls(
             auth_enabled=auth_enabled,
+            local_auth_enabled=local_auth_enabled,
+            allow_registration=allow_registration,
             jwt_secret=jwt_secret,
             jwt_expire_minutes=jwt_expire_minutes,
             cookie_secure=cookie_secure,

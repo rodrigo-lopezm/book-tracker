@@ -32,6 +32,7 @@ class OAuthAccount:
 class User:
     id: str
     email: str | None = None
+    username: str | None = None
     display_name: str | None = None
     role: UserRole = "user"
     tier: UserTier = "self_hosted"

@@ -11,12 +11,17 @@ from fastapi.testclient import TestClient
 from src.api.app import create_app
 from src.api.auth import (
     AuthConfig,
+    _hash_password_scrypt,
     create_oauth_state_token,
     create_session_token,
     decode_oauth_state_token,
     decode_session_token,
     generate_pkce_pair,
+    hash_password,
+    password_needs_rehash,
     sanitize_next_path,
+    verify_dummy_password,
+    verify_password,
 )
 from src.api.dependencies import get_database_path, get_database_url
 from src.api.security import ApiSecurityConfig
@@ -40,12 +45,16 @@ _DEFAULT_GOOGLE_CONFIG = OAuthProviderConfig("gg-client", "gg-secret")
 def _make_auth_config(
     *,
     auth_enabled: bool = True,
+    local_auth_enabled: bool = False,
+    allow_registration: bool = True,
     admin_emails: frozenset[str] = frozenset(),
     github: OAuthProviderConfig | None = _DEFAULT_GITHUB_CONFIG,
     google: OAuthProviderConfig | None = _DEFAULT_GOOGLE_CONFIG,
 ) -> AuthConfig:
     return AuthConfig(
         auth_enabled=auth_enabled,
+        local_auth_enabled=local_auth_enabled,
+        allow_registration=allow_registration,
         jwt_secret=TEST_JWT_SECRET if auth_enabled else "",
         cookie_secure=False,
         frontend_url=TEST_FRONTEND_URL,
@@ -184,6 +193,31 @@ def test_auth_config_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ConfigurationError, match="COOKIE_SAMESITE"):
         AuthConfig.from_env()
 
+    # Local-password-only mode requires no OAuth providers and permits COOKIE_SAMESITE='strict'.
+    local_only = AuthConfig(
+        auth_enabled=True,
+        local_auth_enabled=True,
+        allow_registration=False,
+        jwt_secret=TEST_JWT_SECRET,
+        cookie_secure=False,
+        cookie_samesite="strict",
+    )
+    assert local_only.local_auth_enabled is True
+    assert local_only.allow_registration is False
+    assert local_only.enabled_providers == ()
+    assert local_only.cookie_samesite == "strict"
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setenv("LOCAL_AUTH_ENABLED", "true")
+    monkeypatch.setenv("ALLOW_REGISTRATION", "false")
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.setenv("COOKIE_SAMESITE", "strict")
+    monkeypatch.setenv("COOKIE_SECURE", "false")
+    env_local = AuthConfig.from_env()
+    assert env_local.local_auth_enabled is True
+    assert env_local.allow_registration is False
+    assert env_local.cookie_samesite == "strict"
+
 
 def test_pkce_jwt_state_and_next_path_helpers() -> None:
     cfg = _make_auth_config(admin_emails=frozenset({"admin@example.com"}))
@@ -247,7 +281,18 @@ def test_sqlite_legacy_users_migration_and_oauth_cascade(tmp_path: Path) -> None
         assert migrated is not None
         assert migrated.role == "user"
         assert migrated.display_name is None
+        assert migrated.username is None
         assert migrated.token_version == 1
+
+        # Verify v3 schema migration added username column and unique lower-case index.
+        user_cols = {
+            str(r["name"]) for r in repo._connection.execute("PRAGMA table_info(users)").fetchall()
+        }
+        assert "username" in user_cols
+        user_indexes = {
+            str(r["name"]) for r in repo._connection.execute("PRAGMA index_list(users)").fetchall()
+        }
+        assert "idx_users_username_lower" in user_indexes
 
         created = repo.create_user_with_oauth(
             user_id="user-1",
@@ -361,6 +406,8 @@ def test_oauth_end_to_end_login_anti_takeover_explicit_link_and_unlink(tmp_path:
     assert me_before.json() == {
         "auth_enabled": True,
         "authenticated": False,
+        "local_auth_enabled": False,
+        "allow_registration": False,
         "providers": ["github", "google"],
         "user": None,
         "cloud": {
@@ -681,3 +728,287 @@ def test_admin_emails_auto_demotion_and_logout_all_token_version_revocation(
     demoted_client = TestClient(app_demoted)
     _perform_oauth_login(demoted_client, "github")
     assert demoted_client.get("/api/auth/me").json()["user"]["role"] == "user"
+
+
+def test_password_hashing_verification_and_scrypt_compat() -> None:
+    digest = hash_password("lan-library-secret-42")
+    assert digest.startswith("$argon2") or digest.startswith("$scrypt$")
+    assert verify_password("lan-library-secret-42", digest) is True
+    assert verify_password("wrong-password-99", digest) is False
+    assert verify_password("lan-library-secret-42", "not-a-valid-hash") is False
+    assert verify_password("lan-library-secret-42", "") is False
+
+    scrypt_digest = _hash_password_scrypt("fallback-scrypt-pass")
+    assert scrypt_digest.startswith("$scrypt$")
+    assert verify_password("fallback-scrypt-pass", scrypt_digest) is True
+    assert verify_password("different-pass", scrypt_digest) is False
+    assert verify_password("fallback-scrypt-pass", "$scrypt$bad$format") is False
+
+    # Dummy timing-equalization helper must not raise.
+    verify_dummy_password("any-candidate-password")
+
+    # When argon2-cffi is available, scrypt hashes flag for transparent upgrade;
+    # otherwise password_needs_rehash returns False cleanly.
+    from src.api import auth as auth_module
+
+    if auth_module._ARGON2_HASHER is not None:
+        assert password_needs_rehash(scrypt_digest) is True
+        assert password_needs_rehash(digest) is False
+    else:
+        assert password_needs_rehash(scrypt_digest) is False
+
+
+def test_local_lan_password_auth_lifecycle_household_lock_and_hybrid_oauth(
+    tmp_path: Path,
+) -> None:
+    headers = {"Origin": TEST_FRONTEND_URL}
+    cfg = _make_auth_config(
+        auth_enabled=True,
+        local_auth_enabled=True,
+        allow_registration=True,
+        admin_emails=frozenset({"boss@example.com"}),
+        github=None,
+        google=None,
+    )
+    client_1, db_path = _create_auth_test_client(tmp_path, auth_config=cfg)
+
+    me_initial = client_1.get("/api/auth/me").json()
+    assert me_initial["auth_enabled"] is True
+    assert me_initial["authenticated"] is False
+    assert me_initial["local_auth_enabled"] is True
+    assert me_initial["allow_registration"] is True
+    assert me_initial["providers"] == []
+
+    # CSRF Origin check is enforced on local register/login.
+    assert (
+        client_1.post(
+            "/api/auth/register",
+            json={"username": "rodrigo", "password": "strong-password-1"},
+        ).status_code
+        == 403
+    )
+
+    # 1. First registered local account on a self-hosted LAN automatically becomes admin.
+    reg_1 = client_1.post(
+        "/api/auth/register",
+        json={
+            "username": "Rodrigo",
+            "password": "strong-password-1",
+            "display_name": "Rodrigo",
+            "email": "rodrigo@lan.local",
+        },
+        headers=headers,
+    )
+    assert reg_1.status_code == 201
+    user_1 = reg_1.json()
+    assert user_1["username"] == "rodrigo"
+    assert user_1["email"] == "rodrigo@lan.local"
+    assert user_1["role"] == "admin"
+    assert user_1["tier"] == "self_hosted"
+    assert user_1["has_password"] is True
+    assert "bt_session=" in reg_1.headers.get("set-cookie", "")
+
+    # Duplicate username (case-insensitive) and duplicate email return 409.
+    client_dup = TestClient(client_1.app)
+    assert (
+        client_dup.post(
+            "/api/auth/register",
+            json={"username": "RODRIGO", "password": "another-password-1"},
+            headers=headers,
+        ).status_code
+        == 409
+    )
+    assert (
+        client_dup.post(
+            "/api/auth/register",
+            json={
+                "username": "other_reader",
+                "password": "another-password-1",
+                "email": "RODRIGO@lan.local",
+            },
+            headers=headers,
+        ).status_code
+        == 409
+    )
+
+    # 2. Second registered account becomes regular 'user' even if claiming ADMIN_EMAILS!
+    client_2 = TestClient(client_1.app)
+    reg_2 = client_2.post(
+        "/api/auth/register",
+        json={
+            "username": "housemate",
+            "password": "housemate-password-2",
+            "email": "boss@example.com",
+        },
+        headers=headers,
+    )
+    assert reg_2.status_code == 201
+    assert reg_2.json()["role"] == "user"
+    assert reg_2.json()["username"] == "housemate"
+
+    # Libraries are strictly isolated between local LAN accounts.
+    assert (
+        client_1.post(
+            "/api/books",
+            json={"title": "Rodrigo's Book", "authors": ["Author A"]},
+            headers=headers,
+        ).status_code
+        == 201
+    )
+    assert client_1.get("/api/books").json()["total"] == 1
+    assert client_2.get("/api/books").json()["total"] == 0
+
+    # 3. Sign in by username (case-insensitive) and by email; reject invalid credentials.
+    device_b = TestClient(client_1.app)
+    assert (
+        device_b.post(
+            "/api/auth/login",
+            json={"identifier": "rodrigo", "password": "wrong-password-1"},
+            headers=headers,
+        ).status_code
+        == 401
+    )
+    assert (
+        device_b.post(
+            "/api/auth/login",
+            json={"identifier": "nobody", "password": "strong-password-1"},
+            headers=headers,
+        ).status_code
+        == 401
+    )
+    login_username = device_b.post(
+        "/api/auth/login",
+        json={"identifier": "RODRIGO", "password": "strong-password-1"},
+        headers=headers,
+    )
+    assert login_username.status_code == 200
+    assert login_username.json()["username"] == "rodrigo"
+    assert device_b.get("/api/books").json()["total"] == 1
+
+    device_c = TestClient(client_1.app)
+    login_email = device_c.post(
+        "/api/auth/login",
+        json={"identifier": "RODRIGO@LAN.LOCAL", "password": "strong-password-1"},
+        headers=headers,
+    )
+    assert login_email.status_code == 200
+    assert login_email.json()["id"] == user_1["id"]
+
+    # 4. Change password: wrong current password -> 400; valid change keeps client_1 signed in
+    #    and immediately revokes device_b & device_c via incremented token_version.
+    assert (
+        client_1.post(
+            "/api/auth/me/password",
+            json={"current_password": "wrong-password", "new_password": "new-strong-password-9"},
+            headers=headers,
+        ).status_code
+        == 400
+    )
+    pw_change = client_1.post(
+        "/api/auth/me/password",
+        json={"current_password": "strong-password-1", "new_password": "new-strong-password-9"},
+        headers=headers,
+    )
+    assert pw_change.status_code == 200
+    assert client_1.get("/api/auth/me").json()["authenticated"] is True
+    assert client_1.get("/api/books").status_code == 200
+    assert device_b.get("/api/auth/me").json()["authenticated"] is False
+    assert device_b.get("/api/books").status_code == 401
+    assert device_c.get("/api/books").status_code == 401
+
+    # Old password fails; new password succeeds.
+    assert (
+        device_b.post(
+            "/api/auth/login",
+            json={"identifier": "rodrigo", "password": "strong-password-1"},
+            headers=headers,
+        ).status_code
+        == 401
+    )
+    assert (
+        device_b.post(
+            "/api/auth/login",
+            json={"identifier": "rodrigo", "password": "new-strong-password-9"},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+
+    # 5. Household lock (ALLOW_REGISTRATION=false): hides registration & returns 403 on register,
+    #    while existing accounts can still log in.
+    locked_app = create_app(
+        security_config=ApiSecurityConfig(rate_limit_enabled=False),
+        auth_config=_make_auth_config(
+            auth_enabled=True,
+            local_auth_enabled=True,
+            allow_registration=False,
+            github=None,
+            google=None,
+        ),
+    )
+    locked_app.dependency_overrides[get_database_url] = lambda: None
+    locked_app.dependency_overrides[get_database_path] = lambda: db_path
+    locked_client = TestClient(locked_app)
+    locked_me = locked_client.get("/api/auth/me").json()
+    assert locked_me["local_auth_enabled"] is True
+    assert locked_me["allow_registration"] is False
+    assert (
+        locked_client.post(
+            "/api/auth/register",
+            json={"username": "intruder", "password": "intruder-password-1"},
+            headers=headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        locked_client.post(
+            "/api/auth/login",
+            json={"identifier": "housemate", "password": "housemate-password-2"},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+
+    # 6. Hybrid mode (OAuth + local passwords): OAuth user sets a local password (no current
+    #    password required) and can then unlink their only OAuth provider cleanly.
+    hybrid_db = tmp_path / "hybrid.db"
+    hybrid_oauth = _build_mock_oauth_client()
+    hybrid_app = create_app(
+        security_config=ApiSecurityConfig(rate_limit_enabled=False),
+        auth_config=_make_auth_config(
+            auth_enabled=True,
+            local_auth_enabled=True,
+            allow_registration=True,
+        ),
+        oauth_client=hybrid_oauth,
+    )
+    hybrid_app.dependency_overrides[get_database_url] = lambda: None
+    hybrid_app.dependency_overrides[get_database_path] = lambda: hybrid_db
+    hybrid_client = TestClient(hybrid_app)
+
+    _perform_oauth_login(hybrid_client, "github")
+    assert hybrid_client.get("/api/auth/me").json()["user"]["has_password"] is False
+    assert hybrid_client.delete("/api/auth/providers/github", headers=headers).status_code == 400
+
+    set_pw = hybrid_client.post(
+        "/api/auth/me/password",
+        json={"new_password": "hybrid-backup-pass-1"},
+        headers=headers,
+    )
+    assert set_pw.status_code == 200
+    assert set_pw.json()["has_password"] is True
+
+    # Now unlinking the sole OAuth provider succeeds because local password remains!
+    unlinked = hybrid_client.delete("/api/auth/providers/github", headers=headers)
+    assert unlinked.status_code == 200
+    assert unlinked.json()["oauth_accounts"] == []
+
+    # And the user can log back in using their email + newly set local password!
+    relogin_client = TestClient(hybrid_app)
+    relogin = relogin_client.post(
+        "/api/auth/login",
+        json={"identifier": "ada@example.com", "password": "hybrid-backup-pass-1"},
+        headers=headers,
+    )
+    assert relogin.status_code == 200
+    assert relogin.json()["email"] == "ada@example.com"

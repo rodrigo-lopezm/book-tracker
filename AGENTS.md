@@ -39,7 +39,7 @@ book-tracker/
 ├── AGENTS.md                   # Global rules & agent workflow (this file)
 ├── LICENSE                     # GNU Affero General Public License v3.0 (AGPL-3.0-or-later)
 ├── README.md                   # Overview, setup, and self-hosting philosophy
-├── pyproject.toml              # Dependencies (fastapi, uvicorn, slowapi, pyjwt, psycopg, httpx, python-dotenv, pytest, ruff)
+├── pyproject.toml              # Dependencies (fastapi, uvicorn, slowapi, pyjwt, argon2-cffi, psycopg, httpx, python-dotenv, pytest, ruff)
 ├── uv.lock                     # Deterministic uv lockfile
 ├── Dockerfile                  # Non-root Python 3.12 + uv backend container image (PORT-aware)
 ├── docker-compose.yml          # Self-hosting stack (web Nginx proxy + api + optional postgres profile)
@@ -52,7 +52,7 @@ book-tracker/
 ├── .aiignore / .gitignore      # Privacy & Git exclusions
 ├── .github/workflows/
 │   ├── CI.yml                  # CI: runs agent_check.py, live PostgreSQL 16 integration tests & Docker Compose smoke checks
-│   └── docker-release.yml      # Publishes multi-arch (amd64 + arm64) api & web Docker images to GHCR on v* tags
+│   └── docker-release.yml      # Publishes multi-arch (amd64 + arm64) GHCR images + Lite Self-Host Release Pack on v* tags
 ├── data/                       # Local SQLite DBs & sample fixtures (DBs ignored by Git)
 ├── docs/
 │   ├── PLAN.md                 # Phased roadmap & live progress tracker
@@ -68,8 +68,8 @@ book-tracker/
 │   ├── tailwind.config.ts      # Stitch design tokens
 │   └── src/
 │       ├── api/client.ts       # Typed BookTrackerApiClient (auth, GDPR export/erasure, books, overrides, consensus, sessions, works & analytics)
-│       ├── config.ts           # API base URL resolver (origin or same-origin '/') & strict HTTP(S) URL sanitizer (`safeHttpUrl` / `safeCoverUrl`)
-│       ├── components/         # AccountModal, AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, AuthSignInView, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, LogSessionModal, PrivacyModal, StarRating, Toast, WorksView
+│       ├── config.ts           # API base URL resolver, app/support/source URLs & strict HTTP(S) URL sanitizer (`safeHttpUrl` / `safeCoverUrl`)
+│       ├── components/         # AccountModal, AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, AuthSignInView, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, LogSessionModal, PrivacyModal, StarRating, SupportView, Toast, WorksView
 │       ├── hooks/              # useTheme (light/dark)
 │       ├── types/api.ts        # API contract types
 │       ├── utils/              # filters.ts, formatters.ts, isbn.ts

@@ -264,7 +264,36 @@ class BookRepository(Protocol):
 
     def get_user_by_email(self, email: str) -> User | None: ...
 
+    def get_user_by_username(self, username: str) -> User | None: ...
+
+    def get_user_auth_record_by_identifier(
+        self, identifier: str
+    ) -> tuple[User, str | None] | None: ...
+
+    def get_user_password_hash(self, user_id: str) -> str | None: ...
+
     def get_user_by_oauth(self, provider: str, provider_user_id: str) -> User | None: ...
+
+    def create_user_with_password(
+        self,
+        *,
+        user_id: str,
+        username: str,
+        password_hash: str,
+        email: str | None = None,
+        display_name: str | None = None,
+        role: str | None = None,
+        tier: str = "self_hosted",
+        auto_promote_first_admin: bool = True,
+    ) -> User: ...
+
+    def update_user_password(
+        self,
+        user_id: str,
+        password_hash: str,
+        *,
+        bump_token_version: bool = True,
+    ) -> User | None: ...
 
     def create_user_with_oauth(
         self,
