@@ -1,0 +1,10 @@
+# Compose override for pulling prebuilt multi-arch (amd64 + arm64) images from GHCR
+# Usage (after a tagged GitHub release such as v1.0.0):
+#   docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
+#   docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d --no-build
+services:
+  api:
+    image: ghcr.io/rodrigo-lopezm/book-tracker-api:${BOOK_TRACKER_TAG:-latest}
+
+  web:
+    image: ghcr.io/rodrigo-lopezm/book-tracker-web:${BOOK_TRACKER_TAG:-latest}

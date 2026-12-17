@@ -151,4 +151,44 @@ describe("Milestone 9.3 — GDPR Rights (Rectification, Export, Erasure) & Priva
     expect(deletePayload).toEqual({ confirm: "DELETE" });
     expect(await screen.findByRole("heading", { name: /sign in to leafline/i })).toBeInTheDocument();
   });
+
+  it("shows pure local-first messaging and AGPLv3 source link in self-hosted mode", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({
+          auth_enabled: false,
+          authenticated: true,
+          providers: [],
+          user: null,
+        } satisfies AuthMeResponse);
+      }
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      if (url.includes("/api/books")) {
+        return jsonResponse({ items: [], total: 0, limit: 12, offset: 0 });
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    render(<App client={client} />);
+    await screen.findByRole("heading", { name: /my library/i });
+
+    const privacyButtons = screen.getAllByRole("button", { name: /privacy, cookies & export/i });
+    await user.click(privacyButtons[0]);
+
+    const dialog = await screen.findByRole("dialog", { name: /privacy, cookies & your data/i });
+    expect(within(dialog).getByText(/your local data & portability/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/private isbn lookups/i)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/oauth 2\.0/i)).not.toBeInTheDocument();
+    const sourceLink = within(dialog).getByRole("link", { name: /source code \(agplv3\)/i });
+    expect(sourceLink).toHaveAttribute("href", "https://github.com/rodrigo-lopezm/book-tracker");
+  });
 });

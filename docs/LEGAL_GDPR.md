@@ -8,7 +8,9 @@
 
 ## 1. Legal Notice (*Aviso Legal* — Spanish LSSI-CE)
 
-In accordance with Article 10 of Law 34/2002 of 11 July on Information Society Services and Electronic Commerce (LSSI-CE):
+> **Non-Commercial / Hobby Public Instances (No NIF Required):** Under **LSSI-CE Art. 1 & Art. 10**, publishing a formal *Aviso Legal* containing a Tax ID (**NIF/CIF**) and street address applies strictly to services conducting an **economic activity** (paid subscriptions, feature-gated paywalls, ads, or commercial resale). If you run a **strictly free, non-commercial personal or hobby instance** with zero ads and zero paid/gated perks, omit the NIF and street address and provide a clear **GDPR privacy contact email** (Section 2) so users can exercise their data rights. *(Consult a qualified Spanish legal advisor before enabling paid or feature-gated tiers.)*
+
+In accordance with Article 10 of Law 34/2002 of 11 July on Information Society Services and Electronic Commerce (LSSI-CE) *(applicable when operating as an economic activity)*:
 
 * **Service Name:** Leafline (Book Tracker)
 * **Data Controller / Operator:** `[OPERATOR_FULL_NAME_OR_ENTITY]`
