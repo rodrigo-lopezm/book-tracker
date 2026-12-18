@@ -279,7 +279,7 @@ export function AuthSignInView({
                       disabled={submitting}
                       value={identifier}
                       onChange={(event) => setIdentifier(event.target.value)}
-                      placeholder="e.g. rodrigo"
+                      placeholder="e.g. reader"
                       className={INPUT_CLASSES}
                     />
                   </div>
@@ -332,7 +332,7 @@ export function AuthSignInView({
                       disabled={submitting}
                       value={regUsername}
                       onChange={(event) => setRegUsername(event.target.value)}
-                      placeholder="e.g. rodrigo"
+                      placeholder="e.g. reader"
                       className={INPUT_CLASSES}
                     />
                   </div>

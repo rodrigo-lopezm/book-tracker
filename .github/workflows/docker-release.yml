@@ -186,8 +186,8 @@ jobs:
           ## Book Tracker (Leafline) ${TAG_NAME} — Self-Hosted Release
 
           ### Quick Start (2-File Docker Deploy — Zero Git Clone)
-          1. Download \`docker-compose.yml\` and \`.env.example\` from the assets below into a new folder.
-          2. Rename \`.env.example\` to \`.env\`, set your \`USER_AGENT\`, and run \`mkdir -p data\`.
+          1. Download \`docker-compose.yml\` and \`default.env.example\` from the assets below into a new folder.
+          2. Rename \`default.env.example\` to \`.env\`, set your \`USER_AGENT\`, and run \`mkdir -p data\`.
           3. Start with \`docker compose up -d\` and open \`http://localhost:8080\`.
 
           Multi-arch Docker images (\`linux/amd64\` + \`linux/arm64\`):

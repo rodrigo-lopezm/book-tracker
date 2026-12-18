@@ -1626,8 +1626,8 @@ def test_postgres_local_password_user_methods_contract() -> None:
     pw_user_row = {
         "id": "u-local-1",
         "email": "local@example.com",
-        "username": "rodrigo",
-        "display_name": "Rodrigo",
+        "username": "reader",
+        "display_name": "Alex Reader",
         "password_hash": "$argon2id$stub-hash",
         "role": "admin",
         "tier": "self_hosted",
@@ -1672,11 +1672,11 @@ def test_postgres_local_password_user_methods_contract() -> None:
     repo = PostgresBookRepository(connection=conn, initialize_schema=False)
 
     assert repo.get_user_by_username("bad!") is None
-    by_username = repo.get_user_by_username("RODRIGO")
-    assert by_username is not None and by_username.username == "rodrigo"
+    by_username = repo.get_user_by_username("READER")
+    assert by_username is not None and by_username.username == "reader"
 
     assert repo.get_user_auth_record_by_identifier("   ") is None
-    auth_rec = repo.get_user_auth_record_by_identifier("rodrigo")
+    auth_rec = repo.get_user_auth_record_by_identifier("reader")
     assert auth_rec is not None
     assert auth_rec[0].id == "u-local-1"
     assert auth_rec[1] == "$argon2id$stub-hash"
@@ -1686,19 +1686,19 @@ def test_postgres_local_password_user_methods_contract() -> None:
 
     created = repo.create_user_with_password(
         user_id="u-local-1",
-        username="Rodrigo",
+        username="Reader",
         password_hash="$argon2id$stub-hash",
         email="local@example.com",
-        display_name="Rodrigo",
+        display_name="Alex Reader",
     )
     assert created.role == "admin"
-    assert created.username == "rodrigo"
+    assert created.username == "reader"
     assert any("pg_advisory_xact_lock" in sql for sql, _ in conn.executed)
 
     with pytest.raises(UsernameAlreadyExistsError):
         repo.create_user_with_password(
             user_id="u-local-2",
-            username="rodrigo",
+            username="reader",
             password_hash="$argon2id$stub-hash",
         )
 

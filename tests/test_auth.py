@@ -783,7 +783,7 @@ def test_local_lan_password_auth_lifecycle_household_lock_and_hybrid_oauth(
     assert (
         client_1.post(
             "/api/auth/register",
-            json={"username": "rodrigo", "password": "strong-password-1"},
+            json={"username": "reader", "password": "strong-password-1"},
         ).status_code
         == 403
     )
@@ -792,17 +792,17 @@ def test_local_lan_password_auth_lifecycle_household_lock_and_hybrid_oauth(
     reg_1 = client_1.post(
         "/api/auth/register",
         json={
-            "username": "Rodrigo",
+            "username": "Reader",
             "password": "strong-password-1",
-            "display_name": "Rodrigo",
-            "email": "rodrigo@lan.local",
+            "display_name": "Alex Reader",
+            "email": "reader@lan.local",
         },
         headers=headers,
     )
     assert reg_1.status_code == 201
     user_1 = reg_1.json()
-    assert user_1["username"] == "rodrigo"
-    assert user_1["email"] == "rodrigo@lan.local"
+    assert user_1["username"] == "reader"
+    assert user_1["email"] == "reader@lan.local"
     assert user_1["role"] == "admin"
     assert user_1["tier"] == "self_hosted"
     assert user_1["has_password"] is True
@@ -813,7 +813,7 @@ def test_local_lan_password_auth_lifecycle_household_lock_and_hybrid_oauth(
     assert (
         client_dup.post(
             "/api/auth/register",
-            json={"username": "RODRIGO", "password": "another-password-1"},
+            json={"username": "READER", "password": "another-password-1"},
             headers=headers,
         ).status_code
         == 409
@@ -824,7 +824,7 @@ def test_local_lan_password_auth_lifecycle_household_lock_and_hybrid_oauth(
             json={
                 "username": "other_reader",
                 "password": "another-password-1",
-                "email": "RODRIGO@lan.local",
+                "email": "READER@lan.local",
             },
             headers=headers,
         ).status_code
@@ -850,7 +850,7 @@ def test_local_lan_password_auth_lifecycle_household_lock_and_hybrid_oauth(
     assert (
         client_1.post(
             "/api/books",
-            json={"title": "Rodrigo's Book", "authors": ["Author A"]},
+            json={"title": "Reader's Book", "authors": ["Author A"]},
             headers=headers,
         ).status_code
         == 201
@@ -863,7 +863,7 @@ def test_local_lan_password_auth_lifecycle_household_lock_and_hybrid_oauth(
     assert (
         device_b.post(
             "/api/auth/login",
-            json={"identifier": "rodrigo", "password": "wrong-password-1"},
+            json={"identifier": "reader", "password": "wrong-password-1"},
             headers=headers,
         ).status_code
         == 401
@@ -878,17 +878,17 @@ def test_local_lan_password_auth_lifecycle_household_lock_and_hybrid_oauth(
     )
     login_username = device_b.post(
         "/api/auth/login",
-        json={"identifier": "RODRIGO", "password": "strong-password-1"},
+        json={"identifier": "READER", "password": "strong-password-1"},
         headers=headers,
     )
     assert login_username.status_code == 200
-    assert login_username.json()["username"] == "rodrigo"
+    assert login_username.json()["username"] == "reader"
     assert device_b.get("/api/books").json()["total"] == 1
 
     device_c = TestClient(client_1.app)
     login_email = device_c.post(
         "/api/auth/login",
-        json={"identifier": "RODRIGO@LAN.LOCAL", "password": "strong-password-1"},
+        json={"identifier": "READER@LAN.LOCAL", "password": "strong-password-1"},
         headers=headers,
     )
     assert login_email.status_code == 200
@@ -920,7 +920,7 @@ def test_local_lan_password_auth_lifecycle_household_lock_and_hybrid_oauth(
     assert (
         device_b.post(
             "/api/auth/login",
-            json={"identifier": "rodrigo", "password": "strong-password-1"},
+            json={"identifier": "reader", "password": "strong-password-1"},
             headers=headers,
         ).status_code
         == 401
@@ -928,7 +928,7 @@ def test_local_lan_password_auth_lifecycle_household_lock_and_hybrid_oauth(
     assert (
         device_b.post(
             "/api/auth/login",
-            json={"identifier": "rodrigo", "password": "new-strong-password-9"},
+            json={"identifier": "reader", "password": "new-strong-password-9"},
             headers=headers,
         ).status_code
         == 200
