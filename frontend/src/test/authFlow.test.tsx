@@ -360,19 +360,19 @@ describe("Milestone 9.1 — OAuth Authentication & Account Linking UI", () => {
     expect(screen.queryByRole("link", { name: /continue with/i })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: /create account/i }));
-    await user.type(screen.getByLabelText(/^username \*/i), "rodrigo");
-    await user.type(screen.getByLabelText(/display name/i), "Rodrigo");
+    await user.type(screen.getByLabelText(/^username \*/i), "reader");
+    await user.type(screen.getByLabelText(/display name/i), "Alex Reader");
     await user.type(screen.getByLabelText(/^password \*/i), "secret-pass-123");
     await user.type(screen.getByLabelText(/confirm password/i), "secret-pass-123");
     await user.click(screen.getByRole("button", { name: /^create account$/i }));
 
     expect(await screen.findByRole("heading", { name: /my library/i })).toBeInTheDocument();
 
-    // Open AccountModal -> @rodrigo shown, OAuth list hidden, Change password works.
+    // Open AccountModal -> @reader shown, OAuth list hidden, Change password works.
     const accountButtons = screen.getAllByRole("button", { name: /manage account/i });
     await user.click(accountButtons[accountButtons.length - 1]);
     const dialog = await screen.findByRole("dialog", { name: /account & sign-in/i });
-    expect(within(dialog).getByText("@rodrigo")).toBeInTheDocument();
+    expect(within(dialog).getByText("@reader")).toBeInTheDocument();
     expect(within(dialog).queryByText(/connected sign-in providers/i)).not.toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: /change password/i }));
