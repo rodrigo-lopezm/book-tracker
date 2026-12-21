@@ -11,6 +11,7 @@ import { BookDetailDrawer } from "./components/BookDetailDrawer";
 import { BookGrid } from "./components/BookGrid";
 import { BookTable } from "./components/BookTable";
 import { FilterBar } from "./components/FilterBar";
+import { ImportExportModal, type ImportExportSummary } from "./components/ImportExportModal";
 import { LogSessionModal } from "./components/LogSessionModal";
 import { PrivacyModal } from "./components/PrivacyModal";
 import { SupportView } from "./components/SupportView";
@@ -37,6 +38,15 @@ import {
   countActiveFilters,
 } from "./utils/filters";
 import { SORT_FIELD_LABELS, formatRatingOutOfFive } from "./utils/formatters";
+import {
+  type QueuedScanItem,
+  enqueueScannedIsbn,
+  readScanQueue,
+  readScanQueueBannerDismissed,
+  removeScannedIsbn,
+  writeScanQueue,
+  writeScanQueueBannerDismissed,
+} from "./utils/scanQueue";
 
 export interface AppProps {
   client?: BookTrackerApiClient;
@@ -150,6 +160,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [importExportOpen, setImportExportOpen] = useState(false);
 
   const [activeSection, setActiveSection] = useState<NavSection>("library");
   const [viewMode, setViewMode] = useState<ViewMode>(readInitialViewMode);
@@ -165,6 +176,10 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const [debouncedAuthor, setDebouncedAuthor] = useState("");
   const [addBookOpen, setAddBookOpen] = useState(false);
   const [addBookForSession, setAddBookForSession] = useState(false);
+  const [scanQueue, setScanQueue] = useState<QueuedScanItem[]>(readScanQueue);
+  const [scanQueueBannerDismissed, setScanQueueBannerDismissed] = useState<boolean>(
+    readScanQueueBannerDismissed,
+  );
   const [logSessionOpen, setLogSessionOpen] = useState(false);
   const [logSessionInitialBook, setLogSessionInitialBook] = useState<UserBookResponse | null>(null);
   const [sessionsRefreshKey, setSessionsRefreshKey] = useState(0);
@@ -204,6 +219,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     );
     setSelectedBook(null);
     setAccountOpen(false);
+    setImportExportOpen(false);
     setAddBookOpen(false);
     setAddBookForSession(false);
     setLogSessionOpen(false);
@@ -525,6 +541,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
 
   const clearSignedOutState = useCallback(() => {
     setAccountOpen(false);
+    setImportExportOpen(false);
     setSelectedBook(null);
     setAddBookOpen(false);
     setAddBookForSession(false);
@@ -579,6 +596,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     await client.deleteMyAccount({ confirm: "DELETE" });
     setAccountOpen(false);
     setPrivacyOpen(false);
+    setImportExportOpen(false);
     setSelectedBook(null);
     setBooks([]);
     setTotalBooks(null);
@@ -822,6 +840,113 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     }
   }, []);
 
+  const handleEnqueueScan = useCallback((isbn: string) => {
+    let added = false;
+    let queueCount = 0;
+    setScanQueue((prev) => {
+      const next = enqueueScannedIsbn(prev, isbn);
+      added = next.added;
+      queueCount = next.items.length;
+      if (next.added) {
+        writeScanQueue(next.items);
+        writeScanQueueBannerDismissed(false);
+      }
+      return next.items;
+    });
+    if (added) {
+      setScanQueueBannerDismissed(false);
+    }
+    return { added, queueCount };
+  }, []);
+
+  const handleRemoveQueuedScan = useCallback((isbn: string) => {
+    setScanQueue((prev) => {
+      const next = removeScannedIsbn(prev, isbn);
+      writeScanQueue(next);
+      if (next.length === 0) {
+        writeScanQueueBannerDismissed(false);
+        setScanQueueBannerDismissed(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleClearScanQueue = useCallback(() => {
+    setScanQueue([]);
+    writeScanQueue([]);
+    setScanQueueBannerDismissed(false);
+    writeScanQueueBannerDismissed(false);
+  }, []);
+
+  const handleDismissScanBanner = useCallback(() => {
+    setScanQueueBannerDismissed(true);
+    writeScanQueueBannerDismissed(true);
+  }, []);
+
+  const handleImportCompleted = useCallback(
+    (summary: ImportExportSummary) => {
+      setAnalyticsRefreshKey((prev) => prev + 1);
+      if ((summary.sessionsRestored ?? 0) > 0) {
+        setSessionsRefreshKey((prev) => prev + 1);
+      }
+      const isOnLibrarySection =
+        activeSection !== "works" && activeSection !== "analytics" && activeSection !== "support";
+      if (summary.imported > 0 && (!isUnfilteredLibrary || !isOnLibrarySection)) {
+        setLibraryTotal((prev) => (prev !== null ? prev + summary.imported : prev));
+        setAuthState((prev) =>
+          prev?.cloud && prev.cloud.tracked_books_count !== null
+            ? {
+                ...prev,
+                cloud: {
+                  ...prev.cloud,
+                  tracked_books_count: prev.cloud.tracked_books_count + summary.imported,
+                },
+              }
+            : prev,
+        );
+      }
+      if (isOnLibrarySection) {
+        if (offset !== 0) {
+          setOffset(0);
+        } else {
+          void loadLibrary();
+        }
+      }
+      const parts: string[] = [];
+      if (summary.imported > 0) {
+        parts.push(`imported ${summary.imported}`);
+      }
+      if (summary.updated > 0) {
+        parts.push(`updated ${summary.updated}`);
+      }
+      if (summary.enriched > 0) {
+        parts.push(`enriched ${summary.enriched}`);
+      }
+      if ((summary.sessionsRestored ?? 0) > 0) {
+        parts.push(
+          `restored ${summary.sessionsRestored} ${
+            summary.sessionsRestored === 1 ? "session" : "sessions"
+          }`,
+        );
+      }
+      if ((summary.overridesRestored ?? 0) > 0) {
+        parts.push(
+          `restored ${summary.overridesRestored} ${
+            summary.overridesRestored === 1 ? "override" : "overrides"
+          }`,
+        );
+      }
+      const isRestore =
+        summary.sessionsRestored !== undefined || summary.overridesRestored !== undefined;
+      const prefix = isRestore ? "JSON restore" : "CSV import";
+      showToast(
+        "info",
+        parts.length > 0 ? `${prefix} complete: ${parts.join(", ")}.` : `${prefix} finished.`,
+      );
+    },
+    [activeSection, isUnfilteredLibrary, loadLibrary, offset, showToast],
+  );
+
   const handleBookAdded = useCallback(
     (record: UserBookResponse, wasAlreadyTracked: boolean) => {
       if (!wasAlreadyTracked) {
@@ -1052,6 +1177,46 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         </div>
       ) : (
         <div key={activeSection} className="flex flex-col gap-gutter-lg animate-panel-in">
+          {/* Dismissible Bulk-Scan Queue Reminder Banner */}
+          {scanQueue.length > 0 && !scanQueueBannerDismissed && (
+            <div
+              role="status"
+              className="rounded-md bg-light-surface-variant/80 dark:bg-dark-surface-variant/80 border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-sm"
+            >
+              <div className="flex items-center gap-gutter-sm min-w-0">
+                <span
+                  aria-hidden="true"
+                  className="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary shrink-0"
+                >
+                  qr_code_scanner
+                </span>
+                <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+                  You have <strong>{scanQueue.length}</strong> scanned{" "}
+                  {scanQueue.length === 1 ? "book" : "books"} waiting in your review queue.
+                </span>
+              </div>
+              <div className="flex items-center gap-gutter-xs shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setAddBookOpen(true)}
+                  className="px-gutter-md py-1 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 transition-opacity"
+                >
+                  Review queue
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss scanned queue reminder"
+                  onClick={handleDismissScanBanner}
+                  className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                    close
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Header & View Toolbar */}
           <section className="flex flex-col gap-gutter-md">
             <div className="flex flex-wrap items-end justify-between gap-gutter-md">
@@ -1146,6 +1311,18 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
                     <span>Table</span>
                   </button>
                 </div>
+
+                {/* Import / Export CSV */}
+                <button
+                  type="button"
+                  onClick={() => setImportExportOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary hover:text-light-primary dark:hover:text-dark-primary font-label text-label-md transition-colors duration-state-change"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                    swap_vert
+                  </span>
+                  <span>Import / Export</span>
+                </button>
 
                 {/* Refresh */}
                 <button
@@ -1351,7 +1528,9 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         book={selectedBook}
         client={client}
         cloudMode={Boolean(authState.cloud?.official_cloud_mode)}
-        escapeDisabled={addBookOpen || logSessionOpen || accountOpen || privacyOpen}
+        escapeDisabled={
+          addBookOpen || logSessionOpen || accountOpen || privacyOpen || importExportOpen
+        }
         sessionsRefreshKey={sessionsRefreshKey}
         onClose={() => setSelectedBook(null)}
         onSave={handleDrawerSave}
@@ -1371,6 +1550,10 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         contextNotice={
           addBookForSession ? "After adding this book, you'll return to Log Session." : null
         }
+        scanQueue={scanQueue}
+        onEnqueueScan={handleEnqueueScan}
+        onRemoveQueuedScan={handleRemoveQueuedScan}
+        onClearScanQueue={handleClearScanQueue}
         onClose={handleAddBookClose}
         onBookAdded={handleBookAdded}
       />
@@ -1398,6 +1581,10 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
           onUnlinkProvider={handleUnlinkProvider}
           onChangePassword={handleChangePassword}
           onUpdateDisplayName={handleUpdateDisplayName}
+          onOpenImportExport={() => {
+            setAccountOpen(false);
+            setImportExportOpen(true);
+          }}
           onExportData={handleExportData}
           onDeleteAccount={handleDeleteAccount}
           onOpenPrivacy={() => {
@@ -1417,6 +1604,16 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         cloudMode={Boolean(authState.cloud?.official_cloud_mode)}
         onExportData={handleExportData}
         onClose={() => setPrivacyOpen(false)}
+      />
+
+      {/* CSV Import & Export Modal */}
+      <ImportExportModal
+        open={importExportOpen}
+        client={client}
+        cloudStatus={authState.cloud}
+        onClose={() => setImportExportOpen(false)}
+        onImportCompleted={handleImportCompleted}
+        onExportJson={handleExportData}
       />
 
       {/* Feedback & Rollback Toast */}

@@ -24,7 +24,9 @@ import {
   formatEditionMeta,
 } from "../utils/formatters";
 import { cleanIsbn, isValidHttpUrl, validateIsbn } from "../utils/isbn";
+import type { QueuedScanItem } from "../utils/scanQueue";
 import { BookCover } from "./BookCover";
+import { IsbnScannerPanel } from "./IsbnScannerPanel";
 import { StarRating } from "./StarRating";
 
 export interface AddBookModalProps {
@@ -33,6 +35,10 @@ export interface AddBookModalProps {
   cloudStatus?: CloudStatusResponse;
   defaultStatus?: ReadingStatus;
   contextNotice?: string | null;
+  scanQueue?: QueuedScanItem[];
+  onEnqueueScan?: (isbn: string) => { added: boolean; queueCount: number };
+  onRemoveQueuedScan?: (isbn: string) => void;
+  onClearScanQueue?: () => void;
   onClose: () => void;
   onBookAdded: (record: UserBookResponse, wasAlreadyTracked: boolean) => void;
 }
@@ -55,10 +61,15 @@ export function AddBookModal({
   cloudStatus,
   defaultStatus = "to_read",
   contextNotice = null,
+  scanQueue = [],
+  onEnqueueScan,
+  onRemoveQueuedScan,
+  onClearScanQueue,
   onClose,
   onBookAdded,
 }: AddBookModalProps) {
   const [mode, setMode] = useState<AddMode>("isbn");
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   // ISBN lookup mode state
   const [isbnInput, setIsbnInput] = useState("");
@@ -100,6 +111,7 @@ export function AddBookModal({
       return;
     }
     setMode("isbn");
+    setScannerOpen(false);
     setIsbnInput("");
     setLookingUp(false);
     setLookupResult(null);
@@ -139,12 +151,16 @@ export function AddBookModal({
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !lookingUp && !submitting) {
-        onClose();
+        if (scannerOpen) {
+          setScannerOpen(false);
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, lookingUp, submitting, onClose]);
+  }, [open, lookingUp, submitting, scannerOpen, onClose]);
 
   const { rendered, closing } = useAnimatedPresence(open, 115);
 
@@ -152,9 +168,8 @@ export function AddBookModal({
     return null;
   }
 
-  const handleLookupSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const cleaned = cleanIsbn(isbnInput);
+  const performLookup = async (rawIsbn: string) => {
+    const cleaned = cleanIsbn(rawIsbn);
     if (!cleaned || !validateIsbn(cleaned)) {
       setErrorMessage("Please enter a valid 10- or 13-digit ISBN before looking up.");
       setLookupResult(null);
@@ -197,6 +212,7 @@ export function AddBookModal({
         );
         setErrorMessage(null);
         setFailedLookupIsbn(null);
+        setScannerOpen(false);
         setMode("manual");
       } else {
         setFailedLookupIsbn(cleaned);
@@ -214,6 +230,11 @@ export function AddBookModal({
         setLookingUp(false);
       }
     }
+  };
+
+  const handleLookupSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await performLookup(isbnInput);
   };
 
   const handleTrackFromLookup = async (event: React.FormEvent) => {
@@ -241,6 +262,11 @@ export function AddBookModal({
     setErrorMessage(null);
     try {
       const { record, created } = await client.trackBookWithMeta(payload);
+      if (lookupResult.book.isbn) {
+        onRemoveQueuedScan?.(lookupResult.book.isbn);
+      } else if (isbnInput.trim()) {
+        onRemoveQueuedScan?.(isbnInput);
+      }
       onBookAdded(record, !created);
       onClose();
     } catch (err) {
@@ -317,6 +343,9 @@ export function AddBookModal({
     setErrorMessage(null);
     try {
       const { record, created } = await client.trackBookWithMeta(payload);
+      if (cleanedIsbn) {
+        onRemoveQueuedScan?.(cleanedIsbn);
+      }
       onBookAdded(record, !created);
       onClose();
     } catch (err) {
@@ -447,6 +476,7 @@ export function AddBookModal({
               disabled={lookingUp || submitting}
               onClick={() => {
                 setMode("manual");
+                setScannerOpen(false);
                 setErrorMessage(null);
                 setFailedLookupIsbn(null);
               }}
@@ -517,17 +547,117 @@ export function AddBookModal({
                     className={`${INPUT_CLASSES} font-mono text-mono-sm`}
                   />
                 </div>
-                <button
-                  type="submit"
-                  disabled={lookingUp || submitting}
-                  className="inline-flex items-center justify-center gap-1.5 px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container disabled:opacity-60 font-label text-label-lg shrink-0 transition-colors duration-state-change"
-                >
-                  <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
-                    search
-                  </span>
-                  <span>{lookingUp ? "Looking up..." : "Lookup"}</span>
-                </button>
+                <div className="flex items-center gap-gutter-sm shrink-0">
+                  <button
+                    type="button"
+                    disabled={lookingUp || submitting}
+                    aria-label="Scan ISBN barcode"
+                    aria-expanded={scannerOpen}
+                    onClick={() => setScannerOpen((prev) => !prev)}
+                    className={`inline-flex items-center justify-center gap-1.5 px-gutter-md py-gutter-sm rounded-full border font-label text-label-md disabled:opacity-60 transition-colors duration-state-change ${
+                      scannerOpen
+                        ? "bg-light-surface-variant dark:bg-dark-surface-variant border-light-primary dark:border-dark-primary text-light-primary dark:text-dark-primary"
+                        : "bg-light-surface-container-low dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary hover:text-light-primary dark:hover:text-dark-primary"
+                    }`}
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                      qr_code_scanner
+                    </span>
+                    <span>Scan</span>
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={lookingUp || submitting}
+                    className="inline-flex items-center justify-center gap-1.5 px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container disabled:opacity-60 font-label text-label-lg shrink-0 transition-colors duration-state-change"
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                      search
+                    </span>
+                    <span>{lookingUp ? "Looking up..." : "Lookup"}</span>
+                  </button>
+                </div>
               </form>
+
+              {/* Inline Camera / Photo Barcode Scanner */}
+              <IsbnScannerPanel
+                open={scannerOpen}
+                queueCount={scanQueue.length}
+                queuedIsbns={new Set(scanQueue.map((item) => item.isbn))}
+                onSingleScan={(isbn) => {
+                  setScannerOpen(false);
+                  setIsbnInput(isbn);
+                  void performLookup(isbn);
+                }}
+                onBulkScan={(isbn) => {
+                  if (onEnqueueScan) {
+                    return onEnqueueScan(isbn);
+                  }
+                  return { added: false, queueCount: scanQueue.length };
+                }}
+                onClose={() => setScannerOpen(false)}
+              />
+
+              {/* Persistent Bulk-Scan Queue */}
+              {scanQueue.length > 0 && (
+                <section
+                  aria-label="Scanned ISBN queue"
+                  className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-xs"
+                >
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <h3 className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                      Scanned queue ({scanQueue.length})
+                    </h3>
+                    {onClearScanQueue && (
+                      <button
+                        type="button"
+                        disabled={lookingUp || submitting}
+                        onClick={onClearScanQueue}
+                        className="font-label text-label-sm text-light-error dark:text-dark-error hover:underline disabled:opacity-40"
+                      >
+                        Clear all
+                      </button>
+                    )}
+                  </div>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Pick any book below to look up and add whenever you&apos;re ready.
+                  </p>
+                  <div className="flex flex-wrap gap-gutter-xs pt-0.5">
+                    {scanQueue.map((item) => (
+                      <div
+                        key={item.isbn}
+                        className="inline-flex items-center rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          disabled={lookingUp || submitting}
+                          onClick={() => {
+                            setScannerOpen(false);
+                            setMode("isbn");
+                            setIsbnInput(item.isbn);
+                            void performLookup(item.isbn);
+                          }}
+                          className="pl-gutter-sm pr-1.5 py-1 font-mono text-mono-sm text-light-primary dark:text-dark-primary hover:bg-light-surface-variant dark:hover:bg-dark-surface-variant disabled:opacity-50 transition-colors duration-state-change"
+                        >
+                          {item.isbn}
+                        </button>
+                        {onRemoveQueuedScan && (
+                          <button
+                            type="button"
+                            disabled={lookingUp || submitting}
+                            aria-label={`Remove ${item.isbn} from queue`}
+                            onClick={() => onRemoveQueuedScan(item.isbn)}
+                            className="pr-2 pl-1 py-1 text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-error dark:hover:text-dark-error disabled:opacity-40 transition-colors duration-state-change"
+                          >
+                            <span aria-hidden="true" className="material-symbols-outlined text-[14px]">
+                              close
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
 
               {/* Lookup Preview Card & Save Form */}
               {lookupResult && (

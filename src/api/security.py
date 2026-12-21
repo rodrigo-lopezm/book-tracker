@@ -207,6 +207,7 @@ def get_client_ip(request: Request) -> str:
 RATE_LIMIT_EXEMPT_PATHS: frozenset[str] = frozenset({"/health"})
 STRICT_GET_PATH_PREFIXES: tuple[str, ...] = (
     "/api/books/lookup/",
+    "/api/books/export/csv",
     "/api/auth/github/",
     "/api/auth/google/",
     "/api/auth/me/export",

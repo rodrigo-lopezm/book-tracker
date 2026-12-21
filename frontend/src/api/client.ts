@@ -10,8 +10,16 @@ import type {
   ChangePasswordRequest,
   CommunitySuggestionsResponse,
   CreateReadingSessionRequest,
+  CsvEnrichRequest,
+  CsvEnrichResponse,
+  CsvImportPreviewResponse,
+  CsvImportRequest,
+  CsvImportResponse,
   DeleteAccountRequest,
   HealthResponse,
+  JsonBackupPreviewResponse,
+  JsonBackupRestoreRequest,
+  JsonBackupRestoreResponse,
   LinkEditionWorkRequest,
   ListBooksParams,
   ListWorksParams,
@@ -420,6 +428,75 @@ export class BookTrackerApiClient {
       { method: "DELETE", signal },
       true,
     );
+  }
+
+  previewCsvImport(csvText: string, signal?: AbortSignal): Promise<CsvImportPreviewResponse> {
+    return this.request<CsvImportPreviewResponse>("/api/books/import/csv/preview", {
+      method: "POST",
+      body: JSON.stringify({ csv_text: csvText }),
+      signal,
+    });
+  }
+
+  importCsv(payload: CsvImportRequest, signal?: AbortSignal): Promise<CsvImportResponse> {
+    return this.request<CsvImportResponse>("/api/books/import/csv", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  enrichCsvRecords(payload: CsvEnrichRequest, signal?: AbortSignal): Promise<CsvEnrichResponse> {
+    return this.request<CsvEnrichResponse>("/api/books/import/csv/enrich", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  async exportBooksCsv(signal?: AbortSignal): Promise<string> {
+    const url = `${this.baseUrl}/api/books/export/csv`;
+    const headers = new Headers();
+    headers.set("Accept", "text/csv, application/json");
+
+    const response = await this.fetchImpl(url, {
+      method: "GET",
+      credentials: "include",
+      headers,
+      signal,
+    });
+
+    if (!response.ok) {
+      const detail = await extractErrorDetail(response);
+      if (response.status === 401) {
+        this.notifyUnauthorized();
+      }
+      throw new ApiError(response.status, detail, url);
+    }
+
+    return response.text();
+  }
+
+  previewJsonBackup(
+    jsonText: string,
+    signal?: AbortSignal,
+  ): Promise<JsonBackupPreviewResponse> {
+    return this.request<JsonBackupPreviewResponse>("/api/books/import/json/preview", {
+      method: "POST",
+      body: JSON.stringify({ json_text: jsonText }),
+      signal,
+    });
+  }
+
+  restoreJsonBackup(
+    payload: JsonBackupRestoreRequest,
+    signal?: AbortSignal,
+  ): Promise<JsonBackupRestoreResponse> {
+    return this.request<JsonBackupRestoreResponse>("/api/books/import/json", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
   }
 
   listReadingSessions(
