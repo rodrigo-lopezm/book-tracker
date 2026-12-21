@@ -1,0 +1,481 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from src.core.models import (
+    BookFormat,
+    CatalogSource,
+    LiteraryForm,
+    ReadingSession,
+    ReadingStatus,
+    UserBook,
+)
+from src.core.normalizers import (
+    build_work_match_key,
+    normalize_authors,
+    normalize_book_format,
+    normalize_date,
+    normalize_genres,
+    normalize_language,
+    normalize_literary_form,
+    normalize_publish_date,
+    normalize_publisher,
+    normalize_title,
+    normalize_work_key,
+)
+from src.core.validators import (
+    MAX_NOTES_LENGTH,
+    validate_catalog_source,
+    validate_cover_url,
+    validate_duration_minutes,
+    validate_notes,
+    validate_optional_isbn,
+    validate_page_count,
+    validate_rating,
+    validate_read_date,
+    validate_reading_session_fields,
+    validate_reading_status,
+    validate_rereads,
+)
+
+MAX_BACKUP_JSON_BYTES: int = 10 * 1024 * 1024
+MAX_BACKUP_BOOKS: int = 5_000
+MAX_BACKUP_SESSIONS: int = 50_000
+MAX_TITLE_LENGTH: int = 500
+SUPPORTED_BACKUP_SCHEMA_VERSIONS: frozenset[str] = frozenset({"1.0"})
+
+
+@dataclass(frozen=True)
+class ParsedBackupSession:
+    session_date: str
+    pages_read: int | None
+    current_page: int | None
+    duration_minutes: int | None
+    current_chapter: str | None
+    notes: str | None
+
+
+@dataclass(frozen=True)
+class ParsedBackupBookEntry:
+    entry_index: int
+    title: str
+    authors: tuple[str, ...]
+    isbn: str | None
+    status: ReadingStatus
+    rating: int | None
+    rereads: int
+    notes: str | None
+    read_date: str | None
+    genres: tuple[str, ...] | None
+    publish_date: str | None
+    work_id: str | None
+    cover_url: str | None
+    literary_form: LiteraryForm | None
+    book_format: BookFormat | None
+    page_count: int | None
+    duration_minutes: int | None
+    language: str | None
+    publisher: str | None
+    source: CatalogSource
+    has_user_override: bool
+    sessions: tuple[ParsedBackupSession, ...]
+    warnings: tuple[str, ...]
+    match_key: str
+
+
+@dataclass(frozen=True)
+class BackupEntryIssue:
+    entry_index: int
+    title: str | None
+    reason: str
+
+
+@dataclass(frozen=True)
+class ParsedBackupResult:
+    schema_version: str
+    exported_at: str | None
+    total_books: int
+    total_sessions: int
+    overrides_count: int
+    entries: tuple[ParsedBackupBookEntry, ...]
+    invalid_entries: tuple[BackupEntryIssue, ...]
+
+
+def session_dedup_key(
+    session: ReadingSession | ParsedBackupSession,
+) -> tuple[str, int | None, int | None, int | None, str | None, str | None]:
+    return (
+        session.session_date,
+        session.pages_read,
+        session.current_page,
+        session.duration_minutes,
+        (session.current_chapter or "").strip() or None,
+        (session.notes or "").strip() or None,
+    )
+
+
+def _clean_optional_str(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _parse_int_field(
+    value: object,
+    validator: Any,
+    warnings: list[str],
+    field_label: str,
+) -> int | None:
+    if value is None:
+        return None
+    try:
+        return validator(value)
+    except ValueError as exc:
+        warnings.append(f"Ignored invalid {field_label}: {exc}")
+        return None
+
+
+def _parse_entry_sessions(
+    raw_sessions: object,
+    warnings: list[str],
+    *,
+    remaining_session_budget: int,
+) -> tuple[tuple[ParsedBackupSession, ...], int]:
+    if raw_sessions is None:
+        return (), 0
+    if not isinstance(raw_sessions, list):
+        warnings.append("Ignored invalid sessions list (expected an array).")
+        return (), 0
+    if len(raw_sessions) > remaining_session_budget:
+        raise ValueError(f"Backup exceeds the maximum of {MAX_BACKUP_SESSIONS:,} reading sessions.")
+
+    parsed_sessions: list[ParsedBackupSession] = []
+    seen_keys: set[tuple[str, int | None, int | None, int | None, str | None, str | None]] = set()
+    # export_user_data returns sessions newest-first (session_date DESC, id DESC);
+    # reverse so restored rows are inserted chronologically oldest-first.
+    for raw_session in reversed(raw_sessions):
+        if not isinstance(raw_session, dict):
+            warnings.append("Skipped malformed reading session entry.")
+            continue
+        session_date = raw_session.get("session_date")
+        if not isinstance(session_date, str):
+            warnings.append("Skipped reading session missing a valid session_date.")
+            continue
+        try:
+            (
+                valid_date,
+                valid_pages,
+                valid_current_page,
+                valid_duration,
+                valid_chapter,
+                valid_notes,
+            ) = validate_reading_session_fields(
+                session_date=session_date,
+                pages_read=raw_session.get("pages_read"),
+                current_page=raw_session.get("current_page"),
+                duration_minutes=raw_session.get("duration_minutes"),
+                current_chapter=raw_session.get("current_chapter"),
+                notes=raw_session.get("notes"),
+            )
+        except ValueError as exc:
+            warnings.append(f"Skipped invalid reading session: {exc}")
+            continue
+
+        session = ParsedBackupSession(
+            session_date=valid_date,
+            pages_read=valid_pages,
+            current_page=valid_current_page,
+            duration_minutes=valid_duration,
+            current_chapter=valid_chapter,
+            notes=valid_notes,
+        )
+        key = session_dedup_key(session)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        parsed_sessions.append(session)
+
+    return tuple(parsed_sessions), len(raw_sessions)
+
+
+def parse_backup_json(json_text: str) -> ParsedBackupResult:
+    if not isinstance(json_text, str):
+        raise ValueError("Backup JSON payload must be a string.")
+
+    cleaned_text = json_text.lstrip().lstrip("\ufeff")
+    if not cleaned_text.strip():
+        raise ValueError("Backup JSON file is empty.")
+
+    if len(cleaned_text.encode("utf-8")) > MAX_BACKUP_JSON_BYTES:
+        raise ValueError(
+            f"Backup JSON file exceeds the maximum allowed size of "
+            f"{MAX_BACKUP_JSON_BYTES // (1024 * 1024)} MiB."
+        )
+
+    try:
+        payload = json.loads(cleaned_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON backup file: {exc.msg}.") from exc
+
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid backup JSON: expected a top-level object.")
+
+    schema_version = payload.get("schema_version")
+    if (
+        not isinstance(schema_version, str)
+        or schema_version.strip() not in SUPPORTED_BACKUP_SCHEMA_VERSIONS
+    ):
+        supported = ", ".join(sorted(SUPPORTED_BACKUP_SCHEMA_VERSIONS))
+        raise ValueError(
+            f"Unsupported backup schema_version {schema_version!r}. Expected one of: {supported}."
+        )
+    normalized_schema_version = schema_version.strip()
+
+    raw_books = payload.get("books")
+    if not isinstance(raw_books, list):
+        raise ValueError("Invalid backup JSON: 'books' must be an array.")
+    if len(raw_books) > MAX_BACKUP_BOOKS:
+        raise ValueError(f"Backup exceeds the maximum of {MAX_BACKUP_BOOKS:,} books.")
+
+    raw_overrides = payload.get("edition_overrides")
+    if raw_overrides is not None:
+        if not isinstance(raw_overrides, list):
+            raise ValueError("Invalid backup JSON: 'edition_overrides' must be an array.")
+        if len(raw_overrides) > MAX_BACKUP_BOOKS:
+            raise ValueError(
+                f"Backup exceeds the maximum of {MAX_BACKUP_BOOKS:,} edition overrides."
+            )
+
+    exported_at = _clean_optional_str(payload.get("exported_at"))
+
+    entries: list[ParsedBackupBookEntry] = []
+    invalid_entries: list[BackupEntryIssue] = []
+    seen_raw_sessions = 0
+    total_sessions = 0
+
+    for entry_index, item in enumerate(raw_books, start=1):
+        if not isinstance(item, dict):
+            invalid_entries.append(
+                BackupEntryIssue(
+                    entry_index=entry_index,
+                    title=None,
+                    reason="Expected a book entry object.",
+                )
+            )
+            continue
+
+        record = item.get("record")
+        if not isinstance(record, dict):
+            invalid_entries.append(
+                BackupEntryIssue(
+                    entry_index=entry_index,
+                    title=None,
+                    reason="Missing 'record' object.",
+                )
+            )
+            continue
+
+        raw_book = record.get("book")
+        if not isinstance(raw_book, dict):
+            invalid_entries.append(
+                BackupEntryIssue(
+                    entry_index=entry_index,
+                    title=None,
+                    reason="Missing 'record.book' object.",
+                )
+            )
+            continue
+
+        raw_title = raw_book.get("title")
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            invalid_entries.append(
+                BackupEntryIssue(
+                    entry_index=entry_index,
+                    title=None,
+                    reason="Missing book title.",
+                )
+            )
+            continue
+        if len(raw_title.strip()) > MAX_TITLE_LENGTH:
+            invalid_entries.append(
+                BackupEntryIssue(
+                    entry_index=entry_index,
+                    title=raw_title.strip()[:80],
+                    reason=f"Book title exceeds {MAX_TITLE_LENGTH} characters.",
+                )
+            )
+            continue
+
+        warnings: list[str] = []
+        title = normalize_title(raw_title)
+
+        raw_authors = raw_book.get("authors")
+        if isinstance(raw_authors, list):
+            authors = tuple(normalize_authors(raw_authors))
+        else:
+            if raw_authors is not None:
+                warnings.append("Ignored invalid authors list.")
+            authors = ()
+
+        isbn: str | None = None
+        raw_isbn = raw_book.get("isbn")
+        if raw_isbn is not None:
+            try:
+                isbn = validate_optional_isbn(raw_isbn)
+            except ValueError:
+                warnings.append(f"Invalid ISBN {raw_isbn!r}; restored without ISBN.")
+                isbn = None
+
+        status: ReadingStatus = "to_read"
+        raw_status = record.get("status")
+        if isinstance(raw_status, str):
+            try:
+                status = validate_reading_status(raw_status)
+            except ValueError:
+                warnings.append(f"Unknown status {raw_status!r}; defaulted to 'to_read'.")
+        elif raw_status is not None:
+            warnings.append("Invalid status value; defaulted to 'to_read'.")
+
+        rating = _parse_int_field(record.get("rating"), validate_rating, warnings, "rating")
+
+        rereads = 0
+        raw_rereads = record.get("rereads")
+        if raw_rereads is not None:
+            parsed_rereads = _parse_int_field(raw_rereads, validate_rereads, warnings, "rereads")
+            rereads = parsed_rereads if parsed_rereads is not None else 0
+
+        notes: str | None = None
+        raw_notes = record.get("notes")
+        if isinstance(raw_notes, str):
+            stripped_notes = raw_notes.strip()
+            if len(stripped_notes) > MAX_NOTES_LENGTH:
+                stripped_notes = stripped_notes[:MAX_NOTES_LENGTH].rstrip()
+                warnings.append(f"Notes truncated to {MAX_NOTES_LENGTH:,} characters.")
+            notes = validate_notes(stripped_notes) if stripped_notes else None
+        elif raw_notes is not None:
+            warnings.append("Ignored invalid notes value.")
+
+        read_date: str | None = None
+        raw_read_date = record.get("read_date")
+        if isinstance(raw_read_date, str) and raw_read_date.strip():
+            normalized_date = normalize_date(raw_read_date, allow_fuzzy_year=False)
+            if normalized_date is None:
+                warnings.append(f"Ignored invalid read_date {raw_read_date!r}.")
+            else:
+                try:
+                    read_date = validate_read_date(normalized_date)
+                except ValueError:
+                    warnings.append(f"Ignored invalid read_date {raw_read_date!r}.")
+        elif raw_read_date is not None and raw_read_date != "":
+            warnings.append("Ignored invalid read_date value.")
+
+        genres: tuple[str, ...] | None = None
+        raw_genres = raw_book.get("genres")
+        if isinstance(raw_genres, list):
+            normalized_genres = normalize_genres(
+                [item for item in raw_genres if isinstance(item, str)],
+                preserve_explicit_broad=True,
+            )
+            genres = tuple(normalized_genres) if normalized_genres else None
+        elif raw_genres is not None:
+            warnings.append("Ignored invalid genres list.")
+
+        publish_date = normalize_publish_date(_clean_optional_str(raw_book.get("publish_date")))
+        work_id = normalize_work_key(_clean_optional_str(raw_book.get("work_id")))
+
+        cover_url: str | None = None
+        raw_cover_url = raw_book.get("cover_url")
+        if isinstance(raw_cover_url, str) and raw_cover_url.strip():
+            try:
+                cover_url = validate_cover_url(raw_cover_url)
+            except ValueError:
+                warnings.append("Ignored invalid cover_url.")
+        elif raw_cover_url is not None and raw_cover_url != "":
+            warnings.append("Ignored invalid cover_url value.")
+
+        literary_form = normalize_literary_form(_clean_optional_str(raw_book.get("literary_form")))
+        book_format = normalize_book_format(_clean_optional_str(raw_book.get("format")))
+        page_count = _parse_int_field(
+            raw_book.get("page_count"), validate_page_count, warnings, "page_count"
+        )
+        duration_minutes = _parse_int_field(
+            raw_book.get("duration_minutes"),
+            validate_duration_minutes,
+            warnings,
+            "duration_minutes",
+        )
+        language = normalize_language(_clean_optional_str(raw_book.get("language")))
+        publisher = normalize_publisher(_clean_optional_str(raw_book.get("publisher")))
+
+        source: CatalogSource = "manual"
+        raw_source = raw_book.get("source")
+        if isinstance(raw_source, str):
+            try:
+                source = validate_catalog_source(raw_source)
+            except ValueError:
+                source = "manual"
+
+        has_user_override = bool(record.get("has_user_override", False))
+
+        sessions, raw_session_count = _parse_entry_sessions(
+            item.get("sessions"),
+            warnings,
+            remaining_session_budget=MAX_BACKUP_SESSIONS - seen_raw_sessions,
+        )
+        seen_raw_sessions += raw_session_count
+        total_sessions += len(sessions)
+
+        entries.append(
+            ParsedBackupBookEntry(
+                entry_index=entry_index,
+                title=title,
+                authors=authors,
+                isbn=isbn,
+                status=status,
+                rating=rating,
+                rereads=rereads,
+                notes=notes,
+                read_date=read_date,
+                genres=genres,
+                publish_date=publish_date,
+                work_id=work_id,
+                cover_url=cover_url,
+                literary_form=literary_form,
+                book_format=book_format,
+                page_count=page_count,
+                duration_minutes=duration_minutes,
+                language=language,
+                publisher=publisher,
+                source=source,
+                has_user_override=has_user_override,
+                sessions=sessions,
+                warnings=tuple(warnings),
+                match_key=build_work_match_key(title, authors),
+            )
+        )
+
+    return ParsedBackupResult(
+        schema_version=normalized_schema_version,
+        exported_at=exported_at,
+        total_books=len(raw_books),
+        total_sessions=total_sessions,
+        overrides_count=sum(1 for entry in entries if entry.has_user_override),
+        entries=tuple(entries),
+        invalid_entries=tuple(invalid_entries),
+    )
+
+
+def match_existing_backup_entry(
+    entry: ParsedBackupBookEntry,
+    by_isbn: Mapping[str, UserBook],
+    by_match_key: Mapping[str, UserBook],
+) -> UserBook | None:
+    if entry.isbn and entry.isbn in by_isbn:
+        return by_isbn[entry.isbn]
+    if entry.match_key and entry.match_key in by_match_key:
+        return by_match_key[entry.match_key]
+    return None

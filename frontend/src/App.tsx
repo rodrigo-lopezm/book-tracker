@@ -11,7 +11,7 @@ import { BookDetailDrawer } from "./components/BookDetailDrawer";
 import { BookGrid } from "./components/BookGrid";
 import { BookTable } from "./components/BookTable";
 import { FilterBar } from "./components/FilterBar";
-import { ImportExportModal } from "./components/ImportExportModal";
+import { ImportExportModal, type ImportExportSummary } from "./components/ImportExportModal";
 import { LogSessionModal } from "./components/LogSessionModal";
 import { PrivacyModal } from "./components/PrivacyModal";
 import { SupportView } from "./components/SupportView";
@@ -828,8 +828,11 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   }, []);
 
   const handleImportCompleted = useCallback(
-    (summary: { imported: number; updated: number; enriched: number }) => {
+    (summary: ImportExportSummary) => {
       setAnalyticsRefreshKey((prev) => prev + 1);
+      if ((summary.sessionsRestored ?? 0) > 0) {
+        setSessionsRefreshKey((prev) => prev + 1);
+      }
       const isOnLibrarySection =
         activeSection !== "works" && activeSection !== "analytics" && activeSection !== "support";
       if (summary.imported > 0 && (!isUnfilteredLibrary || !isOnLibrarySection)) {
@@ -863,9 +866,26 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       if (summary.enriched > 0) {
         parts.push(`enriched ${summary.enriched}`);
       }
+      if ((summary.sessionsRestored ?? 0) > 0) {
+        parts.push(
+          `restored ${summary.sessionsRestored} ${
+            summary.sessionsRestored === 1 ? "session" : "sessions"
+          }`,
+        );
+      }
+      if ((summary.overridesRestored ?? 0) > 0) {
+        parts.push(
+          `restored ${summary.overridesRestored} ${
+            summary.overridesRestored === 1 ? "override" : "overrides"
+          }`,
+        );
+      }
+      const isRestore =
+        summary.sessionsRestored !== undefined || summary.overridesRestored !== undefined;
+      const prefix = isRestore ? "JSON restore" : "CSV import";
       showToast(
         "info",
-        parts.length > 0 ? `CSV import complete: ${parts.join(", ")}.` : "CSV import finished.",
+        parts.length > 0 ? `${prefix} complete: ${parts.join(", ")}.` : `${prefix} finished.`,
       );
     },
     [activeSection, isUnfilteredLibrary, loadLibrary, offset, showToast],

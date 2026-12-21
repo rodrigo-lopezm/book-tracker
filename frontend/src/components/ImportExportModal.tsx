@@ -7,6 +7,8 @@ import type {
   CsvImportPreviewResponse,
   CsvImportResponse,
   CsvSourceFormat,
+  JsonBackupPreviewResponse,
+  JsonBackupRestoreResponse,
 } from "../types/api";
 import {
   STATUS_LABELS,
@@ -15,12 +17,14 @@ import {
   formatSessionDate,
 } from "../utils/formatters";
 
-export type ImportExportTab = "import" | "export";
+export type ImportExportTab = "import" | "restore" | "export";
 
 export interface ImportExportSummary {
   imported: number;
   updated: number;
   enriched: number;
+  sessionsRestored?: number;
+  overridesRestored?: number;
 }
 
 export interface ImportExportModalProps {
@@ -34,8 +38,10 @@ export interface ImportExportModalProps {
 }
 
 type ImportStep = "upload" | "previewing" | "preview" | "importing" | "enriching" | "done";
+type RestoreStep = "upload" | "previewing" | "preview" | "restoring" | "done";
 
 const MAX_CSV_BYTES = 5 * 1024 * 1024;
+const MAX_BACKUP_JSON_BYTES = 10 * 1024 * 1024;
 const ENRICH_BATCH_SIZE = 25;
 
 const SOURCE_FORMAT_LABELS: Record<CsvSourceFormat, string> = {
@@ -112,6 +118,16 @@ export function ImportExportModal({
   const [enrichError, setEnrichError] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
 
+  // Restore JSON state
+  const [restoreStep, setRestoreStep] = useState<RestoreStep>("upload");
+  const [restoreDragActive, setRestoreDragActive] = useState(false);
+  const [restoreFileName, setRestoreFileName] = useState<string | null>(null);
+  const [restoreJsonText, setRestoreJsonText] = useState<string | null>(null);
+  const [restorePreview, setRestorePreview] = useState<JsonBackupPreviewResponse | null>(null);
+  const [restoreUpdateExisting, setRestoreUpdateExisting] = useState(false);
+  const [restoreResult, setRestoreResult] = useState<JsonBackupRestoreResponse | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+
   // Export state
   const [exportingCsv, setExportingCsv] = useState(false);
   const [exportingJson, setExportingJson] = useState(false);
@@ -119,7 +135,9 @@ export function ImportExportModal({
   const [exportError, setExportError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const restoreFileInputRef = useRef<HTMLInputElement | null>(null);
   const previewAbortRef = useRef<AbortController | null>(null);
+  const restoreAbortRef = useRef<AbortController | null>(null);
   const enrichAbortRef = useRef<AbortController | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
   const stopEnrichRef = useRef(false);
@@ -129,6 +147,8 @@ export function ImportExportModal({
     step === "previewing" ||
     step === "importing" ||
     step === "enriching" ||
+    restoreStep === "previewing" ||
+    restoreStep === "restoring" ||
     exportingCsv ||
     exportingJson;
 
@@ -161,11 +181,29 @@ export function ImportExportModal({
     }
   };
 
+  const resetRestoreState = () => {
+    restoreAbortRef.current?.abort();
+    restoreAbortRef.current = null;
+    setRestoreStep("upload");
+    setRestoreDragActive(false);
+    setRestoreFileName(null);
+    setRestoreJsonText(null);
+    setRestorePreview(null);
+    setRestoreUpdateExisting(false);
+    setRestoreResult(null);
+    setRestoreError(null);
+    if (restoreFileInputRef.current) {
+      restoreFileInputRef.current.value = "";
+    }
+  };
+
   useEffect(() => {
     openRef.current = open;
     if (!open) {
       previewAbortRef.current?.abort();
       previewAbortRef.current = null;
+      restoreAbortRef.current?.abort();
+      restoreAbortRef.current = null;
       enrichAbortRef.current?.abort();
       enrichAbortRef.current = null;
       exportAbortRef.current?.abort();
@@ -175,6 +213,7 @@ export function ImportExportModal({
 
     setTab(initialTab);
     resetImportState();
+    resetRestoreState();
     setExportingCsv(false);
     setExportingJson(false);
     setExportStatus(null);
@@ -184,6 +223,8 @@ export function ImportExportModal({
       openRef.current = false;
       previewAbortRef.current?.abort();
       previewAbortRef.current = null;
+      restoreAbortRef.current?.abort();
+      restoreAbortRef.current = null;
       enrichAbortRef.current?.abort();
       enrichAbortRef.current = null;
       exportAbortRef.current?.abort();
@@ -411,6 +452,137 @@ export function ImportExportModal({
     });
   };
 
+  const handleRestoreFileSelected = async (file: File | null | undefined) => {
+    if (!file) {
+      return;
+    }
+
+    setRestoreError(null);
+    setRestorePreview(null);
+    setRestoreResult(null);
+
+    if (file.size > MAX_BACKUP_JSON_BYTES) {
+      setRestoreFileName(null);
+      setRestoreJsonText(null);
+      setRestoreStep("upload");
+      setRestoreError(
+        "JSON backup exceeds the 10 MiB limit. Choose a smaller Leafline backup archive.",
+      );
+      return;
+    }
+
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      setRestoreFileName(null);
+      setRestoreJsonText(null);
+      setRestoreStep("upload");
+      setRestoreError("Could not read the selected JSON backup file.");
+      return;
+    }
+
+    if (!text.trim()) {
+      setRestoreFileName(null);
+      setRestoreJsonText(null);
+      setRestoreStep("upload");
+      setRestoreError("The selected JSON backup file is empty.");
+      return;
+    }
+
+    if (getCsvByteLength(text) > MAX_BACKUP_JSON_BYTES) {
+      setRestoreFileName(null);
+      setRestoreJsonText(null);
+      setRestoreStep("upload");
+      setRestoreError(
+        "JSON backup exceeds the 10 MiB limit. Choose a smaller Leafline backup archive.",
+      );
+      return;
+    }
+
+    restoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    restoreAbortRef.current = controller;
+
+    setRestoreFileName(file.name);
+    setRestoreJsonText(text);
+    setRestoreStep("previewing");
+
+    try {
+      const response = await client.previewJsonBackup(text, controller.signal);
+      if (!openRef.current || controller.signal.aborted) {
+        return;
+      }
+      setRestorePreview(response);
+      setRestoreStep("preview");
+    } catch (err) {
+      if (
+        !openRef.current ||
+        controller.signal.aborted ||
+        isAbortError(err) ||
+        (err instanceof ApiError && err.status === 401)
+      ) {
+        return;
+      }
+      setRestoreStep("upload");
+      setRestoreError(formatError(err, "Could not preview this JSON backup file."));
+    } finally {
+      if (restoreAbortRef.current === controller) {
+        restoreAbortRef.current = null;
+      }
+    }
+  };
+
+  const handleStartRestore = async () => {
+    if (!restoreJsonText || !restorePreview) {
+      return;
+    }
+
+    restoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    restoreAbortRef.current = controller;
+
+    setRestoreError(null);
+    setRestoreStep("restoring");
+
+    try {
+      const result = await client.restoreJsonBackup(
+        {
+          json_text: restoreJsonText,
+          update_existing: restoreUpdateExisting,
+        },
+        controller.signal,
+      );
+      if (!openRef.current || controller.signal.aborted) {
+        return;
+      }
+      setRestoreResult(result);
+      setRestoreStep("done");
+      onImportCompleted({
+        imported: result.imported_books_count,
+        updated: result.updated_books_count,
+        enriched: 0,
+        sessionsRestored: result.sessions_restored_count,
+        overridesRestored: result.overrides_restored_count,
+      });
+    } catch (err) {
+      if (
+        !openRef.current ||
+        controller.signal.aborted ||
+        isAbortError(err) ||
+        (err instanceof ApiError && err.status === 401)
+      ) {
+        return;
+      }
+      setRestoreStep("preview");
+      setRestoreError(formatError(err, "Could not restore the JSON backup file."));
+    } finally {
+      if (restoreAbortRef.current === controller) {
+        restoreAbortRef.current = null;
+      }
+    }
+  };
+
   const handleDownloadCsv = async () => {
     exportAbortRef.current?.abort();
     const controller = new AbortController();
@@ -504,7 +676,7 @@ export function ImportExportModal({
               Import &amp; Export Library
             </h2>
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Move your reading history from Goodreads, StoryGraph, or a Leafline CSV backup.
+              Move your reading history from Goodreads, StoryGraph, or a Leafline CSV/JSON backup.
             </p>
           </div>
           <button
@@ -524,8 +696,8 @@ export function ImportExportModal({
         <div className="px-gutter-lg pt-gutter-md">
           <div
             role="tablist"
-            aria-label="CSV migration mode"
-            className="inline-flex rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-0.5"
+            aria-label="Library migration mode"
+            className="inline-flex flex-wrap rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-0.5"
           >
             <button
               id="import-export-tab-import"
@@ -545,6 +717,25 @@ export function ImportExportModal({
                 upload_file
               </span>
               <span>Import CSV</span>
+            </button>
+            <button
+              id="import-export-tab-restore"
+              type="button"
+              role="tab"
+              aria-selected={tab === "restore"}
+              aria-controls="import-export-panel-restore"
+              disabled={isBusy}
+              onClick={() => setTab("restore")}
+              className={`inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full font-label text-label-md disabled:opacity-50 transition-colors duration-state-change ${
+                tab === "restore"
+                  ? "bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary"
+                  : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+              }`}
+            >
+              <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                history
+              </span>
+              <span>Restore JSON</span>
             </button>
             <button
               id="import-export-tab-export"
@@ -1169,6 +1360,449 @@ export function ImportExportModal({
                 </div>
               )}
             </div>
+          ) : tab === "restore" ? (
+            <div
+              id="import-export-panel-restore"
+              role="tabpanel"
+              aria-labelledby="import-export-tab-restore"
+              className="flex flex-col gap-gutter-md"
+            >
+              {restoreError && (
+                <div
+                  role="alert"
+                  className="rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-error-container dark:text-dark-on-error-container"
+                >
+                  {restoreError}
+                </div>
+              )}
+
+              {restoreStep === "upload" && (
+                <div
+                  onDragEnter={(event) => {
+                    event.preventDefault();
+                    setRestoreDragActive(true);
+                  }}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    setRestoreDragActive(true);
+                  }}
+                  onDragLeave={(event) => {
+                    event.preventDefault();
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                      setRestoreDragActive(false);
+                    }
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    setRestoreDragActive(false);
+                    const file = event.dataTransfer.files?.[0];
+                    void handleRestoreFileSelected(file);
+                  }}
+                  className={`rounded-lg border-2 border-dashed p-gutter-xl text-center flex flex-col items-center gap-gutter-sm transition-colors duration-state-change ${
+                    restoreDragActive
+                      ? "border-light-primary dark:border-dark-primary bg-light-surface-variant/60 dark:bg-dark-surface-variant/60"
+                      : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="material-symbols-outlined text-[40px] text-light-primary dark:text-dark-primary"
+                  >
+                    restore
+                  </span>
+                  <h3 className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
+                    Drop a Leafline JSON backup here
+                  </h3>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md">
+                    Restores books, reading logs, notes, ratings, reading sessions, and edition
+                    overrides exported from Leafline. Up to 10 MiB.
+                  </p>
+                  <input
+                    ref={restoreFileInputRef}
+                    id="json-backup-file-input"
+                    type="file"
+                    accept=".json,application/json"
+                    aria-label="Choose JSON backup file"
+                    className="sr-only"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      void handleRestoreFileSelected(file);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => restoreFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container font-label text-label-md transition-colors duration-state-change"
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                      folder_open
+                    </span>
+                    <span>Choose JSON file</span>
+                  </button>
+                </div>
+              )}
+
+              {restoreStep === "previewing" && (
+                <div
+                  role="status"
+                  className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl flex flex-col items-center gap-gutter-sm"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="material-symbols-outlined text-[28px] text-light-primary dark:text-dark-primary animate-spin"
+                  >
+                    progress_activity
+                  </span>
+                  <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                    Analyzing {restoreFileName ?? "JSON backup"}...
+                  </span>
+                </div>
+              )}
+
+              {restoreStep === "preview" && restorePreview && (
+                <div className="flex flex-col gap-gutter-md">
+                  <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+                    <div className="flex flex-wrap items-center gap-gutter-xs">
+                      <span className="inline-flex items-center gap-1 px-gutter-sm py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-label-sm">
+                        <span aria-hidden="true" className="material-symbols-outlined text-[14px]">
+                          verified
+                        </span>
+                        <span>Schema v{restorePreview.schema_version}</span>
+                      </span>
+                      {restorePreview.exported_at && (
+                        <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          Exported {restorePreview.exported_at.slice(0, 10)}
+                        </span>
+                      )}
+                      {restoreFileName && (
+                        <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[200px]">
+                          {restoreFileName}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={resetRestoreState}
+                      className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
+                    >
+                      Choose another file
+                    </button>
+                  </div>
+
+                  {/* KPI Summary Tiles */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-gutter-sm">
+                    <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col">
+                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Ready to import
+                      </span>
+                      <span className="font-headline text-headline-md text-light-primary dark:text-dark-primary tabular-nums">
+                        {restorePreview.ready_to_import}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col">
+                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Duplicates
+                      </span>
+                      <span className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                        {restorePreview.duplicate_count}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col">
+                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Reading sessions
+                      </span>
+                      <span className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                        {restorePreview.total_sessions}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col">
+                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Edition overrides
+                      </span>
+                      <span className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                        {restorePreview.overrides_count}
+                      </span>
+                    </div>
+                  </div>
+
+                  {restorePreview.cloud_remaining_slots !== null &&
+                    restorePreview.cloud_max_books !== null && (
+                      <div
+                        role="note"
+                        className="rounded-md bg-light-surface-variant/60 dark:bg-dark-surface-variant/60 border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-surface dark:text-dark-on-surface"
+                      >
+                        Cloud library quota: {restorePreview.cloud_remaining_slots} of{" "}
+                        {restorePreview.cloud_max_books} slots remaining.
+                        {restorePreview.ready_to_import > restorePreview.cloud_remaining_slots
+                          ? ` Up to ${restorePreview.ready_to_import - restorePreview.cloud_remaining_slots} new book(s) will be skipped.`
+                          : ""}
+                      </div>
+                    )}
+
+                  {restorePreview.sample_entries.length > 0 && (
+                    <div className="rounded-md border border-light-outline-variant dark:border-dark-outline-variant overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead className="bg-light-surface-container-low dark:bg-dark-surface-container border-b border-light-outline-variant dark:border-dark-outline-variant">
+                          <tr>
+                            <th className="px-gutter-sm py-2 font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              Title
+                            </th>
+                            <th className="px-gutter-sm py-2 font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              Author
+                            </th>
+                            <th className="px-gutter-sm py-2 font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              Status
+                            </th>
+                            <th className="px-gutter-sm py-2 font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              Rating
+                            </th>
+                            <th className="px-gutter-sm py-2 font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              Sessions
+                            </th>
+                            <th className="px-gutter-sm py-2 font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              Flags
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-light-outline-variant/60 dark:divide-dark-outline-variant/60">
+                          {restorePreview.sample_entries.slice(0, 8).map((entry) => (
+                            <tr
+                              key={`restore-row-${entry.entry_index}`}
+                              className="bg-light-surface-container-lowest dark:bg-dark-surface-container-low"
+                            >
+                              <td className="px-gutter-sm py-2 font-body text-body-sm text-light-on-surface dark:text-dark-on-surface max-w-[200px] truncate">
+                                {entry.title}
+                              </td>
+                              <td className="px-gutter-sm py-2 font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-[140px] truncate">
+                                {formatAuthors(entry.authors)}
+                              </td>
+                              <td className="px-gutter-sm py-2 font-label text-label-sm text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">
+                                {STATUS_LABELS[entry.status]}
+                              </td>
+                              <td className="px-gutter-sm py-2 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">
+                                {entry.rating !== null ? formatRatingOutOfFive(entry.rating) : "—"}
+                              </td>
+                              <td className="px-gutter-sm py-2 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                                {entry.session_count}
+                              </td>
+                              <td className="px-gutter-sm py-2 whitespace-nowrap">
+                                <div className="flex items-center gap-1">
+                                  {entry.is_duplicate && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-label text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                      Duplicate
+                                    </span>
+                                  )}
+                                  {entry.has_user_override && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant font-label text-[11px] text-light-primary dark:text-dark-primary">
+                                      Override
+                                    </span>
+                                  )}
+                                  {!entry.is_duplicate && !entry.has_user_override && (
+                                    <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                      —
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {restorePreview.invalid_entries.length > 0 && (
+                    <div className="flex flex-col gap-gutter-xs">
+                      <h4 className="font-label text-label-md text-light-error dark:text-dark-error">
+                        Invalid entries ({restorePreview.invalid_count})
+                      </h4>
+                      <ul className="list-disc pl-5 rounded-md bg-light-error-container/40 dark:bg-dark-error-container/40 border border-light-error/50 dark:border-dark-error/50 py-gutter-sm pr-gutter-md font-body text-body-sm text-light-on-error-container dark:text-dark-on-error-container max-h-32 overflow-y-auto">
+                        {restorePreview.invalid_entries.map((issue) => (
+                          <li key={`restore-invalid-${issue.entry_index}`}>
+                            #{issue.entry_index}
+                            {issue.title ? ` (${issue.title})` : ""}: {issue.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <label className="flex items-start gap-gutter-sm rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={restoreUpdateExisting}
+                      onChange={(event) => setRestoreUpdateExisting(event.target.checked)}
+                      className="mt-0.5 rounded border-light-outline dark:border-dark-outline text-light-primary focus:ring-light-primary"
+                    />
+                    <span className="flex flex-col">
+                      <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                        Update existing duplicates
+                      </span>
+                      <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Fills missing rating, notes, read date, and edition overrides without
+                        overwriting existing notes. Missing reading sessions are always merged
+                        safely.
+                      </span>
+                    </span>
+                  </label>
+
+                  <div className="flex flex-wrap items-center justify-end gap-gutter-sm pt-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant">
+                    <button
+                      type="button"
+                      onClick={resetRestoreState}
+                      className="px-gutter-md py-gutter-sm rounded-full border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-state-change"
+                    >
+                      Choose another file
+                    </button>
+                    <button
+                      type="button"
+                      disabled={restorePreview.total_books - restorePreview.invalid_count <= 0}
+                      onClick={() => void handleStartRestore()}
+                      className="inline-flex items-center gap-1.5 px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container disabled:opacity-40 font-label text-label-md transition-colors duration-state-change"
+                    >
+                      <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                        restore
+                      </span>
+                      <span>Restore backup</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {restoreStep === "restoring" && (
+                <div
+                  role="status"
+                  className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl flex flex-col items-center gap-gutter-sm"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="material-symbols-outlined text-[28px] text-light-primary dark:text-dark-primary animate-spin"
+                  >
+                    progress_activity
+                  </span>
+                  <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                    Restoring books, sessions, and overrides...
+                  </span>
+                </div>
+              )}
+
+              {restoreStep === "done" && restoreResult && (
+                <div className="flex flex-col gap-gutter-md">
+                  <div className="rounded-md bg-light-surface-variant/60 dark:bg-dark-surface-variant/60 border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex items-center gap-gutter-sm">
+                    <span
+                      aria-hidden="true"
+                      className="material-symbols-outlined text-[24px] text-light-primary dark:text-dark-primary"
+                    >
+                      check_circle
+                    </span>
+                    <span className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
+                      Backup restore complete
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-gutter-sm">
+                    <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col">
+                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Imported books
+                      </span>
+                      <span className="font-headline text-headline-md text-light-primary dark:text-dark-primary tabular-nums">
+                        {restoreResult.imported_books_count}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col">
+                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Updated books
+                      </span>
+                      <span className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                        {restoreResult.updated_books_count}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col">
+                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Sessions restored
+                      </span>
+                      <span className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                        {restoreResult.sessions_restored_count}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col">
+                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Overrides restored
+                      </span>
+                      <span className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                        {restoreResult.overrides_restored_count}
+                      </span>
+                    </div>
+                  </div>
+
+                  {(restoreResult.skipped_duplicates_count > 0 ||
+                    restoreResult.sessions_skipped_count > 0 ||
+                    restoreResult.skipped_quota_count > 0 ||
+                    restoreResult.invalid_count > 0) && (
+                    <div
+                      role="note"
+                      className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant flex flex-col gap-1"
+                    >
+                      {restoreResult.skipped_duplicates_count > 0 && (
+                        <span>
+                          Skipped {restoreResult.skipped_duplicates_count} duplicate{" "}
+                          {restoreResult.skipped_duplicates_count === 1 ? "book" : "books"}.
+                        </span>
+                      )}
+                      {restoreResult.sessions_skipped_count > 0 && (
+                        <span>
+                          Skipped {restoreResult.sessions_skipped_count} already-present{" "}
+                          {restoreResult.sessions_skipped_count === 1 ? "session" : "sessions"}.
+                        </span>
+                      )}
+                      {restoreResult.skipped_quota_count > 0 && (
+                        <span>
+                          Skipped {restoreResult.skipped_quota_count}{" "}
+                          {restoreResult.skipped_quota_count === 1 ? "book" : "books"} due to cloud
+                          storage quota.
+                        </span>
+                      )}
+                      {restoreResult.invalid_count > 0 && (
+                        <span>
+                          Skipped {restoreResult.invalid_count} invalid{" "}
+                          {restoreResult.invalid_count === 1 ? "entry" : "entries"}.
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {restoreResult.warnings.length > 0 && (
+                    <div className="flex flex-col gap-gutter-xs">
+                      <h4 className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                        Warnings ({restoreResult.warnings.length})
+                      </h4>
+                      <ul className="list-disc pl-5 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant py-gutter-sm pr-gutter-md font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant flex flex-col gap-0.5 max-h-40 overflow-y-auto">
+                        {restoreResult.warnings.map((warning, idx) => (
+                          <li key={`restore-warning-${idx}`}>{warning}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-gutter-sm pt-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant">
+                    <button
+                      type="button"
+                      onClick={resetRestoreState}
+                      className="px-gutter-md py-gutter-sm rounded-full border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-state-change"
+                    >
+                      Restore another backup
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container font-label text-label-md transition-colors duration-state-change"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           ) : (
             <div
               id="import-export-panel-export"
@@ -1236,6 +1870,15 @@ export function ImportExportModal({
                       </span>
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    disabled={exportingCsv || exportingJson}
+                    onClick={() => setTab("restore")}
+                    className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline disabled:opacity-50 px-gutter-xs"
+                  >
+                    Restore from a JSON backup
+                  </button>
                 </div>
 
                 <button

@@ -84,7 +84,9 @@ def main() -> int:
         SRC / "api" / "routes" / "books.py",
         SRC / "api" / "routes" / "works.py",
         SRC / "core" / "analytics.py",
+        SRC / "core" / "backup_restore.py",
         SRC / "core" / "consensus.py",
+        SRC / "core" / "csv_migration.py",
         SRC / "core" / "errors.py",
         SRC / "core" / "interfaces.py",
         SRC / "core" / "models.py",
@@ -116,7 +118,8 @@ def main() -> int:
             sys.executable,
             "-c",
             (
-                "import src.core.analytics, src.core.consensus, src.core.errors, "
+                "import src.core.analytics, src.core.backup_restore, src.core.consensus, "
+                "src.core.csv_migration, src.core.errors, "
                 "src.core.interfaces, src.core.models, src.core.utils, src.core.normalizers, "
                 "src.core.providers, src.core.validators, src.infrastructure.database, "
                 "src.infrastructure.factory, src.infrastructure.google_books, "

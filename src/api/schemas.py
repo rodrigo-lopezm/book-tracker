@@ -23,6 +23,7 @@ from src.core.analytics import (
     StatusCount,
     YearlyPacePoint,
 )
+from src.core.backup_restore import MAX_BACKUP_JSON_BYTES
 from src.core.consensus import (
     CommunityFieldSuggestion,
     CommunitySuggestions,
@@ -1294,3 +1295,91 @@ class CsvEnrichResponse(BaseModel):
     not_found_count: int
     provider_unavailable: bool = False
     provider_error: str | None = None
+
+
+def _validate_backup_json_text(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("json_text must be a string.")
+    if len(value) > MAX_BACKUP_JSON_BYTES or len(value.encode("utf-8")) > MAX_BACKUP_JSON_BYTES:
+        raise ValueError(
+            "Backup JSON content exceeds maximum allowed size of "
+            f"{MAX_BACKUP_JSON_BYTES // (1024 * 1024)} MiB."
+        )
+    if not value.lstrip("\ufeff").strip():
+        raise ValueError("Backup JSON content cannot be empty.")
+    return value
+
+
+class JsonBackupPreviewRequest(BaseModel):
+    """Payload to preview a Leafline JSON backup archive before restoring."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    json_text: str
+
+    @field_validator("json_text", mode="before")
+    @classmethod
+    def _check_json_text(cls, value: object) -> str:
+        return _validate_backup_json_text(value)
+
+
+class JsonBackupPreviewEntry(BaseModel):
+    entry_index: int
+    title: str
+    authors: list[str] = Field(default_factory=list)
+    isbn: str | None = None
+    status: ReadingStatus
+    rating: int | None = None
+    read_date: str | None = None
+    session_count: int = 0
+    has_user_override: bool = False
+    is_duplicate: bool
+    warnings: list[str] = Field(default_factory=list)
+
+
+class JsonBackupIssueResponse(BaseModel):
+    entry_index: int
+    title: str | None = None
+    reason: str
+
+
+class JsonBackupPreviewResponse(BaseModel):
+    schema_version: str
+    exported_at: str | None = None
+    total_books: int
+    ready_to_import: int
+    duplicate_count: int
+    invalid_count: int
+    total_sessions: int
+    overrides_count: int
+    sample_entries: list[JsonBackupPreviewEntry] = Field(default_factory=list)
+    invalid_entries: list[JsonBackupIssueResponse] = Field(default_factory=list)
+    cloud_max_books: int | None = None
+    cloud_remaining_slots: int | None = None
+
+
+class JsonBackupRestoreRequest(BaseModel):
+    """Payload to merge a validated Leafline JSON backup archive into the user's library."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    json_text: str
+    update_existing: bool = False
+
+    @field_validator("json_text", mode="before")
+    @classmethod
+    def _check_json_text(cls, value: object) -> str:
+        return _validate_backup_json_text(value)
+
+
+class JsonBackupRestoreResponse(BaseModel):
+    schema_version: str
+    imported_books_count: int
+    updated_books_count: int
+    skipped_duplicates_count: int
+    skipped_quota_count: int
+    invalid_count: int
+    sessions_restored_count: int
+    sessions_skipped_count: int
+    overrides_restored_count: int
+    warnings: list[str] = Field(default_factory=list)

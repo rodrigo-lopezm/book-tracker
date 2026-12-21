@@ -17,6 +17,9 @@ import type {
   CsvImportResponse,
   DeleteAccountRequest,
   HealthResponse,
+  JsonBackupPreviewResponse,
+  JsonBackupRestoreRequest,
+  JsonBackupRestoreResponse,
   LinkEditionWorkRequest,
   ListBooksParams,
   ListWorksParams,
@@ -472,6 +475,28 @@ export class BookTrackerApiClient {
     }
 
     return response.text();
+  }
+
+  previewJsonBackup(
+    jsonText: string,
+    signal?: AbortSignal,
+  ): Promise<JsonBackupPreviewResponse> {
+    return this.request<JsonBackupPreviewResponse>("/api/books/import/json/preview", {
+      method: "POST",
+      body: JSON.stringify({ json_text: jsonText }),
+      signal,
+    });
+  }
+
+  restoreJsonBackup(
+    payload: JsonBackupRestoreRequest,
+    signal?: AbortSignal,
+  ): Promise<JsonBackupRestoreResponse> {
+    return this.request<JsonBackupRestoreResponse>("/api/books/import/json", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
   }
 
   listReadingSessions(

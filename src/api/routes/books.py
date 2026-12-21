@@ -26,6 +26,12 @@ from src.api.schemas import (
     CsvImportRequest,
     CsvImportResponse,
     CsvRowIssueResponse,
+    JsonBackupIssueResponse,
+    JsonBackupPreviewEntry,
+    JsonBackupPreviewRequest,
+    JsonBackupPreviewResponse,
+    JsonBackupRestoreRequest,
+    JsonBackupRestoreResponse,
     LinkEditionWorkRequest,
     PaginatedResponse,
     PatchBookEditionRequest,
@@ -38,6 +44,13 @@ from src.api.schemas import (
     UpdateUserBookRequest,
     UserBookResponse,
     WorkResponse,
+)
+from src.core.backup_restore import (
+    ParsedBackupBookEntry,
+    ParsedBackupSession,
+    match_existing_backup_entry,
+    parse_backup_json,
+    session_dedup_key,
 )
 from src.core.consensus import compute_community_suggestions
 from src.core.csv_migration import (
@@ -313,7 +326,7 @@ def _build_missing_edition_patch(
 
 def _compute_non_destructive_user_book_patch(
     existing: UserBook,
-    row: ParsedCsvBookRow,
+    row: ParsedCsvBookRow | ParsedBackupBookEntry,
 ) -> dict[str, object]:
     patch: dict[str, object] = {}
     if (existing.status == "to_read" and row.status != "to_read") or (
@@ -648,6 +661,394 @@ def enrich_csv_books(
         not_found_count=not_found_count,
         provider_unavailable=provider_unavailable,
         provider_error=provider_error,
+    )
+
+
+def _build_backup_override_patch(
+    current_book: Book,
+    entry: ParsedBackupBookEntry,
+    *,
+    force_all_non_null: bool = False,
+) -> dict[str, object]:
+    if not entry.has_user_override:
+        return _build_missing_edition_patch(
+            current_book,
+            book_format=entry.book_format,
+            language=entry.language,
+            page_count=entry.page_count,
+            duration_minutes=entry.duration_minutes,
+            publisher=entry.publisher,
+            publish_date=entry.publish_date,
+            cover_url=entry.cover_url,
+            literary_form=entry.literary_form,
+            genres=entry.genres,
+        )
+
+    patch: dict[str, object] = {}
+    if entry.book_format is not None and (
+        force_all_non_null or entry.book_format != current_book.format
+    ):
+        patch["book_format"] = entry.book_format
+    if entry.language and (force_all_non_null or entry.language != current_book.language):
+        patch["language"] = entry.language
+    if entry.page_count is not None and (
+        force_all_non_null or entry.page_count != current_book.page_count
+    ):
+        patch["page_count"] = entry.page_count
+    if entry.duration_minutes is not None and (
+        force_all_non_null or entry.duration_minutes != current_book.duration_minutes
+    ):
+        patch["duration_minutes"] = entry.duration_minutes
+    if entry.publisher and (force_all_non_null or entry.publisher != current_book.publisher):
+        patch["publisher"] = entry.publisher
+    if entry.publish_date and (
+        force_all_non_null or entry.publish_date != current_book.publish_date
+    ):
+        patch["publish_date"] = entry.publish_date
+    if entry.cover_url and (force_all_non_null or entry.cover_url != current_book.cover_url):
+        patch["cover_url"] = entry.cover_url
+    if entry.literary_form is not None and (
+        force_all_non_null or entry.literary_form != current_book.literary_form
+    ):
+        patch["literary_form"] = entry.literary_form
+    clean_genres = [genre for genre in (entry.genres or ()) if genre]
+    if clean_genres and (force_all_non_null or clean_genres != list(current_book.genres or ())):
+        patch["genres"] = clean_genres
+    return patch
+
+
+def _restore_sessions_for_record(
+    repository: BookRepository,
+    user_id: str,
+    record_id: int,
+    *,
+    target_status: str,
+    sessions: Sequence[ParsedBackupSession],
+) -> tuple[int, int]:
+    if not sessions:
+        return 0, 0
+    existing_result = repository.list_reading_sessions(user_id, record_id)
+    existing_keys = (
+        {session_dedup_key(session) for session in existing_result[0]}
+        if existing_result is not None
+        else set()
+    )
+    restored = 0
+    skipped = 0
+    for session in sessions:
+        key = session_dedup_key(session)
+        if key in existing_keys:
+            skipped += 1
+            continue
+        created = repository.add_reading_session(
+            user_id,
+            record_id,
+            session_date=session.session_date,
+            pages_read=session.pages_read,
+            current_page=session.current_page,
+            duration_minutes=session.duration_minutes,
+            current_chapter=session.current_chapter,
+            notes=session.notes,
+        )
+        if created is not None:
+            existing_keys.add(key)
+            restored += 1
+        else:
+            skipped += 1
+    if restored > 0 and target_status == "to_read":
+        repository.patch_user_book_by_id(user_id, record_id, status="to_read")
+    return restored, skipped
+
+
+@router.post("/import/json/preview", response_model=JsonBackupPreviewResponse)
+def preview_json_backup(
+    payload: JsonBackupPreviewRequest,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+    cloud_config: CloudConfigDep,
+) -> JsonBackupPreviewResponse:
+    try:
+        parsed = parse_backup_json(payload.json_text)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+    by_isbn, by_match_key = build_existing_lookup(repository.list_user_books(user_id))
+    seen_isbns: set[str] = set()
+    seen_match_keys: set[str] = set()
+    duplicate_count = 0
+    ready_to_import = 0
+    sample_entries: list[JsonBackupPreviewEntry] = []
+
+    for entry in parsed.entries:
+        is_duplicate = (
+            match_existing_backup_entry(entry, by_isbn, by_match_key) is not None
+            or (entry.isbn is not None and entry.isbn in seen_isbns)
+            or (bool(entry.match_key) and entry.match_key in seen_match_keys)
+        )
+        if is_duplicate:
+            duplicate_count += 1
+        else:
+            ready_to_import += 1
+            if entry.isbn is not None:
+                seen_isbns.add(entry.isbn)
+            if entry.match_key:
+                seen_match_keys.add(entry.match_key)
+
+        if len(sample_entries) < MAX_CSV_PREVIEW_SAMPLES:
+            sample_entries.append(
+                JsonBackupPreviewEntry(
+                    entry_index=entry.entry_index,
+                    title=entry.title,
+                    authors=list(entry.authors),
+                    isbn=entry.isbn,
+                    status=entry.status,
+                    rating=entry.rating,
+                    read_date=entry.read_date,
+                    session_count=len(entry.sessions),
+                    has_user_override=entry.has_user_override,
+                    is_duplicate=is_duplicate,
+                    warnings=list(entry.warnings),
+                )
+            )
+
+    cloud_max_books, cloud_remaining_slots = _get_cloud_quota_state(
+        repository, user_id, cloud_config
+    )
+    return JsonBackupPreviewResponse(
+        schema_version=parsed.schema_version,
+        exported_at=parsed.exported_at,
+        total_books=parsed.total_books,
+        ready_to_import=ready_to_import,
+        duplicate_count=duplicate_count,
+        invalid_count=len(parsed.invalid_entries),
+        total_sessions=parsed.total_sessions,
+        overrides_count=parsed.overrides_count,
+        sample_entries=sample_entries,
+        invalid_entries=[
+            JsonBackupIssueResponse(
+                entry_index=issue.entry_index,
+                title=issue.title,
+                reason=issue.reason,
+            )
+            for issue in parsed.invalid_entries[:MAX_CSV_PREVIEW_SAMPLES]
+        ],
+        cloud_max_books=cloud_max_books,
+        cloud_remaining_slots=cloud_remaining_slots,
+    )
+
+
+@router.post("/import/json", response_model=JsonBackupRestoreResponse)
+def restore_json_backup(
+    payload: JsonBackupRestoreRequest,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+    cloud_config: CloudConfigDep,
+) -> JsonBackupRestoreResponse:
+    try:
+        parsed = parse_backup_json(payload.json_text)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+    by_isbn, by_match_key = build_existing_lookup(repository.list_user_books(user_id))
+    _, remaining_slots = _get_cloud_quota_state(repository, user_id, cloud_config)
+    current_user = repository.get_user_by_id(user_id) if cloud_config.official_cloud_mode else None
+    isolate_new_isbn = cloud_config.official_cloud_mode and (
+        current_user is None or current_user.role != "admin"
+    )
+
+    imported_books_count = 0
+    updated_books_count = 0
+    skipped_duplicates_count = 0
+    skipped_quota_count = 0
+    sessions_restored_count = 0
+    sessions_skipped_count = 0
+    overrides_restored_count = 0
+    warnings: list[str] = []
+    dropped_warnings = 0
+
+    def _record_warning(message: str) -> None:
+        nonlocal dropped_warnings
+        if len(warnings) < MAX_CSV_IMPORT_WARNINGS:
+            warnings.append(message)
+        else:
+            dropped_warnings += 1
+
+    for entry in parsed.entries:
+        for entry_warning in entry.warnings:
+            _record_warning(f"Book #{entry.entry_index}: {entry_warning}")
+
+        existing = match_existing_backup_entry(entry, by_isbn, by_match_key)
+        if existing is not None:
+            effective_status = existing.status
+            if payload.update_existing:
+                patch_fields = _compute_non_destructive_user_book_patch(existing, entry)
+                book_updated = False
+                if patch_fields:
+                    updated = repository.patch_user_book_by_id(
+                        user_id=user_id,
+                        record_id=existing.id,
+                        **patch_fields,  # type: ignore[arg-type]
+                    )
+                    if updated is not None:
+                        book_updated = True
+                        effective_status = updated.status
+                        for key, value in list(by_isbn.items()):
+                            if value is existing:
+                                by_isbn[key] = updated
+                        for key, value in list(by_match_key.items()):
+                            if value is existing:
+                                by_match_key[key] = updated
+                        existing = updated
+                if entry.has_user_override:
+                    override_patch = _build_backup_override_patch(existing.book, entry)
+                    if override_patch:
+                        overridden = repository.patch_book_edition_by_record_id(
+                            user_id=user_id,
+                            record_id=existing.id,
+                            isolate_user_override=True,
+                            **override_patch,  # type: ignore[arg-type]
+                        )
+                        if overridden is not None:
+                            overrides_restored_count += 1
+                            for key, value in list(by_isbn.items()):
+                                if value is existing:
+                                    by_isbn[key] = overridden
+                            for key, value in list(by_match_key.items()):
+                                if value is existing:
+                                    by_match_key[key] = overridden
+                            existing = overridden
+                if book_updated:
+                    updated_books_count += 1
+                else:
+                    skipped_duplicates_count += 1
+            else:
+                skipped_duplicates_count += 1
+
+            restored, skipped = _restore_sessions_for_record(
+                repository,
+                user_id,
+                existing.id,
+                target_status=effective_status,
+                sessions=entry.sessions,
+            )
+            sessions_restored_count += restored
+            sessions_skipped_count += skipped
+            continue
+
+        if remaining_slots is not None:
+            if remaining_slots <= 0:
+                skipped_quota_count += 1
+                continue
+            remaining_slots -= 1
+
+        cached_book = repository.get_book_by_isbn(entry.isbn) if entry.isbn is not None else None
+        edition_patch: dict[str, object] = {}
+        isolate_override = False
+        if cached_book is not None:
+            book_id = repository.save_book(cached_book)
+            if entry.has_user_override or cloud_config.official_cloud_mode:
+                isolate_override = True
+                edition_patch = _build_backup_override_patch(
+                    cached_book,
+                    entry,
+                    force_all_non_null=entry.has_user_override,
+                )
+        else:
+            book_isbn = None if isolate_new_isbn else entry.isbn
+            created_by = user_id if (isolate_new_isbn or book_isbn is None) else None
+            normalized_book = normalize_book(
+                Book(
+                    isbn=book_isbn,
+                    title=entry.title,
+                    authors=list(entry.authors),
+                    genres=list(entry.genres) if entry.genres is not None else None,
+                    publish_date=entry.publish_date,
+                    work_id=entry.work_id,
+                    cover_url=entry.cover_url,
+                    literary_form=entry.literary_form,
+                    format=entry.book_format,
+                    page_count=entry.page_count,
+                    duration_minutes=entry.duration_minutes,
+                    language=entry.language,
+                    publisher=entry.publisher,
+                    source=entry.source if not isolate_new_isbn else "manual",
+                    created_by_user_id=created_by,
+                ),
+                preserve_explicit_broad=True,
+            )
+            book_id = repository.save_book(normalized_book)
+            if entry.has_user_override:
+                isolate_override = True
+                edition_patch = _build_backup_override_patch(
+                    normalized_book,
+                    entry,
+                    force_all_non_null=True,
+                )
+
+        record_id = repository.save_user_book(
+            user_id=user_id,
+            book_id=book_id,
+            status=entry.status,
+            rating=entry.rating,
+            rereads=entry.rereads,
+            notes=entry.notes,
+            read_date=entry.read_date,
+        )
+        if edition_patch:
+            repository.patch_book_edition_by_record_id(
+                user_id=user_id,
+                record_id=record_id,
+                isolate_user_override=isolate_override,
+                **edition_patch,  # type: ignore[arg-type]
+            )
+            if entry.has_user_override:
+                overrides_restored_count += 1
+
+        restored, skipped = _restore_sessions_for_record(
+            repository,
+            user_id,
+            record_id,
+            target_status=entry.status,
+            sessions=entry.sessions,
+        )
+        sessions_restored_count += restored
+        sessions_skipped_count += skipped
+
+        saved = repository.get_user_book_by_id(user_id, record_id)
+        if saved is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Restored reading record could not be reloaded.",
+            )
+
+        imported_books_count += 1
+        if saved.book.isbn:
+            by_isbn.setdefault(saved.book.isbn, saved)
+        if entry.isbn:
+            by_isbn.setdefault(entry.isbn, saved)
+        if entry.match_key:
+            by_match_key.setdefault(entry.match_key, saved)
+
+    if dropped_warnings > 0:
+        warnings.append(f"...and {dropped_warnings} additional warning(s) omitted.")
+
+    return JsonBackupRestoreResponse(
+        schema_version=parsed.schema_version,
+        imported_books_count=imported_books_count,
+        updated_books_count=updated_books_count,
+        skipped_duplicates_count=skipped_duplicates_count,
+        skipped_quota_count=skipped_quota_count,
+        invalid_count=len(parsed.invalid_entries),
+        sessions_restored_count=sessions_restored_count,
+        sessions_skipped_count=sessions_skipped_count,
+        overrides_restored_count=overrides_restored_count,
+        warnings=warnings,
     )
 
 

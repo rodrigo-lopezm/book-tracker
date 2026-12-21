@@ -12,6 +12,9 @@ import type {
   CsvImportPreviewResponse,
   CsvImportRequest,
   CsvImportResponse,
+  JsonBackupPreviewResponse,
+  JsonBackupRestoreRequest,
+  JsonBackupRestoreResponse,
   UserDataExportResponse,
 } from "../types/api";
 
@@ -73,6 +76,16 @@ function makePreviewResponse(
 
 function makeCsvFile(content: string, name = "goodreads_library_export.csv"): File {
   const file = new File([content], name, { type: "text/csv" });
+  if (typeof file.text !== "function") {
+    Object.defineProperty(file, "text", {
+      value: async () => content,
+    });
+  }
+  return file;
+}
+
+function makeJsonFile(content: string, name = "leafline-data-export.json"): File {
+  const file = new File([content], name, { type: "application/json" });
   if (typeof file.text !== "function") {
     Object.defineProperty(file, "text", {
       value: async () => content,
@@ -646,5 +659,221 @@ describe("Milestone 10.1 — CSV Import & Export", () => {
         writable: true,
       });
     }
+  });
+
+  it("supports Restore JSON preview, update toggle, restore summary, and switching from Export CSV", async () => {
+    const user = userEvent.setup();
+    const onImportCompleted = vi.fn();
+    let restoreBody: JsonBackupRestoreRequest | null = null;
+
+    const previewPayload: JsonBackupPreviewResponse = {
+      schema_version: "1.0",
+      exported_at: "2026-12-21T09:00:00Z",
+      total_books: 2,
+      ready_to_import: 1,
+      duplicate_count: 1,
+      invalid_count: 0,
+      total_sessions: 3,
+      overrides_count: 1,
+      sample_entries: [
+        {
+          entry_index: 1,
+          title: "Dune",
+          authors: ["Frank Herbert"],
+          isbn: "9780441172719",
+          status: "completed",
+          rating: 10,
+          read_date: "2026-03-10",
+          session_count: 2,
+          has_user_override: true,
+          is_duplicate: false,
+          warnings: [],
+        },
+        {
+          entry_index: 2,
+          title: "1984",
+          authors: ["George Orwell"],
+          isbn: "9780451524935",
+          status: "reading",
+          rating: null,
+          read_date: null,
+          session_count: 1,
+          has_user_override: false,
+          is_duplicate: true,
+          warnings: [],
+        },
+      ],
+      invalid_entries: [],
+      cloud_max_books: 50,
+      cloud_remaining_slots: 40,
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/books/import/json/preview")) {
+        return jsonResponse(previewPayload);
+      }
+      if (url.endsWith("/api/books/import/json")) {
+        restoreBody = JSON.parse(String(init?.body)) as JsonBackupRestoreRequest;
+        return jsonResponse({
+          schema_version: "1.0",
+          imported_books_count: 1,
+          updated_books_count: 1,
+          skipped_duplicates_count: 0,
+          skipped_quota_count: 0,
+          invalid_count: 0,
+          sessions_restored_count: 2,
+          sessions_skipped_count: 1,
+          overrides_restored_count: 1,
+          warnings: [],
+        } satisfies JsonBackupRestoreResponse);
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    render(
+      <ImportExportModal
+        open={true}
+        client={client}
+        onClose={vi.fn()}
+        onImportCompleted={onImportCompleted}
+      />,
+    );
+
+    // Jump from Export CSV to Restore JSON using the inline link.
+    await user.click(screen.getByRole("tab", { name: /export csv/i }));
+    await user.click(screen.getByRole("button", { name: /restore from a json backup/i }));
+
+    const fileInput = screen.getByLabelText(/choose json backup file/i);
+    const backupFile = makeJsonFile(
+      JSON.stringify({ schema_version: "1.0", books: [] }),
+      "backup.json",
+    );
+    await user.upload(fileInput, backupFile);
+
+    expect(await screen.findByText(/schema v1\.0/i)).toBeInTheDocument();
+    expect(screen.getByText(/cloud library quota: 40 of 50 slots remaining\./i)).toBeInTheDocument();
+    expect(screen.getByText("Dune")).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText(/update existing duplicates/i));
+    await user.click(screen.getByRole("button", { name: /restore backup/i }));
+
+    expect(await screen.findByText(/backup restore complete/i)).toBeInTheDocument();
+    expect(screen.getByText(/skipped 1 already-present session\./i)).toBeInTheDocument();
+    expect(restoreBody).toMatchObject({ update_existing: true });
+    expect(onImportCompleted).toHaveBeenCalledWith({
+      imported: 1,
+      updated: 1,
+      enriched: 0,
+      sessionsRestored: 2,
+      overridesRestored: 1,
+    });
+  });
+
+  it("rejects empty and oversized JSON backup files client-side and surfaces preview API errors", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({ detail: "Unsupported backup schema_version '9.9'." }, 422),
+    );
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    render(
+      <ImportExportModal
+        open={true}
+        client={client}
+        onClose={vi.fn()}
+        onImportCompleted={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: /restore json/i }));
+    const fileInput = screen.getByLabelText(/choose json backup file/i);
+
+    const hugeFile = makeJsonFile("a", "huge.json");
+    Object.defineProperty(hugeFile, "size", { value: 10 * 1024 * 1024 + 1 });
+    await user.upload(fileInput, hugeFile);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/exceeds the 10 mib limit/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const emptyFile = makeJsonFile("   ", "empty.json");
+    await user.upload(fileInput, emptyFile);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/selected json backup file is empty/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const badSchemaFile = makeJsonFile('{"schema_version":"9.9","books":[]}', "old.json");
+    await user.upload(fileInput, badSchemaFile);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/unsupported backup schema_version/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends typed requests for previewJsonBackup and restoreJsonBackup client methods", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          schema_version: "1.0",
+          exported_at: null,
+          total_books: 0,
+          ready_to_import: 0,
+          duplicate_count: 0,
+          invalid_count: 0,
+          total_sessions: 0,
+          overrides_count: 0,
+          sample_entries: [],
+          invalid_entries: [],
+          cloud_max_books: null,
+          cloud_remaining_slots: null,
+        } satisfies JsonBackupPreviewResponse),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          schema_version: "1.0",
+          imported_books_count: 0,
+          updated_books_count: 0,
+          skipped_duplicates_count: 0,
+          skipped_quota_count: 0,
+          invalid_count: 0,
+          sessions_restored_count: 0,
+          sessions_skipped_count: 0,
+          overrides_restored_count: 0,
+          warnings: [],
+        } satisfies JsonBackupRestoreResponse),
+      );
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: fetchMock,
+    });
+
+    await client.previewJsonBackup('{"schema_version":"1.0","books":[]}');
+    await client.restoreJsonBackup({
+      json_text: '{"schema_version":"1.0","books":[]}',
+      update_existing: true,
+    });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "http://127.0.0.1:8000/api/books/import/json/preview",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "http://127.0.0.1:8000/api/books/import/json",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          json_text: '{"schema_version":"1.0","books":[]}',
+          update_existing: true,
+        }),
+      }),
+    );
   });
 });
