@@ -159,12 +159,15 @@ export async function startLiveIsbnScanner(
       pollTimer = null;
     }
     if (zxingControls !== null) {
-      try {
-        zxingControls.stop();
-      } catch {
-        // Ignore stop errors during teardown.
-      }
+      const pendingControls = zxingControls;
       zxingControls = null;
+      try {
+        void Promise.resolve(pendingControls.stop()).catch(() => {
+          // Ignore async torch/teardown errors from ZXing controls.
+        });
+      } catch {
+        // Ignore synchronous stop errors during teardown.
+      }
     }
     stopVideoStream(videoElement);
   };
@@ -256,7 +259,6 @@ export async function startLiveIsbnScanner(
     hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13]);
     const reader = new BrowserMultiFormatReader(hints);
 
-    callbacks.onEngineReady?.("zxing");
     const controls = await reader.decodeFromConstraints(
       { video: { facingMode: { ideal: "environment" } }, audio: false },
       videoElement,
@@ -272,11 +274,12 @@ export async function startLiveIsbnScanner(
     );
 
     if (stopped) {
-      controls.stop();
+      void Promise.resolve(controls.stop()).catch(() => {});
       stopVideoStream(videoElement);
       return stop;
     }
     zxingControls = controls;
+    callbacks.onEngineReady?.("zxing");
   } catch (err) {
     if (!stopped) {
       callbacks.onError(describeCameraError(err));

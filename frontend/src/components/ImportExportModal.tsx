@@ -358,12 +358,19 @@ export function ImportExportModal({
         update_existing: updateExisting,
       });
     } catch (err) {
+      if (!openRef.current || (err instanceof ApiError && err.status === 401)) {
+        return;
+      }
       if (isAbortError(err)) {
         setStep("preview");
         return;
       }
       setStep("preview");
       setImportError(formatError(err, "Could not import the CSV file."));
+      return;
+    }
+
+    if (!openRef.current) {
       return;
     }
 
@@ -524,6 +531,8 @@ export function ImportExportModal({
       ) {
         return;
       }
+      setRestoreFileName(null);
+      setRestoreJsonText(null);
       setRestoreStep("upload");
       setRestoreError(formatError(err, "Could not preview this JSON backup file."));
     } finally {
@@ -594,7 +603,7 @@ export function ImportExportModal({
 
     try {
       const csv = await client.exportBooksCsv(controller.signal);
-      if (controller.signal.aborted) {
+      if (!openRef.current || controller.signal.aborted) {
         return;
       }
       const filename = buildCsvFilename();
@@ -611,7 +620,12 @@ export function ImportExportModal({
       }
       setExportStatus(`Downloaded ${filename}.`);
     } catch (err) {
-      if (controller.signal.aborted || isAbortError(err)) {
+      if (
+        !openRef.current ||
+        controller.signal.aborted ||
+        isAbortError(err) ||
+        (err instanceof ApiError && err.status === 401)
+      ) {
         return;
       }
       setExportError(formatError(err, "Could not export your library as CSV."));
@@ -619,7 +633,9 @@ export function ImportExportModal({
       if (exportAbortRef.current === controller) {
         exportAbortRef.current = null;
       }
-      setExportingCsv(false);
+      if (openRef.current) {
+        setExportingCsv(false);
+      }
     }
   };
 
@@ -632,11 +648,18 @@ export function ImportExportModal({
     setExportingJson(true);
     try {
       await onExportJson();
-      setExportStatus("Downloaded full JSON backup.");
+      if (openRef.current) {
+        setExportStatus("Downloaded full JSON backup.");
+      }
     } catch (err) {
+      if (!openRef.current || (err instanceof ApiError && err.status === 401)) {
+        return;
+      }
       setExportError(formatError(err, "Could not export your JSON backup."));
     } finally {
-      setExportingJson(false);
+      if (openRef.current) {
+        setExportingJson(false);
+      }
     }
   };
 
@@ -1426,6 +1449,7 @@ export function ImportExportModal({
                     className="sr-only"
                     onChange={(event) => {
                       const file = event.target.files?.[0];
+                      event.target.value = "";
                       void handleRestoreFileSelected(file);
                     }}
                   />
@@ -1614,7 +1638,8 @@ export function ImportExportModal({
                   {restorePreview.invalid_entries.length > 0 && (
                     <div className="flex flex-col gap-gutter-xs">
                       <h4 className="font-label text-label-md text-light-error dark:text-dark-error">
-                        Invalid entries ({restorePreview.invalid_count})
+                        Invalid entries ({restorePreview.invalid_entries.length} of{" "}
+                        {restorePreview.invalid_count} shown)
                       </h4>
                       <ul className="list-disc pl-5 rounded-md bg-light-error-container/40 dark:bg-dark-error-container/40 border border-light-error/50 dark:border-dark-error/50 py-gutter-sm pr-gutter-md font-body text-body-sm text-light-on-error-container dark:text-dark-on-error-container max-h-32 overflow-y-auto">
                         {restorePreview.invalid_entries.map((issue) => (
@@ -1632,7 +1657,7 @@ export function ImportExportModal({
                       type="checkbox"
                       checked={restoreUpdateExisting}
                       onChange={(event) => setRestoreUpdateExisting(event.target.checked)}
-                      className="mt-0.5 rounded border-light-outline dark:border-dark-outline text-light-primary focus:ring-light-primary"
+                      className="mt-0.5 rounded border-light-outline dark:border-dark-outline text-light-primary dark:text-dark-primary focus:ring-light-primary dark:focus:ring-dark-primary"
                     />
                     <span className="flex flex-col">
                       <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">

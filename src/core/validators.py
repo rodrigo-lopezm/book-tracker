@@ -356,7 +356,7 @@ def validate_cover_url(value: str | None) -> str | None:
     if len(cleaned) > MAX_COVER_URL_LENGTH:
         raise ValueError(f"cover_url must be at most {MAX_COVER_URL_LENGTH} characters.")
     parsed = urlsplit(cleaned)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
         raise ValueError("cover_url must be an http:// or https:// URL.")
     return cleaned
 

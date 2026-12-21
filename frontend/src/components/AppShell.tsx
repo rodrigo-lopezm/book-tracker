@@ -37,7 +37,12 @@ export interface AppShellProps {
   onOpenLogSession?: () => void;
   authUser?: AuthUserResponse | null;
   onOpenAccount?: () => void;
+  onOpenUpdates?: () => void;
+  hasUpdateAvailable?: boolean;
+  latestUpdateVersion?: string | null;
   onOpenPrivacy?: () => void;
+  canInstallApp?: boolean;
+  onInstallApp?: () => Promise<void> | void;
   isDark: boolean;
   onToggleTheme: () => void;
   apiHealthy: boolean | null;
@@ -54,7 +59,12 @@ export function AppShell({
   onOpenLogSession,
   authUser = null,
   onOpenAccount,
+  onOpenUpdates,
+  hasUpdateAvailable = false,
+  latestUpdateVersion = null,
   onOpenPrivacy,
+  canInstallApp = false,
+  onInstallApp,
   isDark,
   onToggleTheme,
   apiHealthy,
@@ -218,34 +228,19 @@ export function AppShell({
             </button>
           )}
 
-          <span
-            aria-live="polite"
-            className={`hidden lg:inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full border font-label text-label-md ${
-              apiHealthy === true
-                ? "bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary border-light-outline-variant dark:border-dark-outline-variant"
-                : apiHealthy === false
-                  ? "bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container border-light-error dark:border-dark-error"
-                  : "bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline-variant dark:border-dark-outline-variant"
-            }`}
-          >
+          {apiHealthy === false && (
             <span
-              aria-hidden="true"
-              className={`w-2 h-2 rounded-full ${
-                apiHealthy === true
-                  ? "bg-light-primary dark:bg-dark-primary"
-                  : apiHealthy === false
-                    ? "bg-light-error dark:bg-dark-error"
-                    : "bg-light-outline dark:bg-dark-outline"
-              }`}
-            />
-            <span>
-              {apiHealthy === true
-                ? "API connected"
-                : apiHealthy === false
-                  ? "API offline"
-                  : "Checking API..."}
+              role="status"
+              aria-live="polite"
+              className="hidden lg:inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full border font-label text-label-md bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container border-light-error dark:border-dark-error"
+            >
+              <span
+                aria-hidden="true"
+                className="w-2 h-2 rounded-full bg-light-error dark:bg-dark-error"
+              />
+              <span>API offline</span>
             </span>
-          </span>
+          )}
         </div>
       </header>
 
@@ -282,9 +277,9 @@ export function AppShell({
             })}
           </nav>
 
-          {/* Compact Library / Account Footer Card */}
+          {/* Compact Account & Footer Actions */}
           <div className="flex flex-col gap-gutter-xs">
-            {authUser && onOpenAccount ? (
+            {authUser && onOpenAccount && (
               <button
                 type="button"
                 onClick={onOpenAccount}
@@ -305,29 +300,51 @@ export function AppShell({
                     manage_accounts
                   </span>
                 </div>
-                <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums">
-                  {totalBooks === null
-                    ? "—"
-                    : `${totalBooks} ${totalBooks === 1 ? "book" : "books"} tracked`}
-                </span>
+                {totalBooks !== null && (
+                  <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums">
+                    {totalBooks} {totalBooks === 1 ? "book" : "books"} tracked
+                  </span>
+                )}
                 <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Account &amp; sign-in settings
+                  Account settings
                 </span>
               </button>
-            ) : (
-              <div className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                  Local library
+            )}
+
+            {canInstallApp && onInstallApp && (
+              <button
+                type="button"
+                onClick={() => void onInstallApp()}
+                className="inline-flex items-center justify-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-sm transition-colors duration-state-change"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                  install_desktop
                 </span>
-                <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums">
-                  {totalBooks === null
-                    ? "—"
-                    : `${totalBooks} ${totalBooks === 1 ? "book" : "books"} tracked`}
+                <span>Install app</span>
+              </button>
+            )}
+
+            {onOpenUpdates && (
+              <button
+                type="button"
+                onClick={onOpenUpdates}
+                className="px-gutter-sm py-1 text-left font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary transition-colors duration-state-change inline-flex items-center justify-between gap-gutter-xs"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {hasUpdateAvailable && (
+                    <span
+                      aria-hidden="true"
+                      className="w-2 h-2 rounded-full bg-light-primary dark:bg-dark-primary shrink-0"
+                    />
+                  )}
+                  <span>Updates</span>
                 </span>
-                <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Self-hosted FastAPI backend
-                </span>
-              </div>
+                {hasUpdateAvailable && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-mono text-[10px]">
+                    {latestUpdateVersion ? `v${latestUpdateVersion}` : "Ready"}
+                  </span>
+                )}
+              </button>
             )}
 
             {onOpenPrivacy && (
@@ -345,18 +362,49 @@ export function AppShell({
         {/* Main Canvas */}
         <main className="flex-1 min-w-0 p-gutter-md md:p-gutter-lg pb-24 md:pb-gutter-xl max-w-7xl">
           {children}
-          {onOpenPrivacy && (
-            <footer className="md:hidden mt-gutter-xl pt-gutter-md border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 flex items-center justify-between gap-gutter-sm">
+          {(onOpenPrivacy || onOpenUpdates || (canInstallApp && onInstallApp)) && (
+            <footer className="md:hidden mt-gutter-xl pt-gutter-md border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 flex flex-wrap items-center justify-between gap-gutter-sm">
               <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 {APP_NAME}
               </span>
-              <button
-                type="button"
-                onClick={onOpenPrivacy}
-                className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
-              >
-                Privacy, Cookies &amp; Export
-              </button>
+              <div className="flex flex-wrap items-center gap-gutter-sm">
+                {canInstallApp && onInstallApp && (
+                  <button
+                    type="button"
+                    onClick={() => void onInstallApp()}
+                    className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-label-sm"
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[15px]">
+                      install_mobile
+                    </span>
+                    <span>Install app</span>
+                  </button>
+                )}
+                {onOpenUpdates && (
+                  <button
+                    type="button"
+                    onClick={onOpenUpdates}
+                    className="inline-flex items-center gap-1 font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
+                  >
+                    {hasUpdateAvailable && (
+                      <span
+                        aria-hidden="true"
+                        className="w-1.5 h-1.5 rounded-full bg-light-primary dark:bg-dark-primary"
+                      />
+                    )}
+                    <span>{hasUpdateAvailable ? "Update available" : "Updates"}</span>
+                  </button>
+                )}
+                {onOpenPrivacy && (
+                  <button
+                    type="button"
+                    onClick={onOpenPrivacy}
+                    className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
+                  >
+                    Privacy, Cookies &amp; Export
+                  </button>
+                )}
+              </div>
             </footer>
           )}
         </main>

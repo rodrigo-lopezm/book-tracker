@@ -119,6 +119,10 @@ jobs:
                 GOOGLE_CLIENT_SECRET: \${GOOGLE_CLIENT_SECRET:-}
                 TRUST_PROXY_HEADERS: \${TRUST_PROXY_HEADERS:-false}
                 TRUSTED_PROXY_HOPS: \${TRUSTED_PROXY_HOPS:-1}
+                UPDATE_CHECK_ENABLED: \${UPDATE_CHECK_ENABLED:-true}
+                UPDATE_CHECK_TTL_SECONDS: \${UPDATE_CHECK_TTL_SECONDS:-21600}
+                UPDATE_WEBHOOK_URL: \${UPDATE_WEBHOOK_URL:-}
+                UPDATE_WEBHOOK_TOKEN: \${UPDATE_WEBHOOK_TOKEN:-}
               volumes:
                 - ./data:/app/data
               expose:
@@ -144,6 +148,11 @@ jobs:
 
           # Optional host port (defaults to http://localhost:8080):
           # BOOK_TRACKER_PORT="8080"
+
+          # Optional update notifications & one-click container update webhook (Watchtower / Portainer):
+          # UPDATE_CHECK_ENABLED="true"     # Set "false" for completely offline/air-gapped instances
+          # UPDATE_WEBHOOK_URL=""           # e.g. http://watchtower:8080/v1/update
+          # UPDATE_WEBHOOK_TOKEN=""
 
           # Optional multi-user LAN accounts (leave AUTH_ENABLED="false" for single-user zero-login mode):
           # AUTH_ENABLED="true"

@@ -59,20 +59,21 @@ book-tracker/
 │   ├── guides/                 # Feature & deployment guides (cli-interaction.md, self-hosting.md, cloud-deployment.md)
 │   ├── design/                 # Local-only Stitch mock-ups (gitignored; never commit)
 │   └── LEGAL_GDPR.md           # Spain/EU GDPR, LOPDGDD, LSSI-CE, ePrivacy, Terms & Pre-Launch checklist
-├── frontend/                   # Decoupled React 19 + Vite + TypeScript + Tailwind web UI (Milestones 6–9)
+├── frontend/                   # Decoupled React 19 + Vite + TypeScript + Tailwind web UI (Milestones 6–10)
 │   ├── .env.example            # VITE_API_BASE_URL (backend origin or '/' for same-origin proxy)
 │   ├── Dockerfile              # Multi-stage Node 22 build + unprivileged Nginx container
-│   ├── nginx.conf              # Same-origin /api/ & /health reverse proxy + static security headers
-│   ├── vercel.json             # Vercel SPA rewrites & strict security headers
-│   ├── netlify.toml            # Netlify SPA fallback & strict security headers
+│   ├── nginx.conf              # Same-origin /api/ (20m body, 180s timeout) & /health reverse proxy, camera=(self) + /sw.js no-cache headers
+│   ├── vercel.json             # Vercel SPA rewrites, camera=(self)/PWA CSP & /sw.js no-cache headers
+│   ├── netlify.toml            # Netlify SPA fallback, camera=(self)/PWA CSP & /sw.js no-cache headers
+│   ├── public/                 # PWA manifest.webmanifest, static-shell-only sw.js, favicon.svg & anti-aliased PNG icons (180/192/512/maskable)
 │   ├── tailwind.config.ts      # Stitch design tokens
 │   └── src/
-│       ├── api/client.ts       # Typed BookTrackerApiClient (auth, GDPR export/erasure, books, overrides, consensus, sessions, works & analytics)
+│       ├── api/client.ts       # Typed BookTrackerApiClient (auth, GDPR export/erasure, books, CSV/JSON import/export, overrides, consensus, sessions, works & analytics)
 │       ├── config.ts           # API base URL resolver, app/support/source URLs & strict HTTP(S) URL sanitizer (`safeHttpUrl` / `safeCoverUrl`)
-│       ├── components/         # AccountModal, AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, AuthSignInView, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, LogSessionModal, PrivacyModal, StarRating, SupportView, Toast, WorksView
-│       ├── hooks/              # useTheme (light/dark)
+│       ├── components/         # AccountModal, AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, AuthSignInView, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, ImportExportModal, IsbnScannerPanel, LogSessionModal, PrivacyModal, StarRating, SupportView, Toast, UpdateModal, WorksView
+│       ├── hooks/              # useAnimatedPresence, useInstallPrompt (PWA), useTheme (light/dark), useUpdateChecker
 │       ├── types/api.ts        # API contract types
-│       ├── utils/              # filters.ts, formatters.ts, isbn.ts
+│       ├── utils/              # barcode.ts (native BarcodeDetector + lazy @zxing), filters.ts, formatters.ts, isbn.ts, scanQueue.ts
 │       └── test/               # Vitest + Testing Library suites
 ├── scripts/                    # Standalone maintenance scripts (e.g., normalize_catalog.py, verified by agent_check.py)
 ├── skills/                     # Modular domain & workflow skills (mandatory where noted in Section 5)
@@ -90,12 +91,15 @@ book-tracker/
 │   │   ├── auth.py             # AuthConfig, PKCE (S256), stateless JWT cookies & CSRF Origin verification
 │   │   ├── cloud.py            # CloudConfig (OFFICIAL_CLOUD_MODE quotas, supporter perks & consensus quorum)
 │   │   ├── dependencies.py     # Per-request repo, provider chain, session user, admin & supporter gating
-│   │   ├── schemas.py          # Pydantic request/response contracts (incl. GDPR export & community suggestions)
-│   │   ├── security.py         # Strict CORS, slowapi rate limiting & security headers
-│   │   └── routes/             # /api/auth (incl. GDPR export/rectification/erasure), /api/books (incl. /sessions, overrides & suggestions), /api/works, and /api/analytics routers
+│   │   ├── schemas.py          # Pydantic request/response contracts (incl. GDPR export, CSV/JSON migration, updates & community suggestions)
+│   │   ├── security.py         # Strict CORS, slowapi rate limiting, MaxBodySizeMiddleware & security headers
+│   │   ├── updates.py          # Cached GitHub Releases update checker, semver comparator & optional webhook trigger
+│   │   └── routes/             # /api/auth (incl. GDPR export/rectification/erasure), /api/books (incl. /sessions, /import/csv*, /import/json*, /export/csv, overrides & suggestions), /api/works, /api/analytics, and /api/system routers
 │   ├── core/
 │   │   ├── analytics.py        # Pure Core & Advanced reading/session analytics & streak aggregations
+│   │   ├── backup_restore.py   # Pure Leafline JSON backup parser, validator & idempotent deduplication helpers
 │   │   ├── consensus.py        # Pure quorum-based structured metadata community consensus engine
+│   │   ├── csv_migration.py    # Pure Goodreads/StoryGraph/Leafline CSV parser, formula-safe exporter & duplicate matcher
 │   │   ├── errors.py           # Domain exceptions (ConfigurationError, auth/OAuth conflict & exchange errors)
 │   │   ├── interfaces.py       # Abstract contracts (BookProvider, BookRepository)
 │   │   ├── models.py           # Domain dataclasses (User, OAuthAccount, EditionOverride, UserDataExport, Book, UserBook, Work, WorkRanking, ReadingSession, ReadingProgress)

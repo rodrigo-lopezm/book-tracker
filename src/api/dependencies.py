@@ -16,6 +16,7 @@ from src.api.auth import (
     verify_csrf_origin,
 )
 from src.api.cloud import CloudConfig
+from src.api.updates import UpdateConfig, UpdateService
 from src.core.errors import ConfigurationError
 from src.core.interfaces import BookProvider, BookRepository
 from src.core.models import User
@@ -87,6 +88,13 @@ def get_oauth_client(request: Request) -> OAuthClient:
         return configured
     auth_config = get_auth_config(request)
     return OAuthClient(github=auth_config.github, google=auth_config.google)
+
+
+def get_update_service(request: Request) -> UpdateService:
+    configured = getattr(request.app.state, "update_service", None)
+    if isinstance(configured, UpdateService):
+        return configured
+    return UpdateService(UpdateConfig())
 
 
 def _local_self_hosted_user() -> User:

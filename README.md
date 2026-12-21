@@ -21,7 +21,9 @@ A fast, minimalist, open-source **self-hosted reading tracker and analytics app*
 - **Editorial Web UI (React 19 + Tailwind CSS):** Daylight & Nightstand (dark) themes, toggleable **Cover Grid** and **Sortable Table** views, debounced search (title, author, ISBN), combined filters, **0–5★ half-star ratings**, inline editing, and a clean clothbound fallback cover placeholder.
 - **Reading Sessions & Granular Progress:** Log daily reading sessions (`pages_read`, `current_page`, `duration_minutes`, `current_chapter`, notes) with auto-calculated deltas, active-book progress bars, **"+ New book"** round-trip inside the session logger, and one-click completion prompts at 100%.
 - **Reading Analytics & Streaks Dashboard:** KPIs, shelf & half-star rating distributions, distinct-work top authors & genres, forgiving live reading streaks, rolling 12-week & monthly session pace (Pages / Time toggles), format/language/literary-form breakdowns, and per-year filtering.
-- **Portable Persistence & Backups:** Local SQLite with WAL mode and FTS5 title search out of the box, optional PostgreSQL (`DATABASE_URL` + `psycopg` v3 with `JSONB` & GIN search), and one-click portable **JSON data export**.
+- **Zero-Lock-In Migration & Full Backups:** Auto-detected **Goodreads / StoryGraph / Leafline CSV bulk import** with live preview, duplicate handling, batched ISBN metadata enrichment, and formula-safe Goodreads-superset **CSV export**, plus full **Leafline JSON backup export & idempotent restore** (preserving books, reading sessions, notes, ratings, and per-user edition overrides).
+- **Mobile Barcode Capture, Installable PWA & Toggleable Updates:** On-device browser **ISBN barcode scanner** (`BarcodeDetector` with lazy-loaded `@zxing/browser` fallback), plain-HTTP LAN barcode photo fallback, a persistent **bulk-scan review queue** with dismissible banner, **installable PWA support** (web app manifest, custom Leafline icons, static-shell-only service worker with one-click reload on app updates), and a **toggleable "Update available" notification** with one-click Docker command copy or optional Watchtower/Portainer webhook updates (`UPDATE_WEBHOOK_URL`).
+- **Portable Persistence:** Local SQLite with WAL mode and FTS5 title search out of the box, or optional PostgreSQL (`DATABASE_URL` + `psycopg` v3 with `JSONB` & GIN search).
 - **Interactive CLI (`main.py`):** Thin terminal interface for quick ISBN lookup, manual entry, library listing, and FTS5 title search.
 
 ---
@@ -99,11 +101,10 @@ Self-hosting requires none of the following—they remain completely dormant unl
 
 ---
 
-## Roadmap (Post-`v1.0.0`)
+## Roadmap (Post-`v1.1.0`)
 
-Future releases focus on zero-lock-in library migration, mobile ergonomics, and lightweight opt-in features—while keeping self-hosting **100% free forever**, with **zero ads, zero tracking, and zero affiliate links**:
+Future releases focus on reading personalization, lightweight opt-in sharing, and low-resource flexibility—while keeping self-hosting **100% free forever**, with **zero ads, zero tracking, and zero affiliate links**:
 
-- **`v1.1.0` — Migration & Mobile Capture:** Goodreads/StoryGraph CSV bulk import & export, full JSON backup restore, browser camera ISBN barcode scanning, and installable PWA support.
 - **`v1.2.0` — Personalization & Goals:** Annual reading goals, custom shelves/tags, lending tracker & quotes, cover picker / local cover upload, and voluntary Supporter badge + curated editorial reading themes.
 - **`v1.3.0` — Smart Shelf, 80/20 Sharing & Toggles:** Local-first "What to Read Next" picker (with optional BYOK / local Ollama), downloadable "Year in Books" share cards, optional read-only public shelves & private household/book-club views (no public social feed/moderation trap), and lightweight feature toggles for low-resource setups.
 - **`v2.0.0` (If Traction Justifies It):** Managed EU Cloud hosting, Calibre/KOReader importers, and an open-source native mobile barcode-scanner companion app.
@@ -130,15 +131,15 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the complete milestone breakdown.
 ├── .github/workflows/               # CI (agent_check.py, live PostgreSQL 16 & Docker smoke) + GHCR Docker releases
 ├── data/                            # Local SQLite database storage (ignored by Git)
 ├── docs/
-│   ├── PLAN.md                      # Phased roadmap and milestone tracker (v1.0.0 complete + post-v1.0.0 roadmap)
+│   ├── PLAN.md                      # Phased roadmap and milestone tracker (v1.1.0 complete + post-v1.1.0 roadmap)
 │   ├── LEGAL_GDPR.md                # Spain/EU GDPR, LOPDGDD, LSSI-CE & ePrivacy documentation
 │   └── guides/                      # Self-hosting, cloud deployment & historical milestone guides
-├── frontend/                        # React 19 + Vite + TypeScript + Tailwind web UI & Nginx container
+├── frontend/                        # React 19 + Vite + TypeScript + Tailwind PWA web UI & Nginx container
 ├── scripts/                         # Standalone maintenance scripts (e.g., normalize_catalog.py)
 ├── skills/                          # Modular agent skills and automated verification gate
 ├── src/
 │   ├── api/                         # FastAPI app, auth/JWT/PKCE, cloud config, schemas, security middleware & routes
-│   ├── core/                        # Domain models, analytics, community consensus, normalizers, providers, validators & ISBN utils
+│   ├── core/                        # Domain models, analytics, CSV/JSON migration, community consensus, normalizers, providers, validators & ISBN utils
 │   └── infrastructure/              # Open Library, Google Books & OAuth clients, DB factory & SQLite/PostgreSQL repositories
 └── tests/                           # Python unit and integration test suite (pytest)
 ```

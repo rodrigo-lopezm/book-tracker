@@ -56,6 +56,7 @@ from src.core.consensus import compute_community_suggestions
 from src.core.csv_migration import (
     ParsedCsvBookRow,
     build_existing_lookup,
+    build_title_only_key,
     export_books_to_csv,
     match_existing_record,
     parse_books_csv,
@@ -378,7 +379,9 @@ def preview_csv_import(
 
     by_isbn, by_match_key = build_existing_lookup(repository.list_user_books(user_id))
     seen_isbns: set[str] = set()
-    seen_match_keys: set[str] = set()
+    seen_all_match_keys: set[str] = set()
+    seen_isbnless_match_keys: set[str] = set()
+    seen_title_only_keys: set[str] = set()
     duplicate_count = 0
     missing_isbn_count = 0
     sample_rows: list[CsvImportPreviewRow] = []
@@ -387,17 +390,32 @@ def preview_csv_import(
         if row.isbn is None:
             missing_isbn_count += 1
         existing = match_existing_record(row, by_isbn, by_match_key)
-        in_csv_duplicate = (row.isbn is not None and row.isbn in seen_isbns) or (
-            bool(row.match_key) and row.match_key in seen_match_keys
+        title_key = (
+            build_title_only_key(row.title)
+            if row.isbn is None and not row.match_key and not row.authors
+            else ""
         )
+        if row.isbn is not None:
+            in_csv_duplicate = row.isbn in seen_isbns or (
+                bool(row.match_key) and row.match_key in seen_isbnless_match_keys
+            )
+        elif row.match_key:
+            in_csv_duplicate = row.match_key in seen_all_match_keys
+        else:
+            in_csv_duplicate = bool(title_key) and title_key in seen_title_only_keys
         is_duplicate = existing is not None or in_csv_duplicate
         if is_duplicate:
             duplicate_count += 1
         else:
             if row.isbn is not None:
                 seen_isbns.add(row.isbn)
-            if row.match_key:
-                seen_match_keys.add(row.match_key)
+                if row.match_key:
+                    seen_all_match_keys.add(row.match_key)
+            elif row.match_key:
+                seen_all_match_keys.add(row.match_key)
+                seen_isbnless_match_keys.add(row.match_key)
+            elif title_key:
+                seen_title_only_keys.add(title_key)
 
         if len(sample_rows) < MAX_CSV_PREVIEW_SAMPLES:
             sample_rows.append(
@@ -515,22 +533,21 @@ def import_csv_books(
             remaining_slots -= 1
 
         cached_book = repository.get_book_by_isbn(row.isbn) if row.isbn is not None else None
-        cloud_override_patch: dict[str, object] = {}
+        edition_override_patch: dict[str, object] = {}
         if cached_book is not None:
             book_id = repository.save_book(cached_book)
-            if cloud_config.official_cloud_mode:
-                cloud_override_patch = _build_missing_edition_patch(
-                    cached_book,
-                    book_format=row.book_format,
-                    language=row.language,
-                    page_count=row.page_count,
-                    duration_minutes=row.duration_minutes,
-                    publisher=row.publisher,
-                    publish_date=row.publish_date,
-                    cover_url=row.cover_url,
-                    literary_form=row.literary_form,
-                    genres=row.genres,
-                )
+            edition_override_patch = _build_missing_edition_patch(
+                cached_book,
+                book_format=row.book_format,
+                language=row.language,
+                page_count=row.page_count,
+                duration_minutes=row.duration_minutes,
+                publisher=row.publisher,
+                publish_date=row.publish_date,
+                cover_url=row.cover_url,
+                literary_form=row.literary_form,
+                genres=row.genres,
+            )
         else:
             book_isbn = None if isolate_new_isbn else row.isbn
             created_by_user_id = user_id if book_isbn is None else None
@@ -564,12 +581,12 @@ def import_csv_books(
             notes=row.notes,
             read_date=row.read_date,
         )
-        if cloud_override_patch:
+        if edition_override_patch:
             saved = repository.patch_book_edition_by_record_id(
                 user_id=user_id,
                 record_id=record_id,
                 isolate_user_override=True,
-                **cloud_override_patch,  # type: ignore[arg-type]
+                **edition_override_patch,  # type: ignore[arg-type]
             )
         else:
             saved = repository.get_user_book_by_id(user_id, record_id)
@@ -585,7 +602,14 @@ def import_csv_books(
         if row.isbn:
             by_isbn.setdefault(row.isbn, saved)
         if row.match_key:
-            by_match_key.setdefault(row.match_key, saved)
+            if saved.book.isbn is None:
+                by_match_key[row.match_key] = saved
+            else:
+                by_match_key.setdefault(row.match_key, saved)
+        elif saved.book.isbn is None and not row.authors:
+            title_key = build_title_only_key(row.title)
+            if title_key:
+                by_match_key.setdefault(title_key, saved)
         if _needs_metadata_enrichment(saved.book):
             enrichable_record_ids.append(record_id)
 
@@ -621,7 +645,12 @@ def enrich_csv_books(
     unique_record_ids = list(dict.fromkeys(payload.record_ids))
     for record_id in unique_record_ids:
         record = repository.get_user_book_by_id(user_id, record_id)
-        if record is None or record.book.isbn is None or not validate_isbn(record.book.isbn):
+        if (
+            record is None
+            or record.book.isbn is None
+            or not validate_isbn(record.book.isbn)
+            or not _needs_metadata_enrichment(record.book)
+        ):
             continue
         canonical_isbn = to_isbn13(record.book.isbn)
         try:
@@ -630,6 +659,12 @@ def enrich_csv_books(
             provider_unavailable = True
             provider_error = str(exc)
             break
+        except HTTPException:
+            # Treat upstream mismatched-ISBN responses (502) as a miss for this item
+            # so one dirty provider entry never aborts the rest of the batch.
+            processed_count += 1
+            not_found_count += 1
+            continue
         processed_count += 1
         if fetched is None:
             not_found_count += 1
@@ -722,7 +757,6 @@ def _restore_sessions_for_record(
     user_id: str,
     record_id: int,
     *,
-    target_status: str,
     sessions: Sequence[ParsedBackupSession],
 ) -> tuple[int, int]:
     if not sessions:
@@ -733,31 +767,33 @@ def _restore_sessions_for_record(
         if existing_result is not None
         else set()
     )
-    restored = 0
+    to_insert: list[dict[str, object]] = []
     skipped = 0
     for session in sessions:
         key = session_dedup_key(session)
         if key in existing_keys:
             skipped += 1
             continue
-        created = repository.add_reading_session(
-            user_id,
-            record_id,
-            session_date=session.session_date,
-            pages_read=session.pages_read,
-            current_page=session.current_page,
-            duration_minutes=session.duration_minutes,
-            current_chapter=session.current_chapter,
-            notes=session.notes,
+        existing_keys.add(key)
+        to_insert.append(
+            {
+                "session_date": session.session_date,
+                "pages_read": session.pages_read,
+                "current_page": session.current_page,
+                "duration_minutes": session.duration_minutes,
+                "current_chapter": session.current_chapter,
+                "notes": session.notes,
+            }
         )
-        if created is not None:
-            existing_keys.add(key)
-            restored += 1
-        else:
-            skipped += 1
-    if restored > 0 and target_status == "to_read":
-        repository.patch_user_book_by_id(user_id, record_id, status="to_read")
-    return restored, skipped
+    if not to_insert:
+        return 0, skipped
+    restored = repository.add_reading_sessions_bulk(
+        user_id,
+        record_id,
+        to_insert,
+        promote_to_read=False,
+    )
+    return restored, skipped + (len(to_insert) - restored)
 
 
 @router.post("/import/json/preview", response_model=JsonBackupPreviewResponse)
@@ -777,16 +813,30 @@ def preview_json_backup(
 
     by_isbn, by_match_key = build_existing_lookup(repository.list_user_books(user_id))
     seen_isbns: set[str] = set()
-    seen_match_keys: set[str] = set()
+    seen_all_match_keys: set[str] = set()
+    seen_isbnless_match_keys: set[str] = set()
+    seen_title_only_keys: set[str] = set()
     duplicate_count = 0
     ready_to_import = 0
     sample_entries: list[JsonBackupPreviewEntry] = []
 
     for entry in parsed.entries:
+        title_key = (
+            build_title_only_key(entry.title)
+            if entry.isbn is None and not entry.match_key and not entry.authors
+            else ""
+        )
+        if entry.isbn is not None:
+            in_backup_duplicate = entry.isbn in seen_isbns or (
+                bool(entry.match_key) and entry.match_key in seen_isbnless_match_keys
+            )
+        elif entry.match_key:
+            in_backup_duplicate = entry.match_key in seen_all_match_keys
+        else:
+            in_backup_duplicate = bool(title_key) and title_key in seen_title_only_keys
         is_duplicate = (
             match_existing_backup_entry(entry, by_isbn, by_match_key) is not None
-            or (entry.isbn is not None and entry.isbn in seen_isbns)
-            or (bool(entry.match_key) and entry.match_key in seen_match_keys)
+            or in_backup_duplicate
         )
         if is_duplicate:
             duplicate_count += 1
@@ -794,8 +844,13 @@ def preview_json_backup(
             ready_to_import += 1
             if entry.isbn is not None:
                 seen_isbns.add(entry.isbn)
-            if entry.match_key:
-                seen_match_keys.add(entry.match_key)
+                if entry.match_key:
+                    seen_all_match_keys.add(entry.match_key)
+            elif entry.match_key:
+                seen_all_match_keys.add(entry.match_key)
+                seen_isbnless_match_keys.add(entry.match_key)
+            elif title_key:
+                seen_title_only_keys.add(title_key)
 
         if len(sample_entries) < MAX_CSV_PREVIEW_SAMPLES:
             sample_entries.append(
@@ -885,7 +940,6 @@ def restore_json_backup(
 
         existing = match_existing_backup_entry(entry, by_isbn, by_match_key)
         if existing is not None:
-            effective_status = existing.status
             if payload.update_existing:
                 patch_fields = _compute_non_destructive_user_book_patch(existing, entry)
                 book_updated = False
@@ -897,7 +951,6 @@ def restore_json_backup(
                     )
                     if updated is not None:
                         book_updated = True
-                        effective_status = updated.status
                         for key, value in list(by_isbn.items()):
                             if value is existing:
                                 by_isbn[key] = updated
@@ -915,7 +968,9 @@ def restore_json_backup(
                             **override_patch,  # type: ignore[arg-type]
                         )
                         if overridden is not None:
-                            overrides_restored_count += 1
+                            book_updated = True
+                            if overridden.has_user_override:
+                                overrides_restored_count += 1
                             for key, value in list(by_isbn.items()):
                                 if value is existing:
                                     by_isbn[key] = overridden
@@ -934,7 +989,6 @@ def restore_json_backup(
                 repository,
                 user_id,
                 existing.id,
-                target_status=effective_status,
                 sessions=entry.sessions,
             )
             sessions_restored_count += restored
@@ -952,13 +1006,12 @@ def restore_json_backup(
         isolate_override = False
         if cached_book is not None:
             book_id = repository.save_book(cached_book)
-            if entry.has_user_override or cloud_config.official_cloud_mode:
-                isolate_override = True
-                edition_patch = _build_backup_override_patch(
-                    cached_book,
-                    entry,
-                    force_all_non_null=entry.has_user_override,
-                )
+            isolate_override = True
+            edition_patch = _build_backup_override_patch(
+                cached_book,
+                entry,
+                force_all_non_null=entry.has_user_override,
+            )
         else:
             book_isbn = None if isolate_new_isbn else entry.isbn
             created_by = user_id if (isolate_new_isbn or book_isbn is None) else None
@@ -983,13 +1036,6 @@ def restore_json_backup(
                 preserve_explicit_broad=True,
             )
             book_id = repository.save_book(normalized_book)
-            if entry.has_user_override:
-                isolate_override = True
-                edition_patch = _build_backup_override_patch(
-                    normalized_book,
-                    entry,
-                    force_all_non_null=True,
-                )
 
         record_id = repository.save_user_book(
             user_id=user_id,
@@ -1000,27 +1046,28 @@ def restore_json_backup(
             notes=entry.notes,
             read_date=entry.read_date,
         )
+        saved: UserBook | None = None
         if edition_patch:
-            repository.patch_book_edition_by_record_id(
+            saved = repository.patch_book_edition_by_record_id(
                 user_id=user_id,
                 record_id=record_id,
                 isolate_user_override=isolate_override,
                 **edition_patch,  # type: ignore[arg-type]
             )
-            if entry.has_user_override:
+            if saved is not None and saved.has_user_override:
                 overrides_restored_count += 1
 
         restored, skipped = _restore_sessions_for_record(
             repository,
             user_id,
             record_id,
-            target_status=entry.status,
             sessions=entry.sessions,
         )
         sessions_restored_count += restored
         sessions_skipped_count += skipped
 
-        saved = repository.get_user_book_by_id(user_id, record_id)
+        if saved is None:
+            saved = repository.get_user_book_by_id(user_id, record_id)
         if saved is None:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1033,7 +1080,14 @@ def restore_json_backup(
         if entry.isbn:
             by_isbn.setdefault(entry.isbn, saved)
         if entry.match_key:
-            by_match_key.setdefault(entry.match_key, saved)
+            if saved.book.isbn is None:
+                by_match_key[entry.match_key] = saved
+            else:
+                by_match_key.setdefault(entry.match_key, saved)
+        elif saved.book.isbn is None and not entry.authors:
+            title_key = build_title_only_key(entry.title)
+            if title_key:
+                by_match_key.setdefault(title_key, saved)
 
     if dropped_warnings > 0:
         warnings.append(f"...and {dropped_warnings} additional warning(s) omitted.")

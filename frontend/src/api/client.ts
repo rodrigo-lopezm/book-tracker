@@ -37,6 +37,8 @@ import type {
   ReadingSessionsListResponse,
   TrackBookRequest,
   UpdateUserBookRequest,
+  UpdateApplyResponse,
+  UpdateStatusResponse,
   UserBookResponse,
   UserDataExportResponse,
   WorkRankingResponse,
@@ -619,6 +621,27 @@ export class BookTrackerApiClient {
     });
     return this.request<AnalyticsAdvancedResponse>(`/api/analytics/advanced${query}`, {
       method: "GET",
+      signal,
+    });
+  }
+
+  getUpdateStatus(signal?: AbortSignal): Promise<UpdateStatusResponse> {
+    return this.request<UpdateStatusResponse>("/api/system/updates", {
+      method: "GET",
+      signal,
+    });
+  }
+
+  checkForUpdates(signal?: AbortSignal): Promise<UpdateStatusResponse> {
+    return this.request<UpdateStatusResponse>("/api/system/updates/check", {
+      method: "POST",
+      signal,
+    });
+  }
+
+  triggerServerUpdate(signal?: AbortSignal): Promise<UpdateApplyResponse> {
+    return this.request<UpdateApplyResponse>("/api/system/updates/apply", {
+      method: "POST",
       signal,
     });
   }

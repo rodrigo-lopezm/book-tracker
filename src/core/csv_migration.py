@@ -64,9 +64,15 @@ EXPORT_CSV_HEADERS: tuple[str, ...] = (
 
 _EXCEL_FORMULA_RE = re.compile(r'^\s*=\s*"(.*)"\s*$', re.DOTALL)
 _BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
-_SIMPLE_HTML_TAG_RE = re.compile(r"</?[a-zA-Z][a-zA-Z0-9]*(?:\s+[^<>]*)?/?>")
+_SIMPLE_HTML_TAG_RE = re.compile(r"</?[a-zA-Z][a-zA-Z0-9]*(?:\s[^<>]*)?/?>")
 _DATE_TOKEN_RE = re.compile(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}[-/.]\d{1,2}|\d{4}")
-_DANGEROUS_CSV_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_DANGEROUS_CSV_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+_FORMULA_TRIGGER_CHARS = ("=", "+", "-", "@")
+MAX_TITLE_LENGTH = 500
+MAX_PUBLISHER_LENGTH = 300
+MAX_AUTHORS_COUNT = 50
+MAX_AUTHOR_NAME_LENGTH = 200
+_TITLE_ONLY_PREFIX = "title_only:"
 
 _STATUS_MAP: dict[str, ReadingStatus] = {
     "read": "completed",
@@ -236,7 +242,12 @@ def _parse_authors(row: Sequence[str], header_index: Mapping[str, int]) -> tuple
     if additional:
         raw_authors.extend(part.strip() for part in re.split(r"[;,]", additional) if part.strip())
 
-    return tuple(normalize_authors(raw_authors))
+    bounded = [
+        author[:MAX_AUTHOR_NAME_LENGTH]
+        for author in raw_authors[:MAX_AUTHORS_COUNT]
+        if isinstance(author, str) and author
+    ]
+    return tuple(normalize_authors(bounded))
 
 
 def _parse_int(raw: str) -> int | None:
@@ -267,12 +278,15 @@ def _parse_read_date(
     if not chunks:
         return None
     last_chunk = chunks[-1]
+    if last_chunk.rstrip().endswith("-"):
+        # StoryGraph open-ended reading interval (e.g., "2024/01/01-"): started but not finished.
+        return None
     tokens = _DATE_TOKEN_RE.findall(last_chunk)
     candidate = tokens[-1] if tokens else last_chunk
     try:
         return validate_read_date(candidate)
     except ValueError:
-        warnings.append(f"Unparseable read date '{dates_read}'; ignored.")
+        warnings.append(f"Unparseable read date '{dates_read[:80]}'; ignored.")
         return None
 
 
@@ -474,6 +488,7 @@ def parse_books_csv(csv_text: str) -> ParsedCsvResult:
         raise ValueError(f"CSV file exceeds maximum size of {MAX_CSV_BYTES:,} bytes.")
 
     cleaned_text = csv_text[1:] if csv_text.startswith("\ufeff") else csv_text
+    cleaned_text = cleaned_text.replace("\x00", "")
     if not cleaned_text.strip():
         raise ValueError("CSV file is empty.")
 
@@ -518,6 +533,15 @@ def parse_books_csv(csv_text: str) -> ParsedCsvResult:
                     CsvRowIssue(row_number=row_number, title=None, reason="Missing title.")
                 )
                 continue
+            if len(raw_title) > MAX_TITLE_LENGTH:
+                invalid_rows.append(
+                    CsvRowIssue(
+                        row_number=row_number,
+                        title=raw_title[:80],
+                        reason=f"Title exceeds {MAX_TITLE_LENGTH} characters.",
+                    )
+                )
+                continue
 
             title = normalize_title(raw_title)
             warnings: list[str] = []
@@ -549,7 +573,11 @@ def parse_books_csv(csv_text: str) -> ParsedCsvResult:
                 ("my review", "review", "notes", "private notes"),
             )
             notes = _clean_notes(raw_notes, warnings)
-            publisher = normalize_publisher(_first_non_empty(values, header_index, ("publisher",)))
+            raw_publisher = _first_non_empty(values, header_index, ("publisher",))
+            if raw_publisher and len(raw_publisher) > MAX_PUBLISHER_LENGTH:
+                raw_publisher = raw_publisher[:MAX_PUBLISHER_LENGTH].rstrip()
+                warnings.append(f"Publisher truncated to {MAX_PUBLISHER_LENGTH} characters.")
+            publisher = normalize_publisher(raw_publisher)
             publish_date = normalize_publish_date(
                 _first_non_empty(
                     values,
@@ -621,6 +649,14 @@ def parse_books_csv(csv_text: str) -> ParsedCsvResult:
     )
 
 
+def build_title_only_key(title: str | None) -> str:
+    clean_title = normalize_title(title)
+    if clean_title == "Unknown title":
+        return ""
+    normalized = re.sub(r"[^a-z0-9]+", " ", clean_title.casefold()).strip()
+    return f"{_TITLE_ONLY_PREFIX}{normalized}" if normalized else ""
+
+
 def build_existing_lookup(
     records: Sequence[UserBook],
 ) -> tuple[dict[str, UserBook], dict[str, UserBook]]:
@@ -636,8 +672,17 @@ def build_existing_lookup(
             if isbn_key and isbn_key not in by_isbn:
                 by_isbn[isbn_key] = record
         match_key = build_work_match_key(record.book.title, record.book.authors)
-        if match_key and match_key not in by_match_key:
-            by_match_key[match_key] = record
+        if match_key:
+            # Prefer indexing ISBN-less records under match_key so fallback matching
+            # finds private manual books even when another ISBN edition exists.
+            if record.book.isbn is None:
+                by_match_key[match_key] = record
+            else:
+                by_match_key.setdefault(match_key, record)
+        elif record.book.isbn is None and not record.book.authors:
+            title_key = build_title_only_key(record.book.title)
+            if title_key and title_key not in by_match_key:
+                by_match_key[title_key] = record
     return by_isbn, by_match_key
 
 
@@ -650,13 +695,30 @@ def match_existing_record(
         isbn_key = to_isbn13(row.isbn) if validate_isbn(row.isbn) else clean_isbn(row.isbn)
         if isbn_key and isbn_key in by_isbn:
             return by_isbn[isbn_key]
+        # Never collide two distinct ISBN editions of the same work via match_key;
+        # only fall back when the existing tracked record has no ISBN (e.g. Cloud Mode).
+        if row.match_key:
+            candidate = by_match_key.get(row.match_key)
+            if candidate is not None and candidate.book.isbn is None:
+                return candidate
+        return None
     if row.match_key:
         return by_match_key.get(row.match_key)
+    if not row.authors:
+        title_key = build_title_only_key(row.title)
+        if title_key:
+            candidate = by_match_key.get(title_key)
+            if candidate is not None and candidate.book.isbn is None and not candidate.book.authors:
+                return candidate
     return None
 
 
 def sanitize_csv_cell(value: str) -> str:
-    if value and value[0] in _DANGEROUS_CSV_PREFIXES:
+    if not value:
+        return value
+    if value[0] in _DANGEROUS_CSV_PREFIXES or value.lstrip(" \t\r\n").startswith(
+        _FORMULA_TRIGGER_CHARS
+    ):
         return f"'{value}"
     return value
 

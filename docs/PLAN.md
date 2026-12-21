@@ -97,20 +97,22 @@ This document merges the original milestones from `context.md` with the long-ter
 
 ---
 
-## Post-`v1.0.0` Roadmap (Planned Future Releases)
+## Milestone 10 (`v1.1.0`): Library Migration, Restore & Mobile Capture (Completed)
+**Goal:** Eliminate switching friction from Goodreads/StoryGraph and make cataloging physical bookshelves effortless from a phone browser.
+- [x] **10.1 — Goodreads / StoryGraph CSV Bulk Import & CSV Export:** Guided CSV upload with preview, auto-detected Goodreads/StoryGraph/Leafline/generic column mapping, duplicate detection with optional non-destructive updates, batched rate-limit-friendly ISBN metadata enrichment (with Cloud Mode isolation/overrides and graceful quota caps), manual fallback for ISBN-less rows, and formula-safe Goodreads-superset CSV library export (`GET /api/books/export/csv`, `POST /api/books/import/csv/preview`, `POST /api/books/import/csv`, `POST /api/books/import/csv/enrich`).
+- [x] **10.2 — Full JSON Backup Restore:** Import/restore a previously exported Leafline JSON archive (books, sessions, notes, ratings, and overrides) with non-destructive merge by default, optional duplicate updates, chronological idempotent session deduplication via transactional bulk inserts (`add_reading_sessions_bulk`), Cloud Mode isolation/quotas, and a **Restore JSON** tab in `ImportExportModal` (`POST /api/books/import/json/preview`, `POST /api/books/import/json`).
+- [x] **10.3 — Browser ISBN Barcode Scanner:** Lightweight on-device camera barcode scanner directly inside `AddBookModal` using native `BarcodeDetector` with lazy-loaded `@zxing/browser` fallback, clear `HTTPS` / `localhost` guidance + photo-capture fallback for plain-HTTP LAN deployments, and a persistent **bulk-scan queue** with a dismissible Library reminder banner (cleared automatically on sign-out/erasure).
+- [x] **10.4 — Installable PWA Support, Toggleable Updates, UI Declutter & Milestone 10 Completion Audit:** Web app manifest (`manifest.webmanifest`), anti-aliased PNG icons generated from the Leafline bookmark SVG (`180x180`, `192x192`, `512x512`, maskable `512x512`), minimal static-shell-only service worker (`sw.js` keeping `/api/` and `/health` strictly network-only with offline-safe `Response.error()` fallback and `SKIP_WAITING` one-click reload), production `Permissions-Policy`/`CSP`/`no-cache`/body-size headers across Nginx/Vercel/Netlify, subtle opt-in **"Install app"** prompt + cleaner `AppShell` sidebar/top bar, toggleable **"Update available"** notifications (`GET/POST /api/system/updates*`, `UpdateModal` switch + `UPDATE_CHECK_ENABLED` server toggle + optional admin-gated `UPDATE_WEBHOOK_URL` for Watchtower/Portainer one-click updates), and Milestone 10 completion audit remediations (multi-edition same-work duplicate matching & authorless ISBN-less dedup, React 19 `setState` bulk-scan closure fix, pre-auth `MaxBodySizeMiddleware` + Nginx `20m`/`180s`, ReDoS & null-byte/field-cap hardening, transactional bulk session restore, `enrich_csv_books` resilience, and full documentation sync).
+
+---
+
+## Post-`v1.1.0` Roadmap (Planned Future Releases)
 
 > **Guiding Principles & Explicit Non-Goals:**
 > - **100% Free Self-Hosted Core Forever:** No paywalled features, no "SSO/auth tax", no ads, no tracking/telemetry scripts.
 > - **No Affiliate Links:** Skipped permanently to keep the UI clean and preserve self-hoster trust.
 > - **80/20 Sharing Over Public Social Media:** Focus on lightweight, zero-moderation sharing (Reading Wrapped cards, opt-in read-only shelves, private household/book-club views) instead of public social feeds, comments, or DMs.
 > - **Already Supported Today:** Self-hosters can already host their database on an external cloud PostgreSQL provider (Neon, Supabase, Aiven, or a remote VPS) by setting `DATABASE_URL="postgresql://..."` in `.env` (see [`docs/guides/self-hosting.md`](guides/self-hosting.md)).
-
-### Milestone 10 (`v1.1.0`): Library Migration, Restore & Mobile Capture (Planned)
-**Goal:** Eliminate switching friction from Goodreads/StoryGraph and make cataloging physical bookshelves effortless from a phone browser.
-- [x] **10.1 — Goodreads / StoryGraph CSV Bulk Import & CSV Export:** Guided CSV upload with preview, auto-detected Goodreads/StoryGraph/Leafline/generic column mapping, duplicate detection with optional non-destructive updates, batched rate-limit-friendly ISBN metadata enrichment (with Cloud Mode isolation/overrides and graceful quota caps), manual fallback for ISBN-less rows, and formula-safe Goodreads-superset CSV library export (`GET /api/books/export/csv`, `POST /api/books/import/csv/preview`, `POST /api/books/import/csv`, `POST /api/books/import/csv/enrich`).
-- [x] **10.2 — Full JSON Backup Restore:** Import/restore a previously exported Leafline JSON archive (books, sessions, notes, ratings, and overrides) with non-destructive merge by default, optional duplicate updates, chronological idempotent session deduplication, Cloud Mode isolation/quotas, and a **Restore JSON** tab in `ImportExportModal` (`POST /api/books/import/json/preview`, `POST /api/books/import/json`).
-- [x] **10.3 — Browser ISBN Barcode Scanner:** Lightweight camera barcode scanner directly inside `AddBookModal` using native `BarcodeDetector` with lazy-loaded `@zxing/browser` fallback, clear `HTTPS` / `localhost` guidance + photo-capture fallback for plain-HTTP LAN deployments, and a persistent **bulk-scan queue** with a dismissible Library reminder banner.
-- [ ] **10.4 — Installable PWA Support:** Web app manifest and icons generated from the Leafline bookmark SVG so mobile users can add Leafline to their home screen like a lightweight native app.
 
 ### Milestone 11 (`v1.2.0`): Personalization, Goals & Voluntary Supporter Perks (Planned)
 **Goal:** Deepen everyday reading delight and introduce goodwill-based cosmetic supporter perks without locking core functionality.

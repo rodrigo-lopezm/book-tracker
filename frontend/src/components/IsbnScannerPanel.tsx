@@ -6,12 +6,14 @@ import {
   isLiveCameraSupported,
   startLiveIsbnScanner,
 } from "../utils/barcode";
+import { type EnqueueScanReason, MAX_SCAN_QUEUE_SIZE } from "../utils/scanQueue";
 
 export type ScannerMode = "single" | "bulk";
 
 export interface BulkScanOutcome {
   added: boolean;
   queueCount: number;
+  reason?: EnqueueScanReason;
 }
 
 export interface IsbnScannerPanelProps {
@@ -54,12 +56,25 @@ export function IsbnScannerPanel({
   const onBulkScanRef = useRef(onBulkScan);
   const lastDetectedRef = useRef<{ isbn: string; at: number } | null>(null);
   const handledSingleRef = useRef(false);
+  const openRef = useRef(open);
+  const photoDecodeGenRef = useRef(0);
 
+  openRef.current = open;
   modeRef.current = scanMode;
   onSingleScanRef.current = onSingleScan;
   onBulkScanRef.current = onBulkScan;
 
   const support = cameraSupportCheck();
+
+  const formatBulkFeedback = (isbn: string, outcome: BulkScanOutcome): string => {
+    if (outcome.added) {
+      return `Added ${isbn} (${outcome.queueCount} in queue)`;
+    }
+    if (outcome.reason === "full") {
+      return `Scan queue is full (${MAX_SCAN_QUEUE_SIZE} books max).`;
+    }
+    return `Already in queue: ${isbn}`;
+  };
 
   const handleDetectedIsbn = (isbn: string) => {
     setPhotoError(null);
@@ -80,15 +95,13 @@ export function IsbnScannerPanel({
     lastDetectedRef.current = { isbn, at: now };
 
     const outcome = onBulkScanRef.current(isbn);
-    if (outcome.added) {
-      setStatusMessage(`Added ${isbn} (${outcome.queueCount} in queue)`);
-    } else {
-      setStatusMessage(`Already in queue: ${isbn}`);
-    }
+    setStatusMessage(formatBulkFeedback(isbn, outcome));
   };
 
   useEffect(() => {
+    openRef.current = open;
     if (!open) {
+      photoDecodeGenRef.current += 1;
       return;
     }
     handledSingleRef.current = false;
@@ -121,16 +134,28 @@ export function IsbnScannerPanel({
           setEngine(activeEngine);
         }
       },
-    }).then((cleanup) => {
-      if (cancelled) {
-        cleanup();
-      } else {
-        stopScanner = cleanup;
-      }
-    });
+    })
+      .then((cleanup) => {
+        if (cancelled) {
+          cleanup();
+        } else {
+          stopScanner = cleanup;
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setCameraError(
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : "Could not start the barcode scanner.",
+          );
+        }
+      });
 
     return () => {
       cancelled = true;
+      openRef.current = false;
+      photoDecodeGenRef.current += 1;
       if (stopScanner) {
         stopScanner();
         stopScanner = null;
@@ -146,36 +171,41 @@ export function IsbnScannerPanel({
     if (!file) {
       return;
     }
+    const generation = ++photoDecodeGenRef.current;
     setPhotoError(null);
     setStatusMessage(null);
     setDecodingPhoto(true);
     try {
       const isbn = await imageDecoderImpl(file);
+      if (!openRef.current || photoDecodeGenRef.current !== generation) {
+        return;
+      }
       if (!isbn) {
         setPhotoError(
           "No valid ISBN-13 barcode (starting with 978 or 979) was detected in that photo. Try sharper lighting and hold the camera steady.",
         );
         return;
       }
-      if (scanMode === "single") {
+      if (modeRef.current === "single") {
         handledSingleRef.current = true;
         onSingleScanRef.current(isbn);
       } else {
         const outcome = onBulkScanRef.current(isbn);
-        if (outcome.added) {
-          setStatusMessage(`Added ${isbn} (${outcome.queueCount} in queue)`);
-        } else {
-          setStatusMessage(`Already in queue: ${isbn}`);
-        }
+        setStatusMessage(formatBulkFeedback(isbn, outcome));
       }
     } catch (err) {
+      if (!openRef.current || photoDecodeGenRef.current !== generation) {
+        return;
+      }
       setPhotoError(
         err instanceof Error && err.message.trim()
           ? err.message
           : "Could not decode a barcode from that image.",
       );
     } finally {
-      setDecodingPhoto(false);
+      if (openRef.current && photoDecodeGenRef.current === generation) {
+        setDecodingPhoto(false);
+      }
       if (photoInputRef.current) {
         photoInputRef.current.value = "";
       }

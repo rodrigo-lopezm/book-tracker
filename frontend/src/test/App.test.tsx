@@ -79,9 +79,10 @@ describe("App foundation shell", () => {
     expect(await screen.findByTestId("book-cover-grid")).toBeInTheDocument();
     expect(screen.getByText("Piranesi")).toBeInTheDocument();
     expect(screen.getByText("Susanna Clarke")).toBeInTheDocument();
-    expect(screen.getByText("API connected")).toBeInTheDocument();
+    expect(screen.queryByText("API connected")).not.toBeInTheDocument();
+    expect(screen.queryByText("API offline")).not.toBeInTheDocument();
     expect(screen.getByText("Hardcover · 245 pp.")).toBeInTheDocument();
-    expect(screen.getByText("1 book tracked")).toBeInTheDocument();
+    expect(screen.getByText("Showing 1–1 of 1")).toBeInTheDocument();
   });
 
   it("renders empty shelf state when backend is healthy with zero books", async () => {
@@ -108,7 +109,7 @@ describe("App foundation shell", () => {
     render(<App client={client} />);
 
     expect(await screen.findByText("No books on this shelf yet")).toBeInTheDocument();
-    expect(screen.getByText("0 books tracked")).toBeInTheDocument();
+    expect(screen.queryByText(/self-hosted fastapi backend/i)).not.toBeInTheDocument();
   });
 
   it("shows clear error banner when backend is unreachable and recovers on retry without latching self-hosted mode", async () => {

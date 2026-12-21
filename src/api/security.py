@@ -22,6 +22,9 @@ DEFAULT_CORS_ALLOWED_ORIGINS: tuple[str, ...] = (
 DEFAULT_RATE_LIMIT_READ = "120/minute"
 DEFAULT_RATE_LIMIT_WRITE = "30/minute"
 DEFAULT_TRUSTED_PROXY_HOPS = 1
+DEFAULT_MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB for standard API endpoints
+IMPORT_MAX_BODY_BYTES = 20 * 1024 * 1024  # 20 MiB for CSV/JSON migration endpoints
+IMPORT_BODY_PATH_PREFIX = "/api/books/import/"
 
 CORS_ALLOWED_METHODS: tuple[str, ...] = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 CORS_ALLOWED_HEADERS: tuple[str, ...] = ("Accept", "Authorization", "Content-Type")
@@ -381,3 +384,94 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_security_headers)
+
+
+class _BodyTooLargeError(Exception):
+    """Internal sentinel raised when an incoming HTTP body exceeds configured limits."""
+
+
+class MaxBodySizeMiddleware:
+    """Native ASGI middleware capping HTTP request body bytes before JSON parsing/buffering."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        default_max_bytes: int = DEFAULT_MAX_BODY_BYTES,
+        import_max_bytes: int = IMPORT_MAX_BODY_BYTES,
+    ) -> None:
+        self.app = app
+        self._default_max_bytes = default_max_bytes
+        self._import_max_bytes = import_max_bytes
+
+    def _limit_for_path(self, path: str) -> int:
+        if path.lower().startswith(IMPORT_BODY_PATH_PREFIX):
+            return self._import_max_bytes
+        return self._default_max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method = str(scope.get("method", "")).upper()
+        if method in {"GET", "HEAD", "OPTIONS"}:
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path", ""))
+        max_bytes = self._limit_for_path(path)
+
+        for header_name, header_value in scope.get("headers") or ():
+            if header_name.lower() == b"content-length":
+                try:
+                    declared_length = int(header_value.decode("ascii").strip())
+                except (UnicodeDecodeError, ValueError):
+                    declared_length = -1
+                if declared_length > max_bytes:
+                    response = JSONResponse(
+                        {
+                            "detail": (
+                                f"Request body exceeds maximum allowed size of "
+                                f"{max_bytes // (1024 * 1024)} MiB."
+                            )
+                        },
+                        status_code=413,
+                    )
+                    await response(scope, receive, send)
+                    return
+                break
+
+        received_bytes = 0
+        response_started = False
+
+        async def limited_receive() -> Message:
+            nonlocal received_bytes
+            message = await receive()
+            if message["type"] == "http.request":
+                body_chunk = message.get("body", b"")
+                received_bytes += len(body_chunk)
+                if received_bytes > max_bytes:
+                    raise _BodyTooLargeError()
+            return message
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except _BodyTooLargeError:
+            if not response_started:
+                response = JSONResponse(
+                    {
+                        "detail": (
+                            f"Request body exceeds maximum allowed size of "
+                            f"{max_bytes // (1024 * 1024)} MiB."
+                        )
+                    },
+                    status_code=413,
+                )
+                await response(scope, receive, send)

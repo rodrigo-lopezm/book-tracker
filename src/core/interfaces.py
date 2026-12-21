@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
 from types import TracebackType
-from typing import Final, Literal, Protocol, Self
+from typing import Any, Final, Literal, Protocol, Self
 
 from src.core.analytics import AnalyticsEntry, AnalyticsSession
 from src.core.models import (
@@ -246,6 +247,15 @@ class BookRepository(Protocol):
         current_chapter: str | None = None,
         notes: str | None = None,
     ) -> tuple[ReadingSession, UserBook] | None: ...
+
+    def add_reading_sessions_bulk(
+        self,
+        user_id: str,
+        record_id: int,
+        sessions: Sequence[Mapping[str, Any]],
+        *,
+        promote_to_read: bool = False,
+    ) -> int: ...
 
     def list_reading_sessions(
         self,

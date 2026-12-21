@@ -296,7 +296,7 @@ describe("Milestone 9.1 — OAuth Authentication & Account Linking UI", () => {
 
     expect(await screen.findByRole("heading", { name: /my library/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /manage account/i })).not.toBeInTheDocument();
-    expect(screen.getByText(/local library/i)).toBeInTheDocument();
+    expect(screen.queryByText(/self-hosted fastapi backend/i)).not.toBeInTheDocument();
   });
 
   it("supports local LAN registration, password change in AccountModal, and Support tab", async () => {
