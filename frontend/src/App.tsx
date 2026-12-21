@@ -38,6 +38,15 @@ import {
   countActiveFilters,
 } from "./utils/filters";
 import { SORT_FIELD_LABELS, formatRatingOutOfFive } from "./utils/formatters";
+import {
+  type QueuedScanItem,
+  enqueueScannedIsbn,
+  readScanQueue,
+  readScanQueueBannerDismissed,
+  removeScannedIsbn,
+  writeScanQueue,
+  writeScanQueueBannerDismissed,
+} from "./utils/scanQueue";
 
 export interface AppProps {
   client?: BookTrackerApiClient;
@@ -167,6 +176,10 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const [debouncedAuthor, setDebouncedAuthor] = useState("");
   const [addBookOpen, setAddBookOpen] = useState(false);
   const [addBookForSession, setAddBookForSession] = useState(false);
+  const [scanQueue, setScanQueue] = useState<QueuedScanItem[]>(readScanQueue);
+  const [scanQueueBannerDismissed, setScanQueueBannerDismissed] = useState<boolean>(
+    readScanQueueBannerDismissed,
+  );
   const [logSessionOpen, setLogSessionOpen] = useState(false);
   const [logSessionInitialBook, setLogSessionInitialBook] = useState<UserBookResponse | null>(null);
   const [sessionsRefreshKey, setSessionsRefreshKey] = useState(0);
@@ -827,6 +840,49 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     }
   }, []);
 
+  const handleEnqueueScan = useCallback((isbn: string) => {
+    let added = false;
+    let queueCount = 0;
+    setScanQueue((prev) => {
+      const next = enqueueScannedIsbn(prev, isbn);
+      added = next.added;
+      queueCount = next.items.length;
+      if (next.added) {
+        writeScanQueue(next.items);
+        writeScanQueueBannerDismissed(false);
+      }
+      return next.items;
+    });
+    if (added) {
+      setScanQueueBannerDismissed(false);
+    }
+    return { added, queueCount };
+  }, []);
+
+  const handleRemoveQueuedScan = useCallback((isbn: string) => {
+    setScanQueue((prev) => {
+      const next = removeScannedIsbn(prev, isbn);
+      writeScanQueue(next);
+      if (next.length === 0) {
+        writeScanQueueBannerDismissed(false);
+        setScanQueueBannerDismissed(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleClearScanQueue = useCallback(() => {
+    setScanQueue([]);
+    writeScanQueue([]);
+    setScanQueueBannerDismissed(false);
+    writeScanQueueBannerDismissed(false);
+  }, []);
+
+  const handleDismissScanBanner = useCallback(() => {
+    setScanQueueBannerDismissed(true);
+    writeScanQueueBannerDismissed(true);
+  }, []);
+
   const handleImportCompleted = useCallback(
     (summary: ImportExportSummary) => {
       setAnalyticsRefreshKey((prev) => prev + 1);
@@ -1121,6 +1177,46 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         </div>
       ) : (
         <div key={activeSection} className="flex flex-col gap-gutter-lg animate-panel-in">
+          {/* Dismissible Bulk-Scan Queue Reminder Banner */}
+          {scanQueue.length > 0 && !scanQueueBannerDismissed && (
+            <div
+              role="status"
+              className="rounded-md bg-light-surface-variant/80 dark:bg-dark-surface-variant/80 border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-sm"
+            >
+              <div className="flex items-center gap-gutter-sm min-w-0">
+                <span
+                  aria-hidden="true"
+                  className="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary shrink-0"
+                >
+                  qr_code_scanner
+                </span>
+                <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+                  You have <strong>{scanQueue.length}</strong> scanned{" "}
+                  {scanQueue.length === 1 ? "book" : "books"} waiting in your review queue.
+                </span>
+              </div>
+              <div className="flex items-center gap-gutter-xs shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setAddBookOpen(true)}
+                  className="px-gutter-md py-1 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 transition-opacity"
+                >
+                  Review queue
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss scanned queue reminder"
+                  onClick={handleDismissScanBanner}
+                  className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                    close
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Header & View Toolbar */}
           <section className="flex flex-col gap-gutter-md">
             <div className="flex flex-wrap items-end justify-between gap-gutter-md">
@@ -1454,6 +1550,10 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         contextNotice={
           addBookForSession ? "After adding this book, you'll return to Log Session." : null
         }
+        scanQueue={scanQueue}
+        onEnqueueScan={handleEnqueueScan}
+        onRemoveQueuedScan={handleRemoveQueuedScan}
+        onClearScanQueue={handleClearScanQueue}
         onClose={handleAddBookClose}
         onBookAdded={handleBookAdded}
       />
