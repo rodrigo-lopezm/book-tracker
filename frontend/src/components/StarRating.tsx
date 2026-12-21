@@ -91,7 +91,11 @@ export function StarRating({
           return (
             <span
               key={star}
-              className={`relative inline-flex items-center justify-center ${slotSizeClass}`}
+              className={`relative inline-flex items-center justify-center ${slotSizeClass} ${
+                interactive && hoverValue !== null && (hoverValue === halfVal || hoverValue === fullVal)
+                  ? "scale-110"
+                  : ""
+              } transition-transform duration-state-change`}
             >
               <span
                 aria-hidden="true"

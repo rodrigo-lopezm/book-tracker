@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { BookTrackerApiClient } from "../api/client";
+import { useAnimatedPresence, usePreservedValue } from "../hooks/useAnimatedPresence";
 import type {
   BookFormat,
   CommunityFieldSuggestionResponse,
@@ -108,7 +109,7 @@ const EDITION_INPUT_CLASSES =
   "w-full rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-1.5 font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-0 disabled:opacity-50";
 
 export function BookDetailDrawer({
-  book,
+  book: bookProp,
   client,
   cloudMode = false,
   escapeDisabled = false,
@@ -172,53 +173,56 @@ export function BookDetailDrawer({
     setEditionError(null);
   };
 
+  const { rendered, closing } = useAnimatedPresence(Boolean(bookProp), 140);
+  const activeBook = usePreservedValue(bookProp, rendered);
+
   useEffect(() => {
-    if (!book) {
+    if (!bookProp) {
       prevBookRef.current = null;
       return;
     }
     const prev = prevBookRef.current;
-    prevBookRef.current = book;
+    prevBookRef.current = bookProp;
 
-    if (!prev || prev.id !== book.id) {
-      setStatus(book.status);
-      setRating(book.rating);
-      setRereads(String(book.rereads));
-      setReadDate(book.read_date ?? "");
-      setNotes(book.notes ?? "");
+    if (!prev || prev.id !== bookProp.id) {
+      setStatus(bookProp.status);
+      setRating(bookProp.rating);
+      setRereads(String(bookProp.rereads));
+      setReadDate(bookProp.read_date ?? "");
+      setNotes(bookProp.notes ?? "");
       setSaving(false);
       setDeleting(false);
       setConfirmingDelete(false);
       setFormError(null);
       setEditingEdition(false);
       setSavingEdition(false);
-      resetEditionFields(book);
+      resetEditionFields(bookProp);
       return;
     }
 
     // Same record refreshed (e.g. after logging a session or applying a community suggestion):
     // sync only server-changed fields so unsaved local notes/edits are preserved.
-    if (book.status !== prev.status) {
-      setStatus(book.status);
+    if (bookProp.status !== prev.status) {
+      setStatus(bookProp.status);
     }
-    if (book.rating !== prev.rating) {
-      setRating(book.rating);
+    if (bookProp.rating !== prev.rating) {
+      setRating(bookProp.rating);
     }
-    if (book.rereads !== prev.rereads) {
-      setRereads(String(book.rereads));
+    if (bookProp.rereads !== prev.rereads) {
+      setRereads(String(bookProp.rereads));
     }
-    if (book.read_date !== prev.read_date) {
-      setReadDate(book.read_date ?? "");
+    if (bookProp.read_date !== prev.read_date) {
+      setReadDate(bookProp.read_date ?? "");
     }
-    if (book.notes !== prev.notes) {
-      setNotes(book.notes ?? "");
+    if (bookProp.notes !== prev.notes) {
+      setNotes(bookProp.notes ?? "");
     }
     if (!editingEdition) {
-      resetEditionFields(book);
+      resetEditionFields(bookProp);
     }
-  }, [book, editingEdition]);
+  }, [bookProp, editingEdition]);
 
-  const currentBookId = book?.id ?? null;
+  const currentBookId = bookProp?.id ?? null;
 
   useEffect(() => {
     if (currentBookId === null || !client) {
@@ -257,14 +261,14 @@ export function BookDetailDrawer({
     return () => controller.abort();
   }, [currentBookId, client, sessionsRefreshKey]);
 
-  const editionConsensusFingerprint = book
+  const editionConsensusFingerprint = bookProp
     ? [
-        book.book.format ?? "",
-        book.book.literary_form ?? "",
-        book.book.language ?? "",
-        book.book.page_count ?? "",
-        book.book.duration_minutes ?? "",
-        (book.book.genres ?? []).join("|"),
+        bookProp.book.format ?? "",
+        bookProp.book.literary_form ?? "",
+        bookProp.book.language ?? "",
+        bookProp.book.page_count ?? "",
+        bookProp.book.duration_minutes ?? "",
+        (bookProp.book.genres ?? []).join("|"),
       ].join("::")
     : "";
 
@@ -290,7 +294,7 @@ export function BookDetailDrawer({
   }, [currentBookId, client, cloudMode, editionConsensusFingerprint]);
 
   useEffect(() => {
-    if (!book || escapeDisabled) {
+    if (!bookProp || escapeDisabled) {
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -300,11 +304,13 @@ export function BookDetailDrawer({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [book, escapeDisabled, onClose, saving, savingEdition, deleting]);
+  }, [bookProp, escapeDisabled, onClose, saving, savingEdition, deleting]);
 
-  if (!book) {
+  if (!rendered || !activeBook) {
     return null;
   }
+
+  const book = activeBook;
 
   const recordId = book.id;
   const isBusy =
@@ -516,7 +522,7 @@ export function BookDetailDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end"
+      className={`fixed inset-0 z-40 flex justify-end ${closing ? "pointer-events-none" : ""}`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="detail-drawer-title"
@@ -525,15 +531,21 @@ export function BookDetailDrawer({
       <div
         aria-hidden="true"
         onClick={() => {
-          if (!isBusy) {
+          if (!isBusy && !closing) {
             onClose();
           }
         }}
-        className="fixed inset-0 bg-light-inverse-surface/45 dark:bg-black/65 transition-opacity duration-surface-enter"
+        className={`fixed inset-0 bg-light-inverse-surface/45 dark:bg-black/65 backdrop-blur-[2px] ${
+          closing ? "animate-backdrop-out" : "animate-backdrop-in"
+        }`}
       />
 
       {/* Drawer Panel */}
-      <aside className="relative z-10 w-full max-w-lg h-full overflow-y-auto bg-light-surface dark:bg-dark-surface border-l border-light-outline-variant dark:border-dark-outline-variant flex flex-col">
+      <aside
+        className={`relative z-10 w-full max-w-lg h-full overflow-y-auto bg-light-surface dark:bg-dark-surface border-l border-light-outline-variant dark:border-dark-outline-variant shadow-2xl flex flex-col ${
+          closing ? "animate-drawer-out" : "animate-drawer-in"
+        }`}
+      >
         {/* Sticky Drawer Header */}
         <div className="sticky top-0 z-10 bg-light-surface dark:bg-dark-surface border-b border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-sm">
           <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">

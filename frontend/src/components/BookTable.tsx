@@ -134,7 +134,7 @@ export function BookTable({
                       authors={item.book.authors}
                       coverUrl={item.book.cover_url}
                       variant="compact"
-                      className="w-8 h-12 rounded-sm shrink-0"
+                      className="w-8 h-12 rounded-sm shrink-0 group-hover:scale-[1.04] transition-transform duration-state-change"
                       imgClassName="object-cover border border-light-outline-variant dark:border-dark-outline-variant"
                     />
                     <div className="min-w-0">
@@ -216,7 +216,7 @@ export function BookTable({
                         type="button"
                         onClick={() => onLogSession(item)}
                         aria-label={`Log session for ${item.book.title}`}
-                        className="inline-flex items-center gap-0.5 px-gutter-sm py-1 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-sm transition-colors duration-state-change"
+                        className="inline-flex items-center gap-0.5 px-gutter-sm py-1 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary active:scale-95 font-label text-label-sm transition-all duration-state-change"
                       >
                         <span aria-hidden="true" className="material-symbols-outlined text-[14px]">
                           add
@@ -228,7 +228,7 @@ export function BookTable({
                       type="button"
                       onClick={() => onSelectBook(item)}
                       aria-label={`Open details for ${item.book.title}`}
-                      className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary hover:text-light-primary dark:hover:text-dark-primary font-label text-label-sm transition-colors duration-state-change"
+                      className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary hover:text-light-primary dark:hover:text-dark-primary active:scale-95 font-label text-label-sm transition-all duration-state-change"
                     >
                       <span>Details</span>
                     </button>

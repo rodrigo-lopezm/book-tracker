@@ -1,6 +1,6 @@
 [project]
 name = "book-tracker"
-version = "1.0.1"
+version = "1.0.2"
 description = "Personal open-source book tracker and reading analytics app"
 readme = "README.md"
 license = { text = "AGPL-3.0-or-later" }

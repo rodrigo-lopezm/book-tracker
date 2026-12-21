@@ -26,7 +26,7 @@ export function describeAuthError(code: string | null): string | null {
     case "oauth_denied":
       return "Sign-in was canceled before authorization completed.";
     case "invalid_state":
-      return "Your sign-in session expired or could not be verified. Please try again.";
+      return 'Your sign-in session expired or its cookie was blocked. If self-hosting over plain HTTP (not HTTPS), set COOKIE_SECURE="false" in .env, then try again.';
     case "oauth_failed":
       return "We could not complete sign-in with the identity provider. Please try again.";
     default:
@@ -177,7 +177,7 @@ export function AuthSignInView({
       </header>
 
       <main className="flex-1 flex items-center justify-center p-gutter-md md:p-gutter-xl">
-        <section className="w-full max-w-md rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl flex flex-col gap-gutter-lg">
+        <section className="w-full max-w-md rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl flex flex-col gap-gutter-lg shadow-sm animate-modal-in">
           <div className="flex flex-col gap-gutter-xs text-center">
             <span className="font-label text-label-sm uppercase tracking-wider text-light-primary dark:text-dark-primary">
               Personal Reading Archive
@@ -305,7 +305,7 @@ export function AuthSignInView({
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="mt-gutter-xs w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container font-label text-label-lg disabled:opacity-60 transition-colors duration-state-change"
+                    className="mt-gutter-xs w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container active:scale-[0.98] font-label text-label-lg disabled:opacity-60 transition-all duration-state-change"
                   >
                     <span>{submitting ? "Signing in..." : "Sign in"}</span>
                   </button>
@@ -417,7 +417,7 @@ export function AuthSignInView({
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="mt-gutter-xs w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container font-label text-label-lg disabled:opacity-60 transition-colors duration-state-change"
+                    className="mt-gutter-xs w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container active:scale-[0.98] font-label text-label-lg disabled:opacity-60 transition-all duration-state-change"
                   >
                     <span>{submitting ? "Creating account..." : "Create account"}</span>
                   </button>
@@ -444,7 +444,7 @@ export function AuthSignInView({
                   <a
                     key={provider}
                     href={getLoginUrl(provider)}
-                    className={`w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-md rounded-full font-label text-label-lg transition-colors duration-state-change ${
+                    className={`w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-md rounded-full font-label text-label-lg active:scale-[0.98] transition-all duration-state-change ${
                       localAuthEnabled
                         ? "bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary"
                         : "bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container"

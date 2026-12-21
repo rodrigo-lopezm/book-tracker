@@ -25,7 +25,7 @@ export function SupportView() {
 
       {/* Voluntary Donation Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
-        <div className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col justify-between gap-gutter-md">
+        <div className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary hover:-translate-y-0.5 hover:shadow-md p-gutter-lg flex flex-col justify-between gap-gutter-md transition-all duration-state-change">
           <div className="flex flex-col gap-gutter-sm">
             <div className="w-10 h-10 rounded-md bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary flex items-center justify-center">
               <span aria-hidden="true" className="material-symbols-outlined icon-filled text-[22px]">
@@ -45,7 +45,7 @@ export function SupportView() {
               href={GITHUB_SPONSORS_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container font-label text-label-lg transition-colors duration-state-change"
+              className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container active:scale-[0.98] font-label text-label-lg transition-all duration-state-change"
             >
               <span>Sponsor on GitHub</span>
               <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
@@ -55,7 +55,7 @@ export function SupportView() {
           </div>
         </div>
 
-        <div className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col justify-between gap-gutter-md">
+        <div className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary hover:-translate-y-0.5 hover:shadow-md p-gutter-lg flex flex-col justify-between gap-gutter-md transition-all duration-state-change">
           <div className="flex flex-col gap-gutter-sm">
             <div className="w-10 h-10 rounded-md bg-light-secondary-container/40 dark:bg-dark-secondary-container/40 text-light-secondary dark:text-dark-secondary flex items-center justify-center">
               <span aria-hidden="true" className="material-symbols-outlined icon-filled text-[22px]">
@@ -75,7 +75,7 @@ export function SupportView() {
               href={BUY_ME_A_COFFEE_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-lg transition-colors duration-state-change"
+              className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary active:scale-[0.98] font-label text-label-lg transition-all duration-state-change"
             >
               <span>Buy Me a Coffee</span>
               <span aria-hidden="true" className="material-symbols-outlined text-[16px]">

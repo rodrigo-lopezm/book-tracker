@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 import type { BookFormat, LiteraryForm, ReadingStatus } from "../types/api";
 import { type LibraryFilters, countActiveFilters } from "../utils/filters";
 import {
@@ -54,6 +55,7 @@ export function FilterBar({
   onClearAll,
 }: FilterBarProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const { rendered: panelRendered, closing: panelClosing } = useAnimatedPresence(isOpen, 110);
 
   const panelActiveCount = countActiveFilters(filters, showStatusFilter, false);
   const totalActiveCount = countActiveFilters(filters, showStatusFilter, hasSearchQuery);
@@ -115,7 +117,7 @@ export function FilterBar({
           onClick={() => setIsOpen((prev) => !prev)}
           aria-expanded={isOpen}
           aria-controls="library-filters-panel"
-          className={`inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full border font-label text-label-md transition-colors duration-state-change ${
+          className={`inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full border font-label text-label-md active:scale-[0.97] transition-all duration-state-change ${
             isOpen || panelActiveCount > 0
               ? "bg-light-surface-variant dark:bg-dark-surface-variant border-light-primary dark:border-dark-primary text-light-primary dark:text-dark-primary"
               : "bg-light-surface-container-low dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary"
@@ -173,10 +175,12 @@ export function FilterBar({
       </div>
 
       {/* Expandable Filter Panel */}
-      {isOpen && (
+      {panelRendered && (
         <div
           id="library-filters-panel"
-          className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-gutter-md"
+          className={`rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-gutter-md ${
+            panelClosing ? "animate-panel-out pointer-events-none" : "animate-panel-in"
+          }`}
         >
           {/* Genre */}
           <div className="flex flex-col gap-1">

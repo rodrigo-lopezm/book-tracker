@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { ApiError, BookTrackerApiClient } from "../api/client";
+import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 import type {
   BookFormat,
   BookLookupResponse,
@@ -145,7 +146,9 @@ export function AddBookModal({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, lookingUp, submitting, onClose]);
 
-  if (!open) {
+  const { rendered, closing } = useAnimatedPresence(open, 115);
+
+  if (!rendered) {
     return null;
   }
 
@@ -325,7 +328,9 @@ export function AddBookModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-gutter-md"
+      className={`fixed inset-0 z-50 flex items-center justify-center p-gutter-md ${
+        closing ? "pointer-events-none" : ""
+      }`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-book-modal-title"
@@ -334,15 +339,21 @@ export function AddBookModal({
       <div
         aria-hidden="true"
         onClick={() => {
-          if (!lookingUp && !submitting) {
+          if (!lookingUp && !submitting && !closing) {
             onClose();
           }
         }}
-        className="fixed inset-0 bg-light-inverse-surface/50 dark:bg-black/70"
+        className={`fixed inset-0 bg-light-inverse-surface/50 dark:bg-black/70 backdrop-blur-[2px] ${
+          closing ? "animate-backdrop-out" : "animate-backdrop-in"
+        }`}
       />
 
       {/* Modal Panel */}
-      <div className="relative z-10 w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-md bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-lg flex flex-col">
+      <div
+        className={`relative z-10 w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-xl flex flex-col ${
+          closing ? "animate-modal-out" : "animate-modal-in"
+        }`}
+      >
         {/* Header */}
         <div className="sticky top-0 z-10 bg-light-surface dark:bg-dark-surface border-b border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-sm">
           <div>

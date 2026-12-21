@@ -63,6 +63,178 @@
       scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-page-track);
     }
   }
+
+  /* Snappy touch response & cleaner mobile tap feel */
+  button,
+  a,
+  select,
+  summary {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+@keyframes leafline-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes leafline-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes leafline-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes leafline-modal-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+}
+
+@keyframes leafline-drawer-in {
+  from {
+    opacity: 0.4;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes leafline-drawer-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+}
+
+@keyframes leafline-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes leafline-toast-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
+@keyframes leafline-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes leafline-panel-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@layer utilities {
+  .animate-backdrop-in {
+    animation: leafline-backdrop-in 160ms ease-out both;
+  }
+
+  .animate-backdrop-out {
+    animation: leafline-backdrop-out 115ms ease-in both;
+  }
+
+  .animate-modal-in {
+    animation: leafline-modal-in 190ms cubic-bezier(0.2, 0, 0, 1) both;
+  }
+
+  .animate-modal-out {
+    animation: leafline-modal-out 115ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+
+  .animate-drawer-in {
+    animation: leafline-drawer-in 220ms cubic-bezier(0.2, 0, 0, 1) both;
+  }
+
+  .animate-drawer-out {
+    animation: leafline-drawer-out 140ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+
+  .animate-toast-in {
+    animation: leafline-toast-in 190ms cubic-bezier(0.2, 0, 0, 1) both;
+  }
+
+  .animate-toast-out {
+    animation: leafline-toast-out 115ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+
+  .animate-panel-in {
+    animation: leafline-panel-in 160ms cubic-bezier(0.2, 0, 0, 1) both;
+  }
+
+  .animate-panel-out {
+    animation: leafline-panel-out 110ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-backdrop-in,
+  .animate-backdrop-out,
+  .animate-modal-in,
+  .animate-modal-out,
+  .animate-drawer-in,
+  .animate-drawer-out,
+  .animate-toast-in,
+  .animate-toast-out,
+  .animate-panel-in,
+  .animate-panel-out {
+    animation: none !important;
+  }
 }
 
 .material-symbols-outlined {

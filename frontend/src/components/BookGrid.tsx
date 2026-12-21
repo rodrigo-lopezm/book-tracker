@@ -60,7 +60,7 @@ export function BookGrid({
         return (
           <article
             key={item.id}
-            className="group min-w-0 flex flex-col rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden hover:border-light-primary dark:hover:border-dark-primary transition-colors duration-state-change ease-state-change"
+            className="group min-w-0 flex flex-col rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden hover:border-light-primary dark:hover:border-dark-primary hover:-translate-y-0.5 hover:shadow-md transition-all duration-state-change ease-state-change"
           >
             {/* YouTube-style 16:9 thumbnail stage framing centered portrait 2:3 cover */}
             <button
@@ -146,7 +146,7 @@ export function BookGrid({
                             onLogSession(item);
                           }}
                           aria-label={`Log session for ${item.book.title}`}
-                          className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-sm transition-colors duration-state-change"
+                          className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary active:scale-95 font-label text-label-sm transition-all duration-state-change"
                         >
                           <span aria-hidden="true" className="material-symbols-outlined text-[14px]">
                             add
@@ -165,7 +165,7 @@ export function BookGrid({
                         className="h-1.5 w-full rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden"
                       >
                         <div
-                          className="h-full rounded-full bg-light-primary dark:bg-dark-primary transition-all"
+                          className="h-full rounded-full bg-light-primary dark:bg-dark-primary transition-all duration-progress-fill ease-progress-fill"
                           style={{
                             width: `${Math.min(100, Math.max(0, progress.progress_percent))}%`,
                           }}

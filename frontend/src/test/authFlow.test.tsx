@@ -428,4 +428,69 @@ describe("Milestone 9.1 — OAuth Authentication & Account Linking UI", () => {
     expect(screen.getByLabelText(/username or email/i)).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /create account/i })).not.toBeInTheDocument();
   });
+
+  it("explains when login or registration succeeds but the browser drops the session cookie", async () => {
+    const user = userEvent.setup();
+    const createdUser: AuthUserResponse = {
+      id: "u-cookie-drop",
+      username: "reader",
+      email: null,
+      display_name: "Alex Reader",
+      role: "admin",
+      tier: "self_hosted",
+      has_password: true,
+      oauth_accounts: [],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/auth/me")) {
+        // Simulates a browser dropping a Secure cookie on plain HTTP.
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: false,
+          local_auth_enabled: true,
+          allow_registration: true,
+          providers: [],
+          user: null,
+        } satisfies AuthMeResponse);
+      }
+      if (url.endsWith("/api/auth/login") && method === "POST") {
+        return jsonResponse(createdUser, 200);
+      }
+      if (url.endsWith("/api/auth/register") && method === "POST") {
+        return jsonResponse(createdUser, 201);
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    render(<App client={client} />);
+
+    // 1. Login succeeds on server, but /api/auth/me stays unauthenticated -> actionable alert shown.
+    expect(await screen.findByRole("heading", { name: /sign in to leafline/i })).toBeInTheDocument();
+    await user.type(screen.getByLabelText(/username or email/i), "reader");
+    await user.type(screen.getByLabelText(/^password$/i), "secret-pass-123");
+    await user.click(screen.getByRole("button", { name: /^sign in$/i }));
+
+    const loginAlert = await screen.findByRole("alert");
+    expect(loginAlert).toHaveTextContent(/did not keep the session cookie/i);
+    expect(loginAlert).toHaveTextContent(/COOKIE_SECURE="false"/i);
+
+    // 2. Registration succeeds on server, but /api/auth/me stays unauthenticated -> explains account was created.
+    await user.click(screen.getByRole("tab", { name: /create account/i }));
+    await user.type(screen.getByLabelText(/^username \*/i), "reader");
+    await user.type(screen.getByLabelText(/^password \*/i), "secret-pass-123");
+    await user.type(screen.getByLabelText(/confirm password/i), "secret-pass-123");
+    await user.click(screen.getByRole("button", { name: /^create account$/i }));
+
+    const regAlert = await screen.findByRole("alert");
+    expect(regAlert).toHaveTextContent(/account was created/i);
+    expect(regAlert).toHaveTextContent(/COOKIE_SECURE="false"/i);
+  });
 });
