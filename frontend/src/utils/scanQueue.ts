@@ -9,10 +9,13 @@ export interface QueuedScanItem {
   scannedAt: string;
 }
 
+export type EnqueueScanReason = "added" | "duplicate" | "full" | "invalid";
+
 export interface EnqueueScanResult {
   items: QueuedScanItem[];
   added: boolean;
   isbn: string | null;
+  reason: EnqueueScanReason;
 }
 
 function getStorage(): Storage | null {
@@ -96,18 +99,19 @@ export function enqueueScannedIsbn(
 ): EnqueueScanResult {
   const canonical = toIsbn13(rawIsbn);
   if (!canonical) {
-    return { items, added: false, isbn: null };
+    return { items, added: false, isbn: null, reason: "invalid" };
   }
   if (items.some((item) => item.isbn === canonical)) {
-    return { items, added: false, isbn: canonical };
+    return { items, added: false, isbn: canonical, reason: "duplicate" };
   }
   if (items.length >= MAX_SCAN_QUEUE_SIZE) {
-    return { items, added: false, isbn: canonical };
+    return { items, added: false, isbn: canonical, reason: "full" };
   }
   return {
     items: [...items, { isbn: canonical, scannedAt }],
     added: true,
     isbn: canonical,
+    reason: "added",
   };
 }
 

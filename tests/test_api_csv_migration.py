@@ -833,3 +833,269 @@ def test_enrich_csv_records_fills_missing_handles_miss_and_outage() -> None:
         assert provider.calls == [DUNE_ISBN13, HOBBIT_ISBN13, NINETEEN_EIGHTY_FOUR_ISBN13]
 
     repository.close()
+
+
+def test_csv_multi_edition_same_work_preserves_both_editions(csv_api_context) -> None:
+    client, repository, _ = csv_api_context
+    dune_alt_isbn13 = "9780441013593"
+
+    csv_text = _make_goodreads_csv(
+        [
+            [
+                "Dune",
+                "Frank Herbert",
+                "",
+                "",
+                f'="{DUNE_ISBN13}"',
+                "5",
+                "Ace",
+                "Paperback",
+                "688",
+                "1965",
+                "2025-01-10",
+                "read",
+                "",
+                "English paperback",
+                "1",
+            ],
+            [
+                "Dune",
+                "Frank Herbert",
+                "",
+                "",
+                f'="{dune_alt_isbn13}"',
+                "5",
+                "Ace Deluxe",
+                "Hardcover",
+                "704",
+                "2019",
+                "2025-06-10",
+                "read",
+                "",
+                "Collector hardcover",
+                "1",
+            ],
+        ]
+    )
+
+    preview = client.post("/api/books/import/csv/preview", json={"csv_text": csv_text}).json()
+    assert preview["ready_to_import"] == 2
+    assert preview["duplicate_count"] == 0
+
+    imp = client.post("/api/books/import/csv", json={"csv_text": csv_text}).json()
+    assert imp["imported_count"] == 2
+    assert imp["skipped_duplicates_count"] == 0
+
+    saved_isbns = sorted(
+        r.book.isbn for r in repository.list_user_books("local") if r.book.isbn is not None
+    )
+    assert saved_isbns == sorted([DUNE_ISBN13, dune_alt_isbn13])
+
+
+def test_enrich_skips_complete_records_and_handles_mismatched_isbn_502_per_item() -> None:
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+
+    # Complete record: cover_url, genres, language, and page_count all present.
+    complete_book_id = repository.save_book(
+        Book(
+            isbn=DUNE_ISBN13,
+            title="Dune",
+            authors=["Frank Herbert"],
+            genres=["Science Fiction"],
+            language="en",
+            page_count=688,
+            cover_url="https://example.test/dune.jpg",
+            source="manual",
+        )
+    )
+    complete_rec_id = repository.save_user_book("local", complete_book_id, status="completed")
+
+    # Dirty-upstream record: provider returns a mismatched ISBN (triggers 502 internally).
+    dirty_book_id = repository.save_book(
+        Book(isbn=HOBBIT_ISBN13, title="The Hobbit", authors=["J.R.R. Tolkien"], source="manual")
+    )
+    dirty_rec_id = repository.save_user_book("local", dirty_book_id, status="to_read")
+
+    # Normal incomplete record after the dirty one: must still be enriched!
+    orwell_book_id = repository.save_book(
+        Book(
+            isbn=NINETEEN_EIGHTY_FOUR_ISBN13,
+            title="1984",
+            authors=["George Orwell"],
+            source="manual",
+        )
+    )
+    orwell_rec_id = repository.save_user_book("local", orwell_book_id, status="to_read")
+
+    provider = StubBookProvider(
+        {
+            HOBBIT_ISBN13: Book(
+                isbn=EXTRA_ISBN13,  # Mismatched ISBN!
+                title="Wrong Book",
+                authors=["Someone Else"],
+            ),
+            NINETEEN_EIGHTY_FOUR_ISBN13: Book(
+                isbn=NINETEEN_EIGHTY_FOUR_ISBN13,
+                title="1984",
+                authors=["George Orwell"],
+                genres=["Science Fiction"],
+                language="en",
+                page_count=328,
+                cover_url="https://example.test/1984.jpg",
+            ),
+        }
+    )
+    app = create_app(
+        security_config=ApiSecurityConfig(rate_limit_enabled=False),
+        cloud_config=CloudConfig(official_cloud_mode=False),
+    )
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_external_provider] = lambda: provider
+    app.dependency_overrides[get_current_user_id] = lambda: "local"
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/books/import/csv/enrich",
+            json={"record_ids": [complete_rec_id, dirty_rec_id, orwell_rec_id]},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["processed_count"] == 2
+        assert data["enriched_count"] == 1
+        assert data["not_found_count"] == 1
+        assert data["provider_unavailable"] is False
+        # Complete record was never sent to the external provider
+        assert provider.calls == [HOBBIT_ISBN13, NINETEEN_EIGHTY_FOUR_ISBN13]
+        reloaded = repository.get_user_book_by_id("local", orwell_rec_id)
+        assert reloaded is not None and reloaded.book.cover_url == "https://example.test/1984.jpg"
+
+    repository.close()
+
+
+def test_max_body_size_middleware_enforces_standard_and_import_caps(csv_api_context) -> None:
+    client, _, _ = csv_api_context
+
+    # Standard API POST exceeding 1 MiB must be rejected with 413 before JSON validation.
+    oversized_standard = '{"notes":"' + ("a" * (1024 * 1024 + 512)) + '"}'
+    resp_std = client.post(
+        "/api/books",
+        content=oversized_standard.encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp_std.status_code == 413
+    assert "1 MiB" in resp_std.json()["detail"]
+
+    # Import endpoint accepts >1 MiB (passes middleware to schema validation) and rejects >20 MiB.
+    oversized_import = client.post(
+        "/api/books/import/csv/preview",
+        content=b"{}",
+        headers={
+            "Content-Type": "application/json",
+            "Content-Length": str(21 * 1024 * 1024),
+        },
+    )
+    assert oversized_import.status_code == 413
+    assert "20 MiB" in oversized_import.json()["detail"]
+
+
+def test_csv_endpoints_require_auth_csrf_and_isolate_enrich_by_user() -> None:
+    from src.api.auth import AuthConfig, create_session_token
+    from src.api.dependencies import get_auth_config
+
+    repository = SQLiteBookRepository(":memory:", check_same_thread=False)
+    alice = repository.create_user_with_password(
+        user_id="alice-id",
+        username="alice",
+        password_hash="not-used",
+        auto_promote_first_admin=False,
+    )
+    bob = repository.create_user_with_password(
+        user_id="bob-id",
+        username="bob",
+        password_hash="not-used",
+        auto_promote_first_admin=False,
+    )
+    bob_book_id = repository.save_book(
+        Book(isbn=HOBBIT_ISBN13, title="The Hobbit", authors=["J.R.R. Tolkien"], source="manual")
+    )
+    bob_rec_id = repository.save_user_book(bob.id, bob_book_id, status="to_read")
+
+    auth_config = AuthConfig(
+        auth_enabled=True,
+        local_auth_enabled=True,
+        jwt_secret="test-secret-for-csv-auth-at-least-32-chars!!",
+        cookie_secure=False,
+        frontend_url="http://localhost:5173",
+    )
+    provider = StubBookProvider(
+        {
+            HOBBIT_ISBN13: Book(
+                isbn=HOBBIT_ISBN13,
+                title="The Hobbit",
+                authors=["J.R.R. Tolkien"],
+                cover_url="https://example.test/hobbit.jpg",
+            )
+        }
+    )
+    app = create_app(
+        security_config=ApiSecurityConfig(
+            cors_allowed_origins=("http://localhost:5173",),
+            rate_limit_enabled=False,
+        ),
+        auth_config=auth_config,
+        cloud_config=CloudConfig(official_cloud_mode=False),
+    )
+    app.dependency_overrides[get_repository] = lambda: repository
+    app.dependency_overrides[get_external_provider] = lambda: provider
+    app.dependency_overrides[get_auth_config] = lambda: auth_config
+
+    alice_token = create_session_token(
+        user_id=alice.id,
+        role=alice.role,
+        token_version=alice.token_version,
+        config=auth_config,
+    )
+
+    with TestClient(app) as client:
+        valid_origin = {"Origin": "http://localhost:5173"}
+        # Unauthenticated requests (with valid Origin for POST) -> 401
+        assert client.get("/api/books/export/csv").status_code == 401
+        assert (
+            client.post(
+                "/api/books/import/csv/preview",
+                json={"csv_text": "Title\nDune\n"},
+                headers=valid_origin,
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/api/books/import/csv",
+                json={"csv_text": "Title\nDune\n"},
+                headers=valid_origin,
+            ).status_code
+            == 401
+        )
+
+        # Authenticated POST without valid Origin -> 403 CSRF
+        client.cookies.set(auth_config.cookie_name, alice_token)
+        assert (
+            client.post(
+                "/api/books/import/csv",
+                json={"csv_text": "Title\nDune\n"},
+                headers={"Origin": "https://evil.example"},
+            ).status_code
+            == 403
+        )
+
+        # Authenticated POST with valid Origin succeeds; cannot enrich Bob's record
+        enrich_other = client.post(
+            "/api/books/import/csv/enrich",
+            json={"record_ids": [bob_rec_id]},
+            headers={"Origin": "http://localhost:5173"},
+        )
+        assert enrich_other.status_code == 200
+        assert enrich_other.json()["processed_count"] == 0
+        assert provider.calls == []
+
+    repository.close()

@@ -473,3 +473,216 @@ def test_json_backup_validation_rejects_bad_payloads() -> None:
             assert oversized.status_code == 422
     finally:
         repo.close()
+
+
+def test_json_backup_preserves_multiple_editions_of_same_work_and_authorless_idempotency() -> None:
+    repo = SQLiteBookRepository(":memory:", check_same_thread=False)
+    active_user = {"id": "source-user"}
+    client = _make_client(repo, active_user_id=active_user)
+    dune_alt_isbn13 = "9780441013593"
+
+    try:
+        ed1_id = repo.save_book(
+            Book(
+                isbn=DUNE_ISBN13,
+                title="Dune",
+                authors=["Frank Herbert"],
+                format="paperback",
+                page_count=688,
+                source="manual",
+            )
+        )
+        ed2_id = repo.save_book(
+            Book(
+                isbn=dune_alt_isbn13,
+                title="Dune",
+                authors=["Frank Herbert"],
+                format="hardcover",
+                page_count=704,
+                source="manual",
+            )
+        )
+        zine_id = repo.save_book(
+            Book(
+                isbn=None,
+                title="Authorless Zine",
+                authors=[],
+                source="manual",
+                created_by_user_id="source-user",
+            )
+        )
+        rec1 = repo.save_user_book("source-user", ed1_id, status="completed", rating=10)
+        rec2 = repo.save_user_book("source-user", ed2_id, status="reading", rating=8)
+        _ = repo.save_user_book("source-user", zine_id, status="to_read")
+        repo.add_reading_session(
+            "source-user", rec1, session_date="2026-01-10", pages_read=200, notes="Ed1 session"
+        )
+        repo.add_reading_session(
+            "source-user", rec2, session_date="2026-02-10", pages_read=50, notes="Ed2 session"
+        )
+
+        export_domain = repo.export_user_data("source-user")
+        assert export_domain is not None
+        from src.api.schemas import UserDataExportResponse
+
+        backup_json = UserDataExportResponse.from_domain(export_domain).model_dump_json()
+
+        active_user["id"] = "target-user"
+        preview = client.post(
+            "/api/books/import/json/preview", json={"json_text": backup_json}
+        ).json()
+        assert preview["ready_to_import"] == 3
+        assert preview["duplicate_count"] == 0
+
+        restore1 = client.post(
+            "/api/books/import/json", json={"json_text": backup_json, "update_existing": False}
+        ).json()
+        assert restore1["imported_books_count"] == 3
+        assert restore1["sessions_restored_count"] == 2
+
+        target_records = repo.list_user_books("target-user")
+        assert len(target_records) == 3
+        by_isbn = {r.book.isbn: r for r in target_records if r.book.isbn is not None}
+        assert set(by_isbn) == {DUNE_ISBN13, dune_alt_isbn13}
+        ed1_sessions = repo.list_reading_sessions("target-user", by_isbn[DUNE_ISBN13].id)
+        ed2_sessions = repo.list_reading_sessions("target-user", by_isbn[dune_alt_isbn13].id)
+        assert ed1_sessions is not None and [s.notes for s in ed1_sessions[0]] == ["Ed1 session"]
+        assert ed2_sessions is not None and [s.notes for s in ed2_sessions[0]] == ["Ed2 session"]
+
+        # Second restore must be 100% idempotent, including the authorless ISBN-less book.
+        restore2 = client.post(
+            "/api/books/import/json", json={"json_text": backup_json, "update_existing": False}
+        ).json()
+        assert restore2["imported_books_count"] == 0
+        assert restore2["skipped_duplicates_count"] == 3
+        assert restore2["sessions_restored_count"] == 0
+        assert restore2["sessions_skipped_count"] == 2
+    finally:
+        repo.close()
+
+
+def test_json_backup_override_only_update_and_auth_csrf_guards() -> None:
+    from src.api.auth import AuthConfig, create_session_token
+    from src.api.dependencies import get_auth_config
+
+    repo = SQLiteBookRepository(":memory:", check_same_thread=False)
+    try:
+        alice = repo.create_user_with_password(
+            user_id="alice-backup",
+            username="aliceb",
+            password_hash="not-used",
+            auto_promote_first_admin=False,
+        )
+        book_id = repo.save_book(
+            Book(
+                isbn=DUNE_ISBN13,
+                title="Dune",
+                authors=["Frank Herbert"],
+                page_count=412,
+                source="open_library",
+            )
+        )
+        repo.save_user_book(
+            alice.id,
+            book_id,
+            status="completed",
+            rating=10,
+            rereads=1,
+            notes="Keep",
+            read_date="2026-01-01",
+        )
+
+        auth_config = AuthConfig(
+            auth_enabled=True,
+            local_auth_enabled=True,
+            jwt_secret="test-secret-for-json-auth-at-least-32-chars!!",
+            cookie_secure=False,
+            frontend_url="http://localhost:5173",
+        )
+        app = create_app(
+            security_config=ApiSecurityConfig(
+                cors_allowed_origins=("http://localhost:5173",),
+                rate_limit_enabled=False,
+            ),
+            auth_config=auth_config,
+            cloud_config=CloudConfig(official_cloud_mode=False),
+        )
+        app.dependency_overrides[get_repository] = lambda: repo
+        app.dependency_overrides[get_auth_config] = lambda: auth_config
+
+        payload = json.dumps(
+            {
+                "schema_version": "1.0",
+                "books": [
+                    {
+                        "record": {
+                            "status": "completed",
+                            "rating": 10,
+                            "rereads": 1,
+                            "notes": "Keep",
+                            "read_date": "2026-01-01",
+                            "has_user_override": True,
+                            "book": {
+                                "isbn": DUNE_ISBN13,
+                                "title": "Dune",
+                                "authors": ["Frank Herbert"],
+                                "page_count": 688,
+                            },
+                        },
+                        "sessions": [],
+                    }
+                ],
+            }
+        )
+
+        token = create_session_token(
+            user_id=alice.id,
+            role=alice.role,
+            token_version=alice.token_version,
+            config=auth_config,
+        )
+
+        with TestClient(app) as client:
+            valid_origin = {"Origin": "http://localhost:5173"}
+            # Unauthenticated (with valid Origin) -> 401
+            assert (
+                client.post(
+                    "/api/books/import/json/preview",
+                    json={"json_text": payload},
+                    headers=valid_origin,
+                ).status_code
+                == 401
+            )
+            assert (
+                client.post(
+                    "/api/books/import/json",
+                    json={"json_text": payload},
+                    headers=valid_origin,
+                ).status_code
+                == 401
+            )
+
+            # Authenticated with bad Origin -> 403 CSRF
+            client.cookies.set(auth_config.cookie_name, token)
+            assert (
+                client.post(
+                    "/api/books/import/json",
+                    json={"json_text": payload, "update_existing": True},
+                    headers={"Origin": "https://evil.example"},
+                ).status_code
+                == 403
+            )
+
+            # Valid Origin -> override-only update increments updated_books_count & overrides
+            resp = client.post(
+                "/api/books/import/json",
+                json={"json_text": payload, "update_existing": True},
+                headers={"Origin": "http://localhost:5173"},
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["updated_books_count"] == 1
+            assert data["skipped_duplicates_count"] == 0
+            assert data["overrides_restored_count"] == 1
+    finally:
+        repo.close()

@@ -599,3 +599,23 @@ export interface JsonBackupRestoreResponse {
   overrides_restored_count: number;
   warnings: string[];
 }
+
+export type UpdateCheckStatus = "up_to_date" | "update_available" | "disabled" | "unavailable";
+
+export interface UpdateStatusResponse {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  check_enabled: boolean;
+  status: UpdateCheckStatus;
+  release_url: string | null;
+  published_at: string | null;
+  checked_at: string | null;
+  can_trigger_update: boolean;
+  error_message: string | null;
+}
+
+export interface UpdateApplyResponse {
+  triggered: boolean;
+  message: string;
+}

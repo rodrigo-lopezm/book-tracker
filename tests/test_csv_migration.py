@@ -1,12 +1,18 @@
 import csv
 import io
+import time
 
 import pytest
 
 from src.core.csv_migration import (
     EXPORT_CSV_HEADERS,
+    MAX_AUTHOR_NAME_LENGTH,
+    MAX_AUTHORS_COUNT,
     MAX_CSV_BYTES,
     MAX_CSV_ROWS,
+    MAX_PUBLISHER_LENGTH,
+    MAX_TITLE_LENGTH,
+    _clean_notes,
     build_existing_lookup,
     export_books_to_csv,
     match_existing_record,
@@ -427,3 +433,70 @@ def test_parse_rejects_empty_missing_title_oversize_and_too_many_rows() -> None:
     too_many = "Title\n" + "\n".join(f"Book {i}" for i in range(MAX_CSV_ROWS + 1))
     with pytest.raises(ValueError, match="maximum row limit"):
         parse_books_csv(too_many)
+
+
+def test_multi_edition_same_work_and_authorless_isbnless_matching() -> None:
+    dune_ed1 = _make_user_book(1, isbn="9780441172719", title="Dune", authors=["Frank Herbert"])
+    authorless_existing = _make_user_book(2, isbn=None, title="Untitled Zine", authors=[])
+    cloud_isbnless = _make_user_book(3, isbn=None, title="The Hobbit", authors=["J.R.R. Tolkien"])
+    by_isbn, by_match_key = build_existing_lookup([dune_ed1, authorless_existing, cloud_isbnless])
+
+    csv_text = (
+        "Title,Author,ISBN13,Exclusive Shelf\n"
+        # Different ISBN edition of Dune must NOT collide with dune_ed1
+        'Dune,Frank Herbert,"=""9780441013593""",read\n'
+        # ISBN-less row for Dune still matches existing dune_ed1
+        "Dune,Frank Herbert,,read\n"
+        # Authorless ISBN-less row matches existing authorless_existing
+        "Untitled Zine,,,to-read\n"
+        # ISBN row matches existing ISBN-less Cloud Mode record
+        'The Hobbit,J.R.R. Tolkien,"=""9780044403371""",read\n'
+    )
+    parsed = parse_books_csv(csv_text)
+
+    assert match_existing_record(parsed.rows[0], by_isbn, by_match_key) is None
+    assert match_existing_record(parsed.rows[1], by_isbn, by_match_key) is dune_ed1
+    assert match_existing_record(parsed.rows[2], by_isbn, by_match_key) is authorless_existing
+    assert match_existing_record(parsed.rows[3], by_isbn, by_match_key) is cloud_isbnless
+
+
+def test_csv_security_redos_null_bytes_field_caps_open_date_and_formula_spaces() -> None:
+    # Linear-time HTML tag stripping (ReDoS regression guard)
+    start = time.monotonic()
+    cleaned = _clean_notes("<a" + (" " * 16_000), [])
+    elapsed = time.monotonic() - start
+    assert elapsed < 0.5
+    assert cleaned is not None
+
+    # Leading-space / newline formula injection hardening
+    assert sanitize_csv_cell(" =1+1") == "' =1+1"
+    assert sanitize_csv_cell("\n+cmd") == "'\n+cmd"
+    assert sanitize_csv_cell("   -2+3") == "'   -2+3"
+    assert sanitize_csv_cell("  @SUM(A1)") == "'  @SUM(A1)"
+
+    # Null bytes, oversized title/publisher/authors, and open-ended StoryGraph date range
+    long_authors = "; ".join(
+        [
+            f"Author {i} " + ("x" * (MAX_AUTHOR_NAME_LENGTH + 20))
+            for i in range(MAX_AUTHORS_COUNT + 5)
+        ]
+    )
+    long_publisher = "P" * (MAX_PUBLISHER_LENGTH + 50)
+    too_long_title = "T" * (MAX_TITLE_LENGTH + 1)
+    csv_text = (
+        "Title,Authors,Read Status,Dates Read,Publisher,Review\n"
+        f'"Clean\x00 Title","{long_authors}",currently-reading,'
+        f'2024/01/01-,"{long_publisher}","Note\x00text"\n'
+        f'"{too_long_title}",Jane Doe,read,,,\n'
+    )
+    parsed = parse_books_csv(csv_text)
+    assert len(parsed.invalid_rows) == 1
+    assert "exceeds 500 characters" in parsed.invalid_rows[0].reason
+
+    row = parsed.rows[0]
+    assert "\x00" not in row.title
+    assert row.notes is not None and "\x00" not in row.notes
+    assert row.read_date is None  # open-ended "2024/01/01-" is not a finish date
+    assert len(row.authors) <= MAX_AUTHORS_COUNT
+    assert all(len(a) <= MAX_AUTHOR_NAME_LENGTH for a in row.authors)
+    assert row.publisher is not None and len(row.publisher) <= MAX_PUBLISHER_LENGTH

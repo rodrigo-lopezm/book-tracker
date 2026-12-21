@@ -5,6 +5,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from src.core.csv_migration import (
+    MAX_AUTHOR_NAME_LENGTH,
+    MAX_AUTHORS_COUNT,
+    MAX_PUBLISHER_LENGTH,
+    build_title_only_key,
+)
 from src.core.models import (
     BookFormat,
     CatalogSource,
@@ -45,6 +51,7 @@ MAX_BACKUP_JSON_BYTES: int = 10 * 1024 * 1024
 MAX_BACKUP_BOOKS: int = 5_000
 MAX_BACKUP_SESSIONS: int = 50_000
 MAX_TITLE_LENGTH: int = 500
+MAX_WORK_ID_LENGTH: int = 256
 SUPPORTED_BACKUP_SCHEMA_VERSIONS: frozenset[str] = frozenset({"1.0"})
 
 
@@ -120,7 +127,7 @@ def session_dedup_key(
 def _clean_optional_str(value: object) -> str | None:
     if not isinstance(value, str):
         return None
-    cleaned = value.strip()
+    cleaned = value.replace("\x00", "").strip()
     return cleaned or None
 
 
@@ -174,12 +181,20 @@ def _parse_entry_sessions(
                 valid_chapter,
                 valid_notes,
             ) = validate_reading_session_fields(
-                session_date=session_date,
+                session_date=session_date.replace("\x00", ""),
                 pages_read=raw_session.get("pages_read"),
                 current_page=raw_session.get("current_page"),
                 duration_minutes=raw_session.get("duration_minutes"),
-                current_chapter=raw_session.get("current_chapter"),
-                notes=raw_session.get("notes"),
+                current_chapter=(
+                    raw_session["current_chapter"].replace("\x00", "")
+                    if isinstance(raw_session.get("current_chapter"), str)
+                    else raw_session.get("current_chapter")
+                ),
+                notes=(
+                    raw_session["notes"].replace("\x00", "")
+                    if isinstance(raw_session.get("notes"), str)
+                    else raw_session.get("notes")
+                ),
             )
         except ValueError as exc:
             warnings.append(f"Skipped invalid reading session: {exc}")
@@ -206,15 +221,15 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
     if not isinstance(json_text, str):
         raise ValueError("Backup JSON payload must be a string.")
 
-    cleaned_text = json_text.lstrip().lstrip("\ufeff")
-    if not cleaned_text.strip():
-        raise ValueError("Backup JSON file is empty.")
-
-    if len(cleaned_text.encode("utf-8")) > MAX_BACKUP_JSON_BYTES:
+    if len(json_text.encode("utf-8")) > MAX_BACKUP_JSON_BYTES:
         raise ValueError(
             f"Backup JSON file exceeds the maximum allowed size of "
             f"{MAX_BACKUP_JSON_BYTES // (1024 * 1024)} MiB."
         )
+
+    cleaned_text = json_text.replace("\x00", "").lstrip().lstrip("\ufeff")
+    if not cleaned_text.strip():
+        raise ValueError("Backup JSON file is empty.")
 
     try:
         payload = json.loads(cleaned_text)
@@ -291,7 +306,10 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
             continue
 
         raw_title = raw_book.get("title")
-        if not isinstance(raw_title, str) or not raw_title.strip():
+        clean_raw_title = (
+            raw_title.replace("\x00", "").strip() if isinstance(raw_title, str) else ""
+        )
+        if not clean_raw_title:
             invalid_entries.append(
                 BackupEntryIssue(
                     entry_index=entry_index,
@@ -300,22 +318,29 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
                 )
             )
             continue
-        if len(raw_title.strip()) > MAX_TITLE_LENGTH:
+        if len(clean_raw_title) > MAX_TITLE_LENGTH:
             invalid_entries.append(
                 BackupEntryIssue(
                     entry_index=entry_index,
-                    title=raw_title.strip()[:80],
+                    title=clean_raw_title[:80],
                     reason=f"Book title exceeds {MAX_TITLE_LENGTH} characters.",
                 )
             )
             continue
 
         warnings: list[str] = []
-        title = normalize_title(raw_title)
+        title = normalize_title(clean_raw_title)
 
         raw_authors = raw_book.get("authors")
         if isinstance(raw_authors, list):
-            authors = tuple(normalize_authors(raw_authors))
+            if len(raw_authors) > MAX_AUTHORS_COUNT:
+                warnings.append(f"Authors list truncated to {MAX_AUTHORS_COUNT} entries.")
+            bounded_authors = [
+                author.replace("\x00", "")[:MAX_AUTHOR_NAME_LENGTH]
+                for author in raw_authors[:MAX_AUTHORS_COUNT]
+                if isinstance(author, str)
+            ]
+            authors = tuple(normalize_authors(bounded_authors))
         else:
             if raw_authors is not None:
                 warnings.append("Ignored invalid authors list.")
@@ -351,7 +376,7 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
         notes: str | None = None
         raw_notes = record.get("notes")
         if isinstance(raw_notes, str):
-            stripped_notes = raw_notes.strip()
+            stripped_notes = raw_notes.replace("\x00", "").strip()
             if len(stripped_notes) > MAX_NOTES_LENGTH:
                 stripped_notes = stripped_notes[:MAX_NOTES_LENGTH].rstrip()
                 warnings.append(f"Notes truncated to {MAX_NOTES_LENGTH:,} characters.")
@@ -377,7 +402,7 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
         raw_genres = raw_book.get("genres")
         if isinstance(raw_genres, list):
             normalized_genres = normalize_genres(
-                [item for item in raw_genres if isinstance(item, str)],
+                [item.replace("\x00", "") for item in raw_genres if isinstance(item, str)],
                 preserve_explicit_broad=True,
             )
             genres = tuple(normalized_genres) if normalized_genres else None
@@ -385,7 +410,12 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
             warnings.append("Ignored invalid genres list.")
 
         publish_date = normalize_publish_date(_clean_optional_str(raw_book.get("publish_date")))
-        work_id = normalize_work_key(_clean_optional_str(raw_book.get("work_id")))
+        raw_work_id = _clean_optional_str(raw_book.get("work_id"))
+        if raw_work_id and len(raw_work_id) > MAX_WORK_ID_LENGTH:
+            warnings.append(f"Ignored oversized work_id (>{MAX_WORK_ID_LENGTH} characters).")
+            work_id = None
+        else:
+            work_id = normalize_work_key(raw_work_id)
 
         cover_url: str | None = None
         raw_cover_url = raw_book.get("cover_url")
@@ -409,7 +439,11 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
             "duration_minutes",
         )
         language = normalize_language(_clean_optional_str(raw_book.get("language")))
-        publisher = normalize_publisher(_clean_optional_str(raw_book.get("publisher")))
+        raw_publisher = _clean_optional_str(raw_book.get("publisher"))
+        if raw_publisher and len(raw_publisher) > MAX_PUBLISHER_LENGTH:
+            raw_publisher = raw_publisher[:MAX_PUBLISHER_LENGTH].rstrip()
+            warnings.append(f"Publisher truncated to {MAX_PUBLISHER_LENGTH} characters.")
+        publisher = normalize_publisher(raw_publisher)
 
         source: CatalogSource = "manual"
         raw_source = raw_book.get("source")
@@ -419,7 +453,7 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
             except ValueError:
                 source = "manual"
 
-        has_user_override = bool(record.get("has_user_override", False))
+        has_user_override = record.get("has_user_override") is True
 
         sessions, raw_session_count = _parse_entry_sessions(
             item.get("sessions"),
@@ -474,8 +508,22 @@ def match_existing_backup_entry(
     by_isbn: Mapping[str, UserBook],
     by_match_key: Mapping[str, UserBook],
 ) -> UserBook | None:
-    if entry.isbn and entry.isbn in by_isbn:
-        return by_isbn[entry.isbn]
-    if entry.match_key and entry.match_key in by_match_key:
-        return by_match_key[entry.match_key]
+    if entry.isbn:
+        if entry.isbn in by_isbn:
+            return by_isbn[entry.isbn]
+        # Never collide two distinct ISBN editions of the same work via match_key;
+        # only fall back when the existing tracked record has no ISBN (e.g. Cloud Mode).
+        if entry.match_key:
+            candidate = by_match_key.get(entry.match_key)
+            if candidate is not None and candidate.book.isbn is None:
+                return candidate
+        return None
+    if entry.match_key:
+        return by_match_key.get(entry.match_key)
+    if not entry.authors:
+        title_key = build_title_only_key(entry.title)
+        if title_key:
+            candidate = by_match_key.get(title_key)
+            if candidate is not None and candidate.book.isbn is None and not candidate.book.authors:
+                return candidate
     return None

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -227,6 +227,35 @@ describe("Milestone 10.3 — IsbnScannerPanel", () => {
     await user.upload(photoInput, new File(["img2"], "clear.jpg", { type: "image/jpeg" }));
     await waitFor(() => expect(onSingleScan).toHaveBeenCalledWith(NINETEEN_EIGHTY_FOUR_ISBN13));
   });
+
+  it("shows explicit queue-full feedback when the scan queue reaches capacity", async () => {
+    const user = userEvent.setup();
+    let emitDetected: ((isbn: string) => void) | null = null;
+    const scannerImpl = vi.fn(
+      async (_video: HTMLVideoElement, callbacks: { onDetected: (isbn: string) => void }) => {
+        emitDetected = callbacks.onDetected;
+        return vi.fn();
+      },
+    );
+
+    render(
+      <IsbnScannerPanel
+        open={true}
+        queueCount={MAX_SCAN_QUEUE_SIZE}
+        queuedIsbns={new Set()}
+        onSingleScan={vi.fn()}
+        onBulkScan={vi.fn(() => ({ added: false, reason: "full" as const, queueCount: MAX_SCAN_QUEUE_SIZE }))}
+        onClose={vi.fn()}
+        scannerImpl={scannerImpl}
+        cameraSupportCheck={() => ({ supported: true, reason: null })}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /bulk scan queue/i }));
+    await waitFor(() => expect(emitDetected).not.toBeNull());
+    emitDetected!(DUNE_ISBN13);
+    expect(await screen.findByRole("status")).toHaveTextContent(/scan queue is full/i);
+  });
 });
 
 describe("Milestone 10.3 — App Bulk Scan Queue & Dismissible Reminder", () => {
@@ -336,5 +365,102 @@ describe("Milestone 10.3 — App Bulk Scan Queue & Dismissible Reminder", () => 
     await waitFor(() =>
       expect(readScanQueue().map((item) => item.isbn)).toEqual([DUNE_ISBN13]),
     );
+  });
+
+  it("reports accurate Added status on live bulk enqueue and clears scan queue on sign-out", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(await import("../utils/barcode"), "decodeIsbnFromImageFile")
+      .mockResolvedValueOnce(DUNE_ISBN13)
+      .mockResolvedValueOnce(HOBBIT_ISBN13);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: true,
+          local_auth_enabled: true,
+          providers: [],
+          user: {
+            id: "u-scanner",
+            username: "scanner",
+            email: null,
+            display_name: "Scanner Reader",
+            role: "user",
+            tier: "self_hosted",
+            has_password: true,
+            oauth_accounts: [],
+          },
+        } satisfies AuthMeResponse);
+      }
+      if (url.endsWith("/api/auth/logout") && method === "POST") {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith("/health")) {
+        return jsonResponse({ status: "ok" });
+      }
+      if (url.includes("/api/books")) {
+        return jsonResponse({ items: [], total: 0, limit: 12, offset: 0 });
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
+
+    const client = new BookTrackerApiClient({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    render(<App client={client} />);
+    await screen.findByRole("heading", { name: /my library/i });
+
+    // Open Add Book -> Scan ISBN -> Bulk scan queue -> upload photo for Dune.
+    await user.click(screen.getByRole("button", { name: /^add book$/i }));
+    const firstDialog = await screen.findByRole("dialog", { name: /add a book/i });
+    await user.click(within(firstDialog).getByRole("button", { name: /scan isbn/i }));
+    await user.click(within(firstDialog).getByRole("button", { name: /bulk scan queue/i }));
+
+    const photoInput = within(firstDialog).getByLabelText(/scan barcode from photo/i);
+    await user.upload(photoInput, new File(["img1"], "dune.jpg", { type: "image/jpeg" }));
+
+    // Regression: React 19 must NOT misreport newly queued ISBN as "Already in queue".
+    expect(await within(firstDialog).findByRole("status")).toHaveTextContent(
+      `Added ${DUNE_ISBN13} (1 in queue)`,
+    );
+    expect(readScanQueue().map((item) => item.isbn)).toEqual([DUNE_ISBN13]);
+
+    // Close modal, dismiss reminder banner, then scan a second book -> banner reappears.
+    await user.click(within(firstDialog).getByRole("button", { name: /close add book modal/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /add a book/i })).not.toBeInTheDocument(),
+    );
+    await user.click(await screen.findByRole("button", { name: /dismiss scanned queue reminder/i }));
+    expect(readScanQueueBannerDismissed()).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: /^add book$/i }));
+    const secondDialog = await screen.findByRole("dialog", { name: /add a book/i });
+    await user.click(within(secondDialog).getByRole("button", { name: /scan isbn/i }));
+    await user.click(within(secondDialog).getByRole("button", { name: /bulk scan queue/i }));
+    await user.upload(
+      within(secondDialog).getByLabelText(/scan barcode from photo/i),
+      new File(["img2"], "hobbit.jpg", { type: "image/jpeg" }),
+    );
+    expect(await within(secondDialog).findByRole("status")).toHaveTextContent(
+      `Added ${HOBBIT_ISBN13} (2 in queue)`,
+    );
+    expect(readScanQueueBannerDismissed()).toBe(false);
+
+    await user.click(within(secondDialog).getByRole("button", { name: /close add book modal/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /add a book/i })).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByText(/waiting in your review queue\./i)).toBeInTheDocument();
+
+    // Signing out clears localStorage scan queue for shared-browser privacy.
+    const accountButtons = screen.getAllByRole("button", { name: /manage account/i });
+    await user.click(accountButtons[accountButtons.length - 1]);
+    await user.click(await screen.findByRole("button", { name: /^sign out$/i }));
+    expect(await screen.findByRole("heading", { name: /sign in to leafline/i })).toBeInTheDocument();
+    expect(readScanQueue()).toEqual([]);
   });
 });

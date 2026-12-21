@@ -46,14 +46,14 @@ Book Tracker (**Leafline**) is designed to run privately on a personal computer,
    - `api`: FastAPI + `uvicorn` on internal port `8000`, persisting SQLite data to `./data/books.db` via the `./data:/app/data` bind mount.
    - `web`: Multi-stage React/Vite static bundle served by unprivileged Nginx on `http://localhost:8080` (override with `BOOK_TRACKER_PORT` in `.env`), reverse-proxying `/api/*` and `/health` to `http://api:8000` over the internal Docker network.
 
-   **Using prebuilt multi-arch images (`amd64` + `arm64` / Raspberry Pi):** Once a version tag (such as `v1.0.0`) has been published to GitHub Container Registry (`ghcr.io`), you can skip local building with [`docker-compose.ghcr.yml`](../../docker-compose.ghcr.yml):
+   **Using prebuilt multi-arch images (`amd64` + `arm64` / Raspberry Pi):** Once a version tag (such as `v1.1.0`) has been published to GitHub Container Registry (`ghcr.io`), you can skip local building with [`docker-compose.ghcr.yml`](../../docker-compose.ghcr.yml):
 
    ```bash
    docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
    docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d --no-build
    ```
 
-   Pin a specific version by setting `BOOK_TRACKER_TAG=1.0.0` in `.env` (defaults to `latest`).
+   Pin a specific version by setting `BOOK_TRACKER_TAG=1.1.0` in `.env` (defaults to `latest`).
 
 4. **Verify health:**
 
@@ -71,6 +71,8 @@ Book Tracker (**Leafline**) is designed to run privately on a personal computer,
 - **Zero external font CDN calls:** `Bitter`, `Instrument Sans`, `Source Code Pro`, and `Material Symbols Outlined Variable` are bundled as local WOFF2 assets via `@fontsource/*` during `npm run build`. No requests are sent to `fonts.googleapis.com` or `fonts.gstatic.com`.
 - **Same-origin API proxy (`VITE_API_BASE_URL=/`):** The Dockerized frontend builds with `VITE_API_BASE_URL=/`, causing API requests to target relative `/api/...` and `/health` paths on the same origin as the page. Accessing your library from a LAN IP (`http://192.168.1.50:8080`) or Tailscale hostname works immediately without adding extra origins to `CORS_ALLOWED_ORIGINS`.
 - **Book covers:** Metadata lookups cache cover URLs (`cover_url`) returned by providers or edited by you. When completely offline or when an external cover fails to load, `BookCover` renders a local clothbound SVG/CSS placeholder.
+- **Installable PWA & Mobile Barcode Scanner:** Leafline ships a web app manifest (`/manifest.webmanifest`), custom Leafline PNG icons, and a minimal static-shell-only service worker (`/sw.js` — `/api/*` and `/health` are always network-only so reading data is never served stale).
+  - **HTTPS / `localhost` vs. plain HTTP LAN:** Browsers allow live camera barcode scanning (`getUserMedia`) and PWA installation strictly on **`https://`** or **`http://localhost`**. On plain-HTTP LAN addresses (`http://192.168.x.x:8080`), Leafline automatically falls back to **barcode photo capture** (take/select a photo of the book's barcode — decoded 100% locally in your browser without uploading the photo). For live camera + PWA install on your phone, front Leafline with HTTPS (e.g., Tailscale Serve, Caddy, or Nginx with TLS).
 
 ---
 
@@ -89,6 +91,8 @@ If you expose Book Tracker behind Nginx, Caddy, Traefik, or Cloudflare:
    # or 2 if an outer proxy (Caddy/Traefik/Cloudflare) sits in front of web:
    TRUSTED_PROXY_HOPS="1"
    ```
+
+5. **Outer proxy limits & camera header:** The built-in `web` Nginx already allows up to `20m` uploads on `/api/` (for large CSV/JSON imports), `180s` upstream timeouts, and emits `Permissions-Policy: camera=(self)`. If you place an outer reverse proxy (Nginx, Caddy, Traefik) in front of `web`, ensure it allows at least `20m` request bodies on `/api/` and does **not** override `Permissions-Policy` back to `camera=()`.
 
 ---
 
@@ -118,6 +122,13 @@ PostgreSQL data is persisted in the named `postgres_data` Docker volume, and `Po
 ---
 
 ## 6. Backups & Updates
+
+### In-App CSV Migration & Full JSON Backup Restore
+
+From the Library header (**Import / Export**), you can:
+- **Import CSV:** Migrate libraries directly from **Goodreads**, **StoryGraph**, **Leafline**, or generic CSVs with a dry-run preview, duplicate handling, and optional batched ISBN metadata enrichment.
+- **Export CSV:** Download a formula-safe, Goodreads-superset CSV of your tracked library (`GET /api/books/export/csv`).
+- **Export & Restore JSON:** Download a complete portable JSON backup (books, reading sessions, ratings, notes, and overrides) and restore it idempotently onto a fresh SQLite or PostgreSQL server via the **Restore JSON** tab (`POST /api/books/import/json`).
 
 ### SQLite Backup (WAL-safe)
 
@@ -150,6 +161,22 @@ docker compose up -d --build
 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d --no-build
 ```
+
+### Update Notifications & Optional One-Click Updates
+
+Leafline checks GitHub Releases periodically (cached in memory for 6 hours, sending zero personal data) and shows a subtle, toggleable **"Update available"** banner when a newer release or PWA build is ready:
+
+- **Toggle in the UI:** Open **Updates** in the sidebar footer (or click **Turn off** in the banner) to disable or re-enable in-app update notifications at any time.
+- **Air-gapped / strictly offline hosts:** Set `UPDATE_CHECK_ENABLED="false"` in `.env` so the server never contacts `api.github.com`.
+- **One-click PWA reload:** After updating your containers, open tabs automatically detect the refreshed Service Worker and show an **"Update now"** button to reload cleanly.
+- **Optional one-click container updates (Watchtower / Portainer):** Non-root containers deliberately do **not** mount `/var/run/docker.sock`. If you want an **"Update server now"** button directly inside the **Updates** dialog, run a separate updater such as [Watchtower](https://containrrr.dev/watchtower/http-api-mode/) with `--http-api-update` (or a Portainer webhook) on your internal Docker network and set in `.env`:
+
+  ```env
+  UPDATE_WEBHOOK_URL="http://watchtower:8080/v1/update"
+  UPDATE_WEBHOOK_TOKEN="your-random-watchtower-token"
+  ```
+
+  When `AUTH_ENABLED="true"`, only `admin` accounts can trigger the webhook; in `OFFICIAL_CLOUD_MODE="true"`, it is permanently disabled.
 
 ---
 

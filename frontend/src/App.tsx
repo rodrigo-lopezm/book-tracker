@@ -16,8 +16,11 @@ import { LogSessionModal } from "./components/LogSessionModal";
 import { PrivacyModal } from "./components/PrivacyModal";
 import { SupportView } from "./components/SupportView";
 import { Toast, type ToastMessage } from "./components/Toast";
+import { UpdateModal } from "./components/UpdateModal";
 import { WorksView } from "./components/WorksView";
+import { useInstallPrompt } from "./hooks/useInstallPrompt";
 import { useTheme } from "./hooks/useTheme";
+import { useUpdateChecker } from "./hooks/useUpdateChecker";
 import type {
   AuthMeResponse,
   ChangePasswordRequest,
@@ -154,6 +157,7 @@ const FALLBACK_SELF_HOSTED_AUTH: AuthMeResponse = {
 
 export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const { isDark, toggleTheme } = useTheme();
+  const { canInstall, promptInstall } = useInstallPrompt();
   const [authState, setAuthState] = useState<AuthMeResponse | null>(null);
   const [authBootError, setAuthBootError] = useState<string | null>(null);
   const [authBootAttempt, setAuthBootAttempt] = useState(0);
@@ -161,6 +165,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const [accountOpen, setAccountOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [importExportOpen, setImportExportOpen] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
 
   const [activeSection, setActiveSection] = useState<NavSection>("library");
   const [viewMode, setViewMode] = useState<ViewMode>(readInitialViewMode);
@@ -177,6 +182,8 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const [addBookOpen, setAddBookOpen] = useState(false);
   const [addBookForSession, setAddBookForSession] = useState(false);
   const [scanQueue, setScanQueue] = useState<QueuedScanItem[]>(readScanQueue);
+  const scanQueueRef = useRef<QueuedScanItem[]>(scanQueue);
+  scanQueueRef.current = scanQueue;
   const [scanQueueBannerDismissed, setScanQueueBannerDismissed] = useState<boolean>(
     readScanQueueBannerDismissed,
   );
@@ -186,6 +193,15 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const [analyticsRefreshKey, setAnalyticsRefreshKey] = useState(0);
 
   const [healthy, setHealthy] = useState<boolean | null>(null);
+  const showUpdatesControl = Boolean(
+    authState &&
+      (!authState.auth_enabled || authState.authenticated) &&
+      !(authState.cloud?.official_cloud_mode && authState.user?.role !== "admin"),
+  );
+  const updateChecker = useUpdateChecker({
+    client,
+    enabled: showUpdatesControl && healthy !== false,
+  });
   const [books, setBooks] = useState<UserBookResponse[]>([]);
   const [totalBooks, setTotalBooks] = useState<number | null>(null);
   const [libraryTotal, setLibraryTotal] = useState<number | null>(null);
@@ -220,6 +236,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     setSelectedBook(null);
     setAccountOpen(false);
     setImportExportOpen(false);
+    setUpdatesOpen(false);
     setAddBookOpen(false);
     setAddBookForSession(false);
     setLogSessionOpen(false);
@@ -548,6 +565,11 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     setLogSessionOpen(false);
     setLogSessionInitialBook(null);
     returnToLogSessionRef.current = false;
+    scanQueueRef.current = [];
+    setScanQueue([]);
+    writeScanQueue([]);
+    setScanQueueBannerDismissed(false);
+    writeScanQueueBannerDismissed(false);
     setBooks([]);
     setTotalBooks(null);
     setLibraryTotal(null);
@@ -598,6 +620,11 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     setPrivacyOpen(false);
     setImportExportOpen(false);
     setSelectedBook(null);
+    scanQueueRef.current = [];
+    setScanQueue([]);
+    writeScanQueue([]);
+    setScanQueueBannerDismissed(false);
+    writeScanQueueBannerDismissed(false);
     setBooks([]);
     setTotalBooks(null);
     setLibraryTotal(null);
@@ -841,37 +868,34 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   }, []);
 
   const handleEnqueueScan = useCallback((isbn: string) => {
-    let added = false;
-    let queueCount = 0;
-    setScanQueue((prev) => {
-      const next = enqueueScannedIsbn(prev, isbn);
-      added = next.added;
-      queueCount = next.items.length;
-      if (next.added) {
-        writeScanQueue(next.items);
-        writeScanQueueBannerDismissed(false);
-      }
-      return next.items;
-    });
-    if (added) {
+    const next = enqueueScannedIsbn(scanQueueRef.current, isbn);
+    if (next.added) {
+      scanQueueRef.current = next.items;
+      setScanQueue(next.items);
+      writeScanQueue(next.items);
       setScanQueueBannerDismissed(false);
+      writeScanQueueBannerDismissed(false);
     }
-    return { added, queueCount };
+    return {
+      added: next.added,
+      queueCount: next.items.length,
+      reason: next.reason,
+    };
   }, []);
 
   const handleRemoveQueuedScan = useCallback((isbn: string) => {
-    setScanQueue((prev) => {
-      const next = removeScannedIsbn(prev, isbn);
-      writeScanQueue(next);
-      if (next.length === 0) {
-        writeScanQueueBannerDismissed(false);
-        setScanQueueBannerDismissed(false);
-      }
-      return next;
-    });
+    const next = removeScannedIsbn(scanQueueRef.current, isbn);
+    scanQueueRef.current = next;
+    setScanQueue(next);
+    writeScanQueue(next);
+    if (next.length === 0) {
+      setScanQueueBannerDismissed(false);
+      writeScanQueueBannerDismissed(false);
+    }
   }, []);
 
   const handleClearScanQueue = useCallback(() => {
+    scanQueueRef.current = [];
     setScanQueue([]);
     writeScanQueue([]);
     setScanQueueBannerDismissed(false);
@@ -1133,6 +1157,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         <PrivacyModal
           open={privacyOpen}
           authEnabled={true}
+          localAuthEnabled={Boolean(authState.local_auth_enabled)}
           cloudMode={Boolean(authState.cloud?.official_cloud_mode)}
           onClose={() => setPrivacyOpen(false)}
         />
@@ -1150,12 +1175,105 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       onOpenLogSession={() => handleOpenLogSession(null)}
       authUser={authState.auth_enabled ? authState.user : null}
       onOpenAccount={authState.auth_enabled ? () => setAccountOpen(true) : undefined}
+      onOpenUpdates={showUpdatesControl ? () => setUpdatesOpen(true) : undefined}
+      hasUpdateAvailable={updateChecker.hasIndicatorDot}
+      latestUpdateVersion={
+        updateChecker.swUpdateReady ? null : (updateChecker.updateStatus?.latest_version ?? null)
+      }
       onOpenPrivacy={() => setPrivacyOpen(true)}
+      canInstallApp={canInstall}
+      onInstallApp={async () => {
+        const outcome = await promptInstall();
+        if (outcome === "accepted") {
+          showToast("info", "Leafline installed! You can launch it from your home screen.");
+        }
+      }}
       isDark={isDark}
       onToggleTheme={toggleTheme}
       apiHealthy={healthy}
       totalBooks={libraryTotal ?? totalBooks}
     >
+      {/* Toggleable & Dismissible Update Available Banner */}
+      {updateChecker.hasBannerNotification && (
+        <div
+          role="region"
+          aria-label="Update available"
+          className="mb-gutter-md rounded-md bg-light-surface-variant/80 dark:bg-dark-surface-variant/80 border border-light-primary/40 dark:border-dark-primary/40 px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-sm"
+        >
+          <div className="flex items-center gap-gutter-sm min-w-0">
+            <span
+              aria-hidden="true"
+              className="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary shrink-0"
+            >
+              system_update_alt
+            </span>
+            <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+              {updateChecker.swUpdateReady ? (
+                <>A refreshed version of Leafline is ready to apply.</>
+              ) : (
+                <>
+                  Leafline <strong>v{updateChecker.updateStatus?.latest_version}</strong> is
+                  available (running v{updateChecker.updateStatus?.current_version}).
+                </>
+              )}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-gutter-xs shrink-0">
+            {updateChecker.swUpdateReady ? (
+              <button
+                type="button"
+                onClick={updateChecker.applySwUpdate}
+                className="px-gutter-md py-1 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 transition-opacity"
+              >
+                Update now
+              </button>
+            ) : updateChecker.updateStatus?.can_trigger_update ? (
+              <button
+                type="button"
+                disabled={updateChecker.applying}
+                onClick={() => {
+                  void updateChecker.applyServerUpdate().then((ok) => {
+                    if (ok) {
+                      showToast("info", "Server update triggered. Reload once containers restart.");
+                    } else {
+                      setUpdatesOpen(true);
+                    }
+                  });
+                }}
+                className="px-gutter-md py-1 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 disabled:opacity-50 transition-opacity"
+              >
+                {updateChecker.applying ? "Updating..." : "Update now"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setUpdatesOpen(true)}
+                className="px-gutter-md py-1 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 transition-opacity"
+              >
+                How to update
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => updateChecker.setNotificationsEnabled(false)}
+              className="px-gutter-sm py-1 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-sm transition-colors"
+            >
+              Turn off
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss update notification"
+              onClick={updateChecker.dismissBanner}
+              className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors"
+            >
+              <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                close
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {activeSection === "works" ? (
         <div key="works" className="animate-panel-in">
           <WorksView client={client} onUnauthorized={handleSessionExpired} />
@@ -1529,7 +1647,12 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         client={client}
         cloudMode={Boolean(authState.cloud?.official_cloud_mode)}
         escapeDisabled={
-          addBookOpen || logSessionOpen || accountOpen || privacyOpen || importExportOpen
+          addBookOpen ||
+          logSessionOpen ||
+          accountOpen ||
+          privacyOpen ||
+          importExportOpen ||
+          updatesOpen
         }
         sessionsRefreshKey={sessionsRefreshKey}
         onClose={() => setSelectedBook(null)}
@@ -1601,6 +1724,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       <PrivacyModal
         open={privacyOpen}
         authEnabled={authState.auth_enabled}
+        localAuthEnabled={Boolean(authState.local_auth_enabled)}
         cloudMode={Boolean(authState.cloud?.official_cloud_mode)}
         onExportData={handleExportData}
         onClose={() => setPrivacyOpen(false)}
@@ -1615,6 +1739,25 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         onImportCompleted={handleImportCompleted}
         onExportJson={handleExportData}
       />
+
+      {/* App & Server Updates Modal */}
+      {showUpdatesControl && (
+        <UpdateModal
+          open={updatesOpen}
+          notificationsEnabled={updateChecker.notificationsEnabled}
+          onToggleNotifications={updateChecker.setNotificationsEnabled}
+          updateStatus={updateChecker.updateStatus}
+          checking={updateChecker.checking}
+          applying={updateChecker.applying}
+          applyMessage={updateChecker.applyMessage}
+          errorMessage={updateChecker.errorMessage}
+          swUpdateReady={updateChecker.swUpdateReady}
+          onCheckNow={updateChecker.checkNow}
+          onApplySwUpdate={updateChecker.applySwUpdate}
+          onApplyServerUpdate={updateChecker.applyServerUpdate}
+          onClose={() => setUpdatesOpen(false)}
+        />
+      )}
 
       {/* Feedback & Rollback Toast */}
       <Toast toast={toast} onDismiss={() => setToast(null)} />

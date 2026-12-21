@@ -26,7 +26,7 @@ import {
 import { cleanIsbn, isValidHttpUrl, validateIsbn } from "../utils/isbn";
 import type { QueuedScanItem } from "../utils/scanQueue";
 import { BookCover } from "./BookCover";
-import { IsbnScannerPanel } from "./IsbnScannerPanel";
+import { type BulkScanOutcome, IsbnScannerPanel } from "./IsbnScannerPanel";
 import { StarRating } from "./StarRating";
 
 export interface AddBookModalProps {
@@ -36,7 +36,7 @@ export interface AddBookModalProps {
   defaultStatus?: ReadingStatus;
   contextNotice?: string | null;
   scanQueue?: QueuedScanItem[];
-  onEnqueueScan?: (isbn: string) => { added: boolean; queueCount: number };
+  onEnqueueScan?: (isbn: string) => BulkScanOutcome;
   onRemoveQueuedScan?: (isbn: string) => void;
   onClearScanQueue?: () => void;
   onClose: () => void;

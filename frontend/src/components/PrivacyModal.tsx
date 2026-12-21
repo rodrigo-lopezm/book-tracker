@@ -6,6 +6,7 @@ import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 export interface PrivacyModalProps {
   open: boolean;
   authEnabled: boolean;
+  localAuthEnabled?: boolean;
   cloudMode?: boolean;
   onExportData?: () => Promise<void>;
   onClose: () => void;
@@ -14,6 +15,7 @@ export interface PrivacyModalProps {
 export function PrivacyModal({
   open,
   authEnabled,
+  localAuthEnabled = false,
   cloudMode = false,
   onExportData,
   onClose,
@@ -111,8 +113,8 @@ export function PrivacyModal({
             {APP_NAME} uses zero advertising cookies, zero third-party analytics, and bundles all
             fonts locally (no Google Fonts CDN requests).{" "}
             {authEnabled
-              ? "When sign-in is enabled, only strictly necessary HttpOnly authentication cookies (bt_session and temporary bt_oauth_state) plus local theme/view preferences are used."
-              : "In self-hosted mode, your library stays on your own server and only local theme/view preferences are stored in your browser."}
+              ? "When sign-in is enabled, only strictly necessary HttpOnly authentication cookies (bt_session and temporary bt_oauth_state), local UI preferences/scan queue (localStorage), and a static-shell-only PWA cache (never caching /api/ or /health) are used."
+              : "In self-hosted mode, your library stays on your own server and only local UI preferences, your optional barcode scan queue (localStorage), and a static-shell-only PWA cache (never caching /api/ or /health) are stored in your browser."}
           </p>
         </section>
 
@@ -124,10 +126,11 @@ export function PrivacyModal({
           <ul className="list-disc pl-5 font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant flex flex-col gap-1">
             <li>
               <strong>
-                {authEnabled ? "Access & Portability (Art. 15 & 20):" : "Portable JSON backup:"}
+                {authEnabled ? "Access & Portability (Art. 15 & 20):" : "Portable CSV & JSON backup:"}
               </strong>{" "}
               Export your complete tracked library, reading sessions, and edition overrides anytime
-              as portable JSON.
+              as portable JSON or Goodreads-superset CSV, and restore backups cleanly whenever you
+              migrate servers.
             </li>
             <li>
               <strong>{authEnabled ? "Rectification (Art. 16):" : "Full edit control:"}</strong>{" "}
@@ -143,11 +146,19 @@ export function PrivacyModal({
             </li>
             <li>
               {authEnabled ? (
-                <>
-                  <strong>No passwords stored:</strong> Authentication uses OAuth 2.0 + PKCE (S256),
-                  and ISBN lookups to Open Library or Google Books never transmit your personal
-                  identity.
-                </>
+                localAuthEnabled ? (
+                  <>
+                    <strong>Strong local &amp; OAuth authentication:</strong> Local passwords are
+                    hashed with Argon2id (or OWASP memory-hard scrypt fallback), OAuth uses PKCE
+                    (S256), and ISBN lookups never transmit your personal identity.
+                  </>
+                ) : (
+                  <>
+                    <strong>No passwords stored:</strong> Authentication uses OAuth 2.0 + PKCE
+                    (S256), and ISBN lookups to Open Library or Google Books never transmit your
+                    personal identity.
+                  </>
+                )
               ) : (
                 <>
                   <strong>Private ISBN lookups:</strong> Metadata lookups to Open Library or Google
@@ -155,6 +166,11 @@ export function PrivacyModal({
                   or personal library.
                 </>
               )}
+            </li>
+            <li>
+              <strong>On-device barcode scanning:</strong> Optional camera and barcode photo
+              decoding run 100% locally in your browser; zero camera frames or photos are ever
+              uploaded to any server.
             </li>
           </ul>
         </section>

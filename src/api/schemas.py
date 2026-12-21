@@ -1383,3 +1383,21 @@ class JsonBackupRestoreResponse(BaseModel):
     sessions_skipped_count: int
     overrides_restored_count: int
     warnings: list[str] = Field(default_factory=list)
+
+
+class UpdateStatusResponse(BaseModel):
+    current_version: str
+    latest_version: str | None = None
+    update_available: bool = False
+    check_enabled: bool = True
+    status: Literal["up_to_date", "update_available", "disabled", "unavailable"]
+    release_url: str | None = None
+    published_at: str | None = None
+    checked_at: str | None = None
+    can_trigger_update: bool = False
+    error_message: str | None = None
+
+
+class UpdateApplyResponse(BaseModel):
+    triggered: bool
+    message: str

@@ -3478,6 +3478,72 @@ class SQLiteBookRepository:
             raise RuntimeError("Parent reading record disappeared after session save.")
         return _reading_session_from_row(session_row), updated_record
 
+    def add_reading_sessions_bulk(
+        self,
+        user_id: str,
+        record_id: int,
+        sessions: Sequence[Mapping[str, Any]],
+        *,
+        promote_to_read: bool = False,
+    ) -> int:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id) or not sessions:
+            return 0
+        validated_rows = [
+            validate_reading_session_fields(
+                session_date=item["session_date"],
+                pages_read=item.get("pages_read"),
+                current_page=item.get("current_page"),
+                duration_minutes=item.get("duration_minutes"),
+                current_chapter=item.get("current_chapter"),
+                notes=item.get("notes"),
+            )
+            for item in sessions
+        ]
+
+        with self._connection:
+            existing = self._connection.execute(
+                "SELECT id, status FROM user_books WHERE id = ? AND user_id = ?",
+                (record_id, clean_user_id),
+            ).fetchone()
+            if existing is None:
+                return 0
+
+            self._connection.executemany(
+                """
+                INSERT INTO reading_sessions (
+                    user_book_id, session_date, pages_read, current_page,
+                    duration_minutes, current_chapter, notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        record_id,
+                        valid_date,
+                        valid_pages,
+                        valid_current_page,
+                        valid_duration,
+                        valid_chapter,
+                        valid_notes,
+                    )
+                    for (
+                        valid_date,
+                        valid_pages,
+                        valid_current_page,
+                        valid_duration,
+                        valid_chapter,
+                        valid_notes,
+                    ) in validated_rows
+                ],
+            )
+            if promote_to_read and str(existing["status"]) == "to_read":
+                self._connection.execute(
+                    "UPDATE user_books SET status = 'reading' WHERE id = ? AND user_id = ?",
+                    (record_id, clean_user_id),
+                )
+        return len(validated_rows)
+
     def list_reading_sessions(
         self,
         user_id: str,

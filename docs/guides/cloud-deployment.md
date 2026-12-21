@@ -121,13 +121,13 @@ All fonts and Material Symbols icons are bundled locally via `@fontsource/*`, so
 
 ### Option A: Vercel (`frontend/vercel.json`)
 1. Import the repository in **Vercel** and set **Root Directory** to `frontend`.
-2. Vercel automatically reads [`frontend/vercel.json`](../../frontend/vercel.json) (Vite build, SPA rewrite, strict `Content-Security-Policy` + HSTS/XFO security headers, immutable asset caching).
+2. Vercel automatically reads [`frontend/vercel.json`](../../frontend/vercel.json) (Vite build, SPA rewrite, strict `Content-Security-Policy` with `img-src ... blob:` & `worker-src 'self'`, `Permissions-Policy: camera=(self)` for on-device barcode scanning, `/sw.js` `no-cache` headers for PWA updates, HSTS/XFO security headers, and immutable asset caching).
 3. Add build environment variable:
    * `VITE_API_BASE_URL` = `https://api.books.example.com` (exact backend origin, no trailing slash)
 4. Deploy!
 
 ### Option B: Netlify (`frontend/netlify.toml`)
-1. Import the repository in **Netlify**, set **Base directory** to `frontend` (reads [`frontend/netlify.toml`](../../frontend/netlify.toml), including SPA fallback and strict `Content-Security-Policy` + security headers).
+1. Import the repository in **Netlify**, set **Base directory** to `frontend` (reads [`frontend/netlify.toml`](../../frontend/netlify.toml), including SPA fallback, `camera=(self)` + PWA CSP headers, and `/sw.js` `no-cache` headers).
 2. Add environment variable `VITE_API_BASE_URL` = `https://api.books.example.com`.
 3. Deploy!
 
@@ -137,7 +137,8 @@ All fonts and Material Symbols icons are bundled locally via `@fontsource/*`, so
    * **Build command:** `npm run build`
    * **Output directory:** `dist`
    * **Environment variable:** `VITE_API_BASE_URL=https://api.books.example.com`
-2. Attach your custom domain via Cloudflare DNS (`books.example.com` → Pages, `api.books.example.com` → Render/Fly.io).
+2. Add matching security & PWA headers via a Cloudflare Pages `_headers` file or Transform Rules (`Permissions-Policy: camera=(self)`, CSP allowing `img-src 'self' https: data: blob:` and `worker-src 'self'`, and `Cache-Control: no-cache, no-store, must-revalidate` on `/sw.js`).
+3. Attach your custom domain via Cloudflare DNS (`books.example.com` → Pages, `api.books.example.com` → Render/Fly.io).
 
 ---
 
@@ -159,7 +160,11 @@ Before sharing the public URL, run through these checks:
    * Click **Download my data (JSON)** and verify the downloaded archive contains profile, books, sessions, and overrides.
    * Test **Edit display name** (`PATCH /api/auth/me`).
    * Create a throwaway test account and verify **Delete account** (`DELETE /api/auth/me`) erases it completely and invalidates the old session cookie.
-5. **Privacy & Headers Audit:** Open browser DevTools → Network & Application → Cookies:
+5. **Migration, Barcode Scanner & PWA Verification:**
+   * Test **Import / Export** (CSV preview/import/export and JSON backup preview/restore) and confirm free-tier cloud quotas & per-user edition overrides are respected.
+   * On mobile HTTPS, open **Add Book → Scan ISBN** and verify live camera barcode detection works without CSP or `Permissions-Policy` errors.
+   * Confirm the Service Worker (`/sw.js`) registers cleanly and **never** caches `/api/` or `/health` responses in DevTools → Application → Cache Storage.
+6. **Privacy & Headers Audit:** Open browser DevTools → Network & Application → Cookies:
    * Verify **zero** requests to `fonts.googleapis.com` or `fonts.gstatic.com`.
    * Verify **only** `bt_session` (`HttpOnly`, `Secure`) exists when signed in.
    * Complete the operator checklist in [`docs/LEGAL_GDPR.md`](../LEGAL_GDPR.md).

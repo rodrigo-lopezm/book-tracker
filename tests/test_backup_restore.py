@@ -290,3 +290,101 @@ def test_match_existing_backup_entry_prefers_isbn_then_match_key() -> None:
         is by_key_record
     )
     assert match_existing_backup_entry(manual_entry, {}, {}) is None
+
+
+def test_backup_multi_edition_matching_authorless_caps_null_bytes_and_strict_override_flag() -> (
+    None
+):
+    from src.core.backup_restore import MAX_WORK_ID_LENGTH
+    from src.core.csv_migration import (
+        MAX_AUTHOR_NAME_LENGTH,
+        MAX_AUTHORS_COUNT,
+        MAX_PUBLISHER_LENGTH,
+        build_existing_lookup,
+    )
+
+    dune_ed1 = UserBook(
+        id=1,
+        user_id="u1",
+        book=Book(isbn="9780441172719", title="Dune", authors=["Frank Herbert"]),
+        status="completed",
+    )
+    authorless_manual = UserBook(
+        id=2,
+        user_id="u1",
+        book=Book(isbn=None, title="Untitled Zine", authors=[]),
+        status="to_read",
+    )
+    cloud_isbnless = UserBook(
+        id=3,
+        user_id="u1",
+        book=Book(isbn=None, title="The Hobbit", authors=["J.R.R. Tolkien"]),
+        status="reading",
+    )
+    by_isbn, by_match_key = build_existing_lookup([dune_ed1, authorless_manual, cloud_isbnless])
+
+    payload = {
+        "schema_version": "1.0",
+        "books": [
+            # Distinct ISBN edition of Dune must NOT collide with dune_ed1
+            {
+                "record": {
+                    "status": "completed",
+                    "has_user_override": "false",
+                    "book": {
+                        "isbn": "9780441013593",
+                        "title": "Dune\x00",
+                        "authors": [f"Frank Herbert\x00 {'x' * 300}"]
+                        + [f"Coauthor {i}" for i in range(MAX_AUTHORS_COUNT + 5)],
+                        "publisher": "P" * (MAX_PUBLISHER_LENGTH + 40),
+                        "work_id": "openlibrary:/works/" + ("W" * (MAX_WORK_ID_LENGTH + 20)),
+                        "cover_url": "https:///no-hostname.jpg",
+                        "source": "manual",
+                    },
+                },
+                "sessions": [],
+            },
+            # Authorless ISBN-less book matches existing authorless_manual
+            {
+                "record": {
+                    "status": "to_read",
+                    "book": {"isbn": None, "title": "Untitled Zine", "authors": []},
+                },
+                "sessions": [],
+            },
+            # ISBN row matches existing ISBN-less Cloud Mode book via match_key
+            {
+                "record": {
+                    "status": "completed",
+                    "book": {
+                        "isbn": "9780044403371",
+                        "title": "The Hobbit",
+                        "authors": ["J.R.R. Tolkien"],
+                    },
+                },
+                "sessions": [],
+            },
+        ],
+    }
+
+    parsed = parse_backup_json(json.dumps(payload))
+    assert len(parsed.entries) == 3
+    ed2, zine, hobbit = parsed.entries
+
+    # Strict boolean parsing: string "false" must NOT be treated as True
+    assert ed2.has_user_override is False
+    assert "\x00" not in ed2.title
+    assert len(ed2.authors) <= MAX_AUTHORS_COUNT
+    assert all(len(a) <= MAX_AUTHOR_NAME_LENGTH and "\x00" not in a for a in ed2.authors)
+    assert ed2.publisher is not None and len(ed2.publisher) <= MAX_PUBLISHER_LENGTH
+    assert ed2.work_id is None
+    assert ed2.cover_url is None
+    assert any("work_id" in w for w in ed2.warnings)
+    assert any("cover_url" in w for w in ed2.warnings)
+
+    # Distinct ISBN edition does not collide with dune_ed1
+    assert match_existing_backup_entry(ed2, by_isbn, by_match_key) is None
+    # Authorless ISBN-less book deduplicates cleanly
+    assert match_existing_backup_entry(zine, by_isbn, by_match_key) is authorless_manual
+    # ISBN entry matches existing ISBN-less Cloud Mode record
+    assert match_existing_backup_entry(hobbit, by_isbn, by_match_key) is cloud_isbnless

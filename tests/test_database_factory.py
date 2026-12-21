@@ -41,6 +41,7 @@ class FakePostgresCursor:
 class FakePostgresConnection:
     def __init__(self, responses: list[FakePostgresCursor] | None = None) -> None:
         self.executed: list[tuple[str, tuple[Any, ...] | None]] = []
+        self.executed_many: list[tuple[str, list[tuple[Any, ...]]]] = []
         self._responses = list(responses or [])
         self.transactions_started = 0
         self.closed = False
@@ -49,6 +50,16 @@ class FakePostgresConnection:
     def transaction(self) -> Iterator[None]:
         self.transactions_started += 1
         yield
+
+    @contextmanager
+    def cursor(self) -> Iterator[Any]:
+        conn = self
+
+        class _BatchCursor:
+            def executemany(self, sql: str, params_seq: list[tuple[Any, ...]]) -> None:
+                conn.executed_many.append((sql, list(params_seq)))
+
+        yield _BatchCursor()
 
     def execute(self, sql: str, params: tuple[Any, ...] | None = None) -> FakePostgresCursor:
         self.executed.append((sql, params))
@@ -1717,3 +1728,59 @@ def test_postgres_local_password_user_methods_contract() -> None:
     rehashed = repo.update_user_password("u-local-1", "$argon2id$rehash", bump_token_version=False)
     assert rehashed is not None
     assert repo.update_user_password("   ", "$argon2id$new") is None
+
+
+def test_postgres_add_reading_sessions_bulk_contract() -> None:
+    conn = FakePostgresConnection(
+        responses=[
+            FakePostgresCursor(fetchone_result={"id": 12, "status": "to_read"}),
+            FakePostgresCursor(fetchone_result=None),  # missing record
+            FakePostgresCursor(fetchone_result={"id": 12, "status": "to_read"}),
+            FakePostgresCursor(),  # promote UPDATE
+        ]
+    )
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    # Empty or invalid ID returns 0 without querying DB
+    assert repo.add_reading_sessions_bulk("u1", 12, []) == 0
+    assert (
+        repo.add_reading_sessions_bulk("u1", 0, [{"session_date": "2026-01-01", "pages_read": 5}])
+        == 0
+    )
+
+    inserted = repo.add_reading_sessions_bulk(
+        "u1",
+        12,
+        [
+            {"session_date": "2026-01-01", "pages_read": 20, "current_page": 20},
+            {"session_date": "2026-01-02", "pages_read": 30, "current_page": 50},
+        ],
+        promote_to_read=False,
+    )
+    assert inserted == 2
+    assert conn.transactions_started == 1
+    assert len(conn.executed_many) == 1
+    bulk_sql, bulk_params = conn.executed_many[0]
+    assert "INSERT INTO reading_sessions" in bulk_sql
+    assert len(bulk_params) == 2
+    assert bulk_params[0][0] == 12
+    # promote_to_read=False must not run UPDATE user_books
+    assert not any("UPDATE user_books SET status = 'reading'" in sql for sql, _ in conn.executed)
+
+    # Missing record returns 0
+    assert (
+        repo.add_reading_sessions_bulk(
+            "u1", 999, [{"session_date": "2026-01-03", "pages_read": 10}]
+        )
+        == 0
+    )
+
+    # promote_to_read=True promotes to_read -> reading
+    promoted = repo.add_reading_sessions_bulk(
+        "u1",
+        12,
+        [{"session_date": "2026-01-04", "pages_read": 10}],
+        promote_to_read=True,
+    )
+    assert promoted == 1
+    assert any("UPDATE user_books SET status = 'reading'" in sql for sql, _ in conn.executed)
