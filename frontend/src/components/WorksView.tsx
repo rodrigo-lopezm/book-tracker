@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, type BookTrackerApiClient } from "../api/client";
+import { useAnimatedPresence, usePreservedValue } from "../hooks/useAnimatedPresence";
 import type { BookResponse, WorkRankingResponse } from "../types/api";
 import {
   LITERARY_FORM_LABELS,
@@ -25,6 +26,11 @@ export function WorksView({ client, onUnauthorized }: WorksViewProps) {
   const [error, setError] = useState<string | null>(null);
 
   const [expandedWorkId, setExpandedWorkId] = useState<number | null>(null);
+  const { rendered: editionsPanelRendered, closing: editionsPanelClosing } = useAnimatedPresence(
+    expandedWorkId !== null,
+    110,
+  );
+  const activeExpandedWorkId = usePreservedValue(expandedWorkId, editionsPanelRendered);
   const [editionsByWork, setEditionsByWork] = useState<Record<number, BookResponse[]>>({});
   const [loadingWorkId, setLoadingWorkId] = useState<number | null>(null);
   const [editionsErrorByWork, setEditionsErrorByWork] = useState<Record<number, string>>({});
@@ -198,6 +204,9 @@ export function WorksView({ client, onUnauthorized }: WorksViewProps) {
           {rankings.map((entry, idx) => {
             const rankNumber = offset + idx + 1;
             const isExpanded = expandedWorkId === entry.work.id;
+            const showEditionsPanel =
+              isExpanded || (editionsPanelClosing && activeExpandedWorkId === entry.work.id);
+            const isClosingEditions = !isExpanded && showEditionsPanel;
             const editions = editionsByWork[entry.work.id];
             const editionsError = editionsErrorByWork[entry.work.id];
             const isLoadingEditions = loadingWorkId === entry.work.id;
@@ -281,22 +290,31 @@ export function WorksView({ client, onUnauthorized }: WorksViewProps) {
                       type="button"
                       onClick={() => void handleToggleEditions(entry.work.id)}
                       aria-expanded={isExpanded}
-                      className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary font-label text-label-md text-light-on-surface dark:text-dark-on-surface transition-colors duration-state-change"
+                      className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary active:scale-[0.97] font-label text-label-md text-light-on-surface dark:text-dark-on-surface transition-all duration-state-change"
                     >
                       <span>
                         {entry.tracked_editions}{" "}
                         {entry.tracked_editions === 1 ? "edition" : "editions"}
                       </span>
-                      <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
-                        {isExpanded ? "expand_less" : "expand_more"}
+                      <span
+                        aria-hidden="true"
+                        className={`material-symbols-outlined text-[18px] transition-transform duration-state-change ${
+                          isExpanded ? "rotate-180" : ""
+                        }`}
+                      >
+                        expand_more
                       </span>
                     </button>
                   </div>
                 </div>
 
                 {/* Expandable Editions List */}
-                {isExpanded && (
-                  <div className="border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container px-gutter-lg py-gutter-md">
+                {showEditionsPanel && (
+                  <div
+                    className={`border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container px-gutter-lg py-gutter-md ${
+                      isClosingEditions ? "animate-panel-out pointer-events-none" : "animate-panel-in"
+                    }`}
+                  >
                     {isLoadingEditions && (
                       <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
                         Loading editions...

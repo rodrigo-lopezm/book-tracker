@@ -445,11 +445,19 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const handleLocalLogin = useCallback(
     async (payload: LocalLoginRequest) => {
       const user = await client.loginLocal(payload);
+      let refreshed: AuthMeResponse | null = null;
       try {
-        const refreshed = await client.getAuthMe();
-        setAuthState(refreshed);
+        refreshed = await client.getAuthMe();
       } catch {
         setAuthState((prev) => (prev ? { ...prev, authenticated: true, user } : prev));
+        setAuthError(null);
+        return;
+      }
+      setAuthState(refreshed);
+      if (refreshed.auth_enabled && !refreshed.authenticated) {
+        throw new Error(
+          'Sign-in succeeded, but your browser did not keep the session cookie. If you are accessing this server over plain HTTP (not HTTPS), set COOKIE_SECURE="false" in your server .env and restart the backend, or ensure cookies are allowed for this site.',
+        );
       }
       setAuthError(null);
     },
@@ -459,11 +467,20 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const handleLocalRegister = useCallback(
     async (payload: LocalRegisterRequest) => {
       const user = await client.registerLocal(payload);
+      let refreshed: AuthMeResponse | null = null;
       try {
-        const refreshed = await client.getAuthMe();
-        setAuthState(refreshed);
+        refreshed = await client.getAuthMe();
       } catch {
         setAuthState((prev) => (prev ? { ...prev, authenticated: true, user } : prev));
+        setAuthError(null);
+        showToast("info", `Welcome to Leafline, ${user.display_name || user.username || "reader"}!`);
+        return;
+      }
+      setAuthState(refreshed);
+      if (refreshed.auth_enabled && !refreshed.authenticated) {
+        throw new Error(
+          'Your account was created, but your browser did not keep the session cookie. If you are accessing this server over plain HTTP (not HTTPS), set COOKIE_SECURE="false" in your server .env and restart the backend, then sign in.',
+        );
       }
       setAuthError(null);
       showToast("info", `Welcome to Leafline, ${user.display_name || user.username || "reader"}!`);
@@ -1015,20 +1032,26 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       totalBooks={libraryTotal ?? totalBooks}
     >
       {activeSection === "works" ? (
-        <WorksView client={client} onUnauthorized={handleSessionExpired} />
+        <div key="works" className="animate-panel-in">
+          <WorksView client={client} onUnauthorized={handleSessionExpired} />
+        </div>
       ) : activeSection === "analytics" ? (
-        <AnalyticsView
-          client={client}
-          cloudStatus={authState.cloud}
-          refreshKey={analyticsRefreshKey}
-          onOpenAddBook={() => setAddBookOpen(true)}
-          onOpenLogSession={() => handleOpenLogSession(null)}
-          onUnauthorized={handleSessionExpired}
-        />
+        <div key="analytics" className="animate-panel-in">
+          <AnalyticsView
+            client={client}
+            cloudStatus={authState.cloud}
+            refreshKey={analyticsRefreshKey}
+            onOpenAddBook={() => setAddBookOpen(true)}
+            onOpenLogSession={() => handleOpenLogSession(null)}
+            onUnauthorized={handleSessionExpired}
+          />
+        </div>
       ) : activeSection === "support" ? (
-        <SupportView />
+        <div key="support" className="animate-panel-in">
+          <SupportView />
+        </div>
       ) : (
-        <div className="flex flex-col gap-gutter-lg">
+        <div key={activeSection} className="flex flex-col gap-gutter-lg animate-panel-in">
           {/* Header & View Toolbar */}
           <section className="flex flex-col gap-gutter-md">
             <div className="flex flex-wrap items-end justify-between gap-gutter-md">
@@ -1130,9 +1153,14 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
                   onClick={() => void loadLibrary({ forceHealthCheck: true })}
                   disabled={loading}
                   aria-label="Refresh library"
-                  className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary hover:text-light-primary dark:hover:text-dark-primary disabled:opacity-50 transition-colors duration-state-change"
+                  className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary hover:text-light-primary dark:hover:text-dark-primary active:scale-95 disabled:opacity-50 transition-all duration-state-change"
                 >
-                  <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
+                  <span
+                    aria-hidden="true"
+                    className={`material-symbols-outlined text-[18px] ${
+                      loading ? "animate-spin" : ""
+                    }`}
+                  >
                     refresh
                   </span>
                 </button>
@@ -1149,17 +1177,27 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
             />
           </section>
 
-          {/* Loading State */}
-          {loading && (
+          {/* Initial Cold Loading Skeleton */}
+          {loading && books.length === 0 && (
             <section
               aria-label="Loading library"
               className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-gutter-lg"
             >
-              {[0, 1, 2].map((slot) => (
+              {[0, 1, 2, 3, 4, 5].map((slot) => (
                 <div
                   key={slot}
-                  className="h-64 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant animate-pulse"
-                />
+                  className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden animate-pulse"
+                >
+                  <div className="aspect-video w-full bg-light-surface-container-high dark:bg-dark-surface-container-high" />
+                  <div className="p-gutter-md flex flex-col gap-gutter-sm">
+                    <div className="h-5 w-3/4 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high" />
+                    <div className="h-4 w-1/2 rounded bg-light-surface-container dark:bg-dark-surface-container" />
+                    <div className="pt-gutter-sm mt-gutter-xs border-t border-light-surface-container-high dark:border-dark-outline-variant flex items-center justify-between gap-2">
+                      <div className="h-6 w-28 rounded-full bg-light-surface-container dark:bg-dark-surface-container" />
+                      <div className="h-4 w-20 rounded bg-light-surface-container dark:bg-dark-surface-container" />
+                    </div>
+                  </div>
+                </div>
               ))}
             </section>
           )}
@@ -1241,9 +1279,14 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
             </section>
           )}
 
-          {/* Library Content (Cover Grid or Sortable Table) */}
-          {!loading && !error && books.length > 0 && (
-            <>
+          {/* Library Content (Cover Grid or Sortable Table — stays mounted during refreshes for snappy UX) */}
+          {!error && books.length > 0 && (
+            <div
+              aria-busy={loading}
+              className={`flex flex-col gap-gutter-lg transition-opacity duration-state-change ${
+                loading ? "opacity-60 pointer-events-none" : "opacity-100"
+              }`}
+            >
               {viewMode === "grid" ? (
                 <BookGrid
                   books={books}
@@ -1276,9 +1319,9 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
                 <div className="flex items-center gap-gutter-sm">
                   <button
                     type="button"
-                    disabled={!hasPrev}
+                    disabled={!hasPrev || loading}
                     onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
-                    className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary font-label text-label-md text-light-on-surface dark:text-dark-on-surface disabled:opacity-40 transition-colors duration-state-change"
+                    className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary active:scale-[0.97] font-label text-label-md text-light-on-surface dark:text-dark-on-surface disabled:opacity-40 transition-all duration-state-change"
                   >
                     <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
                       chevron_left
@@ -1287,9 +1330,9 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
                   </button>
                   <button
                     type="button"
-                    disabled={!hasNext}
+                    disabled={!hasNext || loading}
                     onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
-                    className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary font-label text-label-md text-light-on-surface dark:text-dark-on-surface disabled:opacity-40 transition-colors duration-state-change"
+                    className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary active:scale-[0.97] font-label text-label-md text-light-on-surface dark:text-dark-on-surface disabled:opacity-40 transition-all duration-state-change"
                   >
                     <span>Next</span>
                     <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
@@ -1298,7 +1341,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
                   </button>
                 </div>
               </footer>
-            </>
+            </div>
           )}
         </div>
       )}

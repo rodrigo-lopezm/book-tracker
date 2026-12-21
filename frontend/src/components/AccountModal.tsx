@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { safeHttpUrl } from "../config";
+import { useAnimatedPresence, usePreservedValue } from "../hooks/useAnimatedPresence";
 import type {
   AuthUserResponse,
   ChangePasswordRequest,
@@ -39,7 +40,7 @@ export interface AccountModalProps {
 
 export function AccountModal({
   open,
-  user,
+  user: userProp,
   cloudStatus,
   localAuthEnabled = false,
   availableProviders,
@@ -81,6 +82,10 @@ export function AccountModal({
     exportingData ||
     deletingAccount;
 
+  const isOpen = open && Boolean(userProp);
+  const { rendered, closing } = useAnimatedPresence(isOpen, 115);
+  const activeUser = usePreservedValue(userProp, rendered);
+
   useEffect(() => {
     if (!open) {
       setActionError(null);
@@ -93,7 +98,7 @@ export function AccountModal({
       setDeleteConfirmText("");
       return;
     }
-    setNameInput(user?.display_name ?? "");
+    setNameInput(userProp?.display_name ?? "");
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !isBusy) {
         onClose();
@@ -101,11 +106,13 @@ export function AccountModal({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, isBusy, onClose, user?.display_name]);
+  }, [open, isBusy, onClose, userProp?.display_name]);
 
-  if (!open || !user) {
+  if (!rendered || !activeUser) {
     return null;
   }
+
+  const user = activeUser;
 
   const safeSupporterUrl = safeHttpUrl(cloudStatus?.supporter_url);
 
@@ -252,9 +259,11 @@ export function AccountModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-gutter-md bg-black/50 backdrop-blur-[2px]"
+      className={`fixed inset-0 z-50 flex items-center justify-center p-gutter-md bg-black/50 backdrop-blur-[2px] ${
+        closing ? "animate-backdrop-out pointer-events-none" : "animate-backdrop-in"
+      }`}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !isBusy) {
+        if (event.target === event.currentTarget && !isBusy && !closing) {
           onClose();
         }
       }}
@@ -263,7 +272,9 @@ export function AccountModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="account-modal-title"
-        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-lg shadow-xl"
+        className={`w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-lg shadow-xl ${
+          closing ? "animate-modal-out" : "animate-modal-in"
+        }`}
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-gutter-md">

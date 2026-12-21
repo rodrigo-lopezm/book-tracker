@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { APP_NAME, SOURCE_REPOSITORY_URL } from "../config";
+import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 
 export interface PrivacyModalProps {
   open: boolean;
@@ -34,7 +35,9 @@ export function PrivacyModal({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, exporting, onClose]);
 
-  if (!open) {
+  const { rendered, closing } = useAnimatedPresence(open, 115);
+
+  if (!rendered) {
     return null;
   }
 
@@ -55,9 +58,11 @@ export function PrivacyModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-gutter-md bg-black/50 backdrop-blur-[2px]"
+      className={`fixed inset-0 z-50 flex items-center justify-center p-gutter-md bg-black/50 backdrop-blur-[2px] ${
+        closing ? "animate-backdrop-out pointer-events-none" : "animate-backdrop-in"
+      }`}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !exporting) {
+        if (event.target === event.currentTarget && !exporting && !closing) {
           onClose();
         }
       }}
@@ -66,7 +71,9 @@ export function PrivacyModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="privacy-modal-title"
-        className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-md shadow-xl"
+        className={`w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-md shadow-xl ${
+          closing ? "animate-modal-out" : "animate-modal-in"
+        }`}
       >
         <div className="flex items-start justify-between gap-gutter-md">
           <div>
