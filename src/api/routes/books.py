@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
@@ -17,6 +18,14 @@ from src.api.schemas import (
     BookResponse,
     CommunitySuggestionsResponse,
     CreateReadingSessionRequest,
+    CsvEnrichRequest,
+    CsvEnrichResponse,
+    CsvImportPreviewRequest,
+    CsvImportPreviewResponse,
+    CsvImportPreviewRow,
+    CsvImportRequest,
+    CsvImportResponse,
+    CsvRowIssueResponse,
     LinkEditionWorkRequest,
     PaginatedResponse,
     PatchBookEditionRequest,
@@ -31,6 +40,13 @@ from src.api.schemas import (
     WorkResponse,
 )
 from src.core.consensus import compute_community_suggestions
+from src.core.csv_migration import (
+    ParsedCsvBookRow,
+    build_existing_lookup,
+    export_books_to_csv,
+    match_existing_record,
+    parse_books_csv,
+)
 from src.core.errors import ProviderUnavailableError
 from src.core.interfaces import (
     DEFAULT_PAGE_LIMIT,
@@ -41,7 +57,7 @@ from src.core.interfaces import (
     SortDirection,
     UserBookSortField,
 )
-from src.core.models import Book, User
+from src.core.models import Book, User, UserBook
 from src.core.normalizers import normalize_book
 from src.core.utils import to_isbn13, validate_isbn
 from src.core.validators import (
@@ -231,6 +247,407 @@ def lookup_book(
         existing_record=(
             UserBookResponse.from_domain(existing_record) if existing_record is not None else None
         ),
+    )
+
+
+MAX_CSV_PREVIEW_SAMPLES = 25
+MAX_CSV_IMPORT_WARNINGS = 50
+
+
+def _get_cloud_quota_state(
+    repository: BookRepository,
+    user_id: str,
+    cloud_config: CloudConfig,
+) -> tuple[int | None, int | None]:
+    if not cloud_config.official_cloud_mode:
+        return None, None
+    user = repository.get_user_by_id(user_id)
+    max_books = cloud_config.max_books_for_user(user)
+    if max_books is None:
+        return None, None
+    tracked_count = repository.count_user_books(user_id)
+    return max_books, max(0, max_books - tracked_count)
+
+
+def _needs_metadata_enrichment(book: Book) -> bool:
+    if book.isbn is None or not validate_isbn(book.isbn):
+        return False
+    return not book.cover_url or not book.genres or book.page_count is None or not book.language
+
+
+def _build_missing_edition_patch(
+    existing_book: Book,
+    *,
+    book_format: str | None = None,
+    language: str | None = None,
+    page_count: int | None = None,
+    duration_minutes: int | None = None,
+    publisher: str | None = None,
+    publish_date: str | None = None,
+    cover_url: str | None = None,
+    literary_form: str | None = None,
+    genres: Sequence[str] | None = None,
+) -> dict[str, object]:
+    patch: dict[str, object] = {}
+    if existing_book.format is None and book_format is not None:
+        patch["book_format"] = book_format
+    if not existing_book.language and language:
+        patch["language"] = language
+    if existing_book.page_count is None and page_count is not None:
+        patch["page_count"] = page_count
+    if existing_book.duration_minutes is None and duration_minutes is not None:
+        patch["duration_minutes"] = duration_minutes
+    if not existing_book.publisher and publisher:
+        patch["publisher"] = publisher
+    if not existing_book.publish_date and publish_date:
+        patch["publish_date"] = publish_date
+    if not existing_book.cover_url and cover_url:
+        patch["cover_url"] = cover_url
+    if existing_book.literary_form is None and literary_form is not None:
+        patch["literary_form"] = literary_form
+    clean_genres = [genre for genre in (genres or ()) if genre]
+    if not existing_book.genres and clean_genres:
+        patch["genres"] = clean_genres
+    return patch
+
+
+def _compute_non_destructive_user_book_patch(
+    existing: UserBook,
+    row: ParsedCsvBookRow,
+) -> dict[str, object]:
+    patch: dict[str, object] = {}
+    if (existing.status == "to_read" and row.status != "to_read") or (
+        row.status == "completed" and existing.status != "completed"
+    ):
+        patch["status"] = row.status
+    if existing.rating is None and row.rating is not None:
+        patch["rating"] = row.rating
+    if (existing.notes is None or not existing.notes.strip()) and row.notes:
+        patch["notes"] = row.notes
+    if (existing.read_date is None or not existing.read_date.strip()) and row.read_date:
+        patch["read_date"] = row.read_date
+    if row.rereads > existing.rereads:
+        patch["rereads"] = row.rereads
+    return patch
+
+
+@router.get("/export/csv")
+def export_books_csv(
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> Response:
+    records = repository.list_user_books(user_id)
+    csv_content = export_books_to_csv(records)
+    return Response(
+        content=csv_content,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="leafline-library.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/import/csv/preview", response_model=CsvImportPreviewResponse)
+def preview_csv_import(
+    payload: CsvImportPreviewRequest,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+    cloud_config: CloudConfigDep,
+) -> CsvImportPreviewResponse:
+    try:
+        parsed = parse_books_csv(payload.csv_text)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+    by_isbn, by_match_key = build_existing_lookup(repository.list_user_books(user_id))
+    seen_isbns: set[str] = set()
+    seen_match_keys: set[str] = set()
+    duplicate_count = 0
+    missing_isbn_count = 0
+    sample_rows: list[CsvImportPreviewRow] = []
+
+    for row in parsed.rows:
+        if row.isbn is None:
+            missing_isbn_count += 1
+        existing = match_existing_record(row, by_isbn, by_match_key)
+        in_csv_duplicate = (row.isbn is not None and row.isbn in seen_isbns) or (
+            bool(row.match_key) and row.match_key in seen_match_keys
+        )
+        is_duplicate = existing is not None or in_csv_duplicate
+        if is_duplicate:
+            duplicate_count += 1
+        else:
+            if row.isbn is not None:
+                seen_isbns.add(row.isbn)
+            if row.match_key:
+                seen_match_keys.add(row.match_key)
+
+        if len(sample_rows) < MAX_CSV_PREVIEW_SAMPLES:
+            sample_rows.append(
+                CsvImportPreviewRow(
+                    row_number=row.row_number,
+                    title=row.title,
+                    authors=list(row.authors),
+                    isbn=row.isbn,
+                    status=row.status,
+                    rating=row.rating,
+                    read_date=row.read_date,
+                    is_duplicate=is_duplicate,
+                    warnings=list(row.warnings),
+                )
+            )
+
+    invalid_rows = [
+        CsvRowIssueResponse(
+            row_number=issue.row_number,
+            title=issue.title,
+            reason=issue.reason,
+        )
+        for issue in parsed.invalid_rows[:MAX_CSV_PREVIEW_SAMPLES]
+    ]
+    cloud_max_books, cloud_remaining_slots = _get_cloud_quota_state(
+        repository, user_id, cloud_config
+    )
+
+    return CsvImportPreviewResponse(
+        detected_format=parsed.detected_format,
+        total_rows=parsed.total_rows,
+        ready_to_import=len(parsed.rows) - duplicate_count,
+        duplicate_count=duplicate_count,
+        invalid_count=len(parsed.invalid_rows),
+        missing_isbn_count=missing_isbn_count,
+        ignored_custom_shelves_count=parsed.ignored_custom_shelves_count,
+        sample_rows=sample_rows,
+        invalid_rows=invalid_rows,
+        cloud_max_books=cloud_max_books,
+        cloud_remaining_slots=cloud_remaining_slots,
+    )
+
+
+@router.post("/import/csv", response_model=CsvImportResponse)
+def import_csv_books(
+    payload: CsvImportRequest,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+    cloud_config: CloudConfigDep,
+) -> CsvImportResponse:
+    try:
+        parsed = parse_books_csv(payload.csv_text)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+    by_isbn, by_match_key = build_existing_lookup(repository.list_user_books(user_id))
+    current_user = repository.get_user_by_id(user_id) if cloud_config.official_cloud_mode else None
+    _, remaining_slots = _get_cloud_quota_state(repository, user_id, cloud_config)
+    isolate_new_isbn = cloud_config.official_cloud_mode and (
+        current_user is None or current_user.role != "admin"
+    )
+
+    imported_count = 0
+    updated_count = 0
+    skipped_duplicates_count = 0
+    skipped_quota_count = 0
+    enrichable_record_ids: list[int] = []
+    warnings: list[str] = []
+    dropped_warnings = 0
+
+    def _record_warning(message: str) -> None:
+        nonlocal dropped_warnings
+        if len(warnings) < MAX_CSV_IMPORT_WARNINGS:
+            warnings.append(message)
+        else:
+            dropped_warnings += 1
+
+    for row in parsed.rows:
+        for row_warning in row.warnings:
+            _record_warning(f"Row {row.row_number}: {row_warning}")
+
+        existing = match_existing_record(row, by_isbn, by_match_key)
+        if existing is not None:
+            if not payload.update_existing:
+                skipped_duplicates_count += 1
+                continue
+            patch_fields = _compute_non_destructive_user_book_patch(existing, row)
+            if not patch_fields:
+                skipped_duplicates_count += 1
+                continue
+            updated = repository.patch_user_book_by_id(
+                user_id=user_id,
+                record_id=existing.id,
+                **patch_fields,  # type: ignore[arg-type]
+            )
+            if updated is not None:
+                updated_count += 1
+                for key, value in list(by_isbn.items()):
+                    if value is existing:
+                        by_isbn[key] = updated
+                for key, value in list(by_match_key.items()):
+                    if value is existing:
+                        by_match_key[key] = updated
+            else:
+                skipped_duplicates_count += 1
+            continue
+
+        if remaining_slots is not None:
+            if remaining_slots <= 0:
+                skipped_quota_count += 1
+                continue
+            remaining_slots -= 1
+
+        cached_book = repository.get_book_by_isbn(row.isbn) if row.isbn is not None else None
+        cloud_override_patch: dict[str, object] = {}
+        if cached_book is not None:
+            book_id = repository.save_book(cached_book)
+            if cloud_config.official_cloud_mode:
+                cloud_override_patch = _build_missing_edition_patch(
+                    cached_book,
+                    book_format=row.book_format,
+                    language=row.language,
+                    page_count=row.page_count,
+                    duration_minutes=row.duration_minutes,
+                    publisher=row.publisher,
+                    publish_date=row.publish_date,
+                    cover_url=row.cover_url,
+                    literary_form=row.literary_form,
+                    genres=row.genres,
+                )
+        else:
+            book_isbn = None if isolate_new_isbn else row.isbn
+            created_by_user_id = user_id if book_isbn is None else None
+            manual_book = normalize_book(
+                Book(
+                    isbn=book_isbn,
+                    title=row.title,
+                    authors=list(row.authors),
+                    genres=list(row.genres) if row.genres is not None else None,
+                    publish_date=row.publish_date,
+                    literary_form=row.literary_form,
+                    format=row.book_format,
+                    page_count=row.page_count,
+                    duration_minutes=row.duration_minutes,
+                    language=row.language,
+                    publisher=row.publisher,
+                    cover_url=row.cover_url,
+                    source="manual",
+                    created_by_user_id=created_by_user_id,
+                ),
+                preserve_explicit_broad=True,
+            )
+            book_id = repository.save_book(manual_book)
+
+        record_id = repository.save_user_book(
+            user_id=user_id,
+            book_id=book_id,
+            status=row.status,
+            rating=row.rating,
+            rereads=row.rereads,
+            notes=row.notes,
+            read_date=row.read_date,
+        )
+        if cloud_override_patch:
+            saved = repository.patch_book_edition_by_record_id(
+                user_id=user_id,
+                record_id=record_id,
+                isolate_user_override=True,
+                **cloud_override_patch,  # type: ignore[arg-type]
+            )
+        else:
+            saved = repository.get_user_book_by_id(user_id, record_id)
+        if saved is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Imported reading record could not be reloaded.",
+            )
+
+        imported_count += 1
+        if saved.book.isbn:
+            by_isbn.setdefault(saved.book.isbn, saved)
+        if row.isbn:
+            by_isbn.setdefault(row.isbn, saved)
+        if row.match_key:
+            by_match_key.setdefault(row.match_key, saved)
+        if _needs_metadata_enrichment(saved.book):
+            enrichable_record_ids.append(record_id)
+
+    if dropped_warnings > 0:
+        warnings.append(f"...and {dropped_warnings} additional warning(s) omitted.")
+
+    return CsvImportResponse(
+        detected_format=parsed.detected_format,
+        imported_count=imported_count,
+        updated_count=updated_count,
+        skipped_duplicates_count=skipped_duplicates_count,
+        skipped_quota_count=skipped_quota_count,
+        invalid_count=len(parsed.invalid_rows),
+        enrichable_record_ids=enrichable_record_ids,
+        warnings=warnings,
+    )
+
+
+@router.post("/import/csv/enrich", response_model=CsvEnrichResponse)
+def enrich_csv_books(
+    payload: CsvEnrichRequest,
+    repository: RepositoryDep,
+    external_provider: ProviderDep,
+    user_id: UserIdDep,
+    cloud_config: CloudConfigDep,
+) -> CsvEnrichResponse:
+    processed_count = 0
+    enriched_count = 0
+    not_found_count = 0
+    provider_unavailable = False
+    provider_error: str | None = None
+
+    unique_record_ids = list(dict.fromkeys(payload.record_ids))
+    for record_id in unique_record_ids:
+        record = repository.get_user_book_by_id(user_id, record_id)
+        if record is None or record.book.isbn is None or not validate_isbn(record.book.isbn):
+            continue
+        canonical_isbn = to_isbn13(record.book.isbn)
+        try:
+            fetched = _fetch_verified_external_book(external_provider, canonical_isbn)
+        except ProviderUnavailableError as exc:
+            provider_unavailable = True
+            provider_error = str(exc)
+            break
+        processed_count += 1
+        if fetched is None:
+            not_found_count += 1
+            continue
+        edition_patch = _build_missing_edition_patch(
+            record.book,
+            book_format=fetched.format,
+            language=fetched.language,
+            page_count=fetched.page_count,
+            duration_minutes=fetched.duration_minutes,
+            publisher=fetched.publisher,
+            publish_date=fetched.publish_date,
+            cover_url=fetched.cover_url,
+            literary_form=fetched.literary_form,
+            genres=fetched.genres,
+        )
+        if edition_patch:
+            repository.patch_book_edition_by_record_id(
+                user_id=user_id,
+                record_id=record_id,
+                isolate_user_override=cloud_config.official_cloud_mode,
+                **edition_patch,  # type: ignore[arg-type]
+            )
+            enriched_count += 1
+
+    return CsvEnrichResponse(
+        processed_count=processed_count,
+        enriched_count=enriched_count,
+        not_found_count=not_found_count,
+        provider_unavailable=provider_unavailable,
+        provider_error=provider_error,
     )
 
 

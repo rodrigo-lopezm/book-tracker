@@ -484,3 +484,65 @@ export interface UserDataExportResponse {
   books: UserBookExportItemResponse[];
   edition_overrides: EditionOverrideExportResponse[];
 }
+
+export type CsvSourceFormat = "goodreads" | "storygraph" | "leafline" | "generic";
+
+export interface CsvImportPreviewRow {
+  row_number: number;
+  title: string;
+  authors: string[];
+  isbn: string | null;
+  status: ReadingStatus;
+  rating: number | null;
+  read_date: string | null;
+  is_duplicate: boolean;
+  warnings: string[];
+}
+
+export interface CsvRowIssueResponse {
+  row_number: number;
+  title: string | null;
+  reason: string;
+}
+
+export interface CsvImportPreviewResponse {
+  detected_format: CsvSourceFormat;
+  total_rows: number;
+  ready_to_import: number;
+  duplicate_count: number;
+  invalid_count: number;
+  missing_isbn_count: number;
+  ignored_custom_shelves_count: number;
+  sample_rows: CsvImportPreviewRow[];
+  invalid_rows: CsvRowIssueResponse[];
+  cloud_max_books: number | null;
+  cloud_remaining_slots: number | null;
+}
+
+export interface CsvImportRequest {
+  csv_text: string;
+  update_existing: boolean;
+}
+
+export interface CsvImportResponse {
+  detected_format: CsvSourceFormat;
+  imported_count: number;
+  updated_count: number;
+  skipped_duplicates_count: number;
+  skipped_quota_count: number;
+  invalid_count: number;
+  enrichable_record_ids: number[];
+  warnings: string[];
+}
+
+export interface CsvEnrichRequest {
+  record_ids: number[];
+}
+
+export interface CsvEnrichResponse {
+  processed_count: number;
+  enriched_count: number;
+  not_found_count: number;
+  provider_unavailable: boolean;
+  provider_error: string | null;
+}

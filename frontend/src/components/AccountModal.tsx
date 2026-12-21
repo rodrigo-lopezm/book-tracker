@@ -30,6 +30,7 @@ export interface AccountModalProps {
   onUnlinkProvider: (provider: OAuthProvider) => Promise<void>;
   onChangePassword?: (payload: ChangePasswordRequest) => Promise<void>;
   onUpdateDisplayName?: (displayName: string | null) => Promise<void>;
+  onOpenImportExport?: () => void;
   onExportData?: () => Promise<void>;
   onDeleteAccount?: () => Promise<void>;
   onOpenPrivacy?: () => void;
@@ -48,6 +49,7 @@ export function AccountModal({
   onUnlinkProvider,
   onChangePassword,
   onUpdateDisplayName,
+  onOpenImportExport,
   onExportData,
   onDeleteAccount,
   onOpenPrivacy,
@@ -610,7 +612,7 @@ export function AccountModal({
         )}
 
         {/* GDPR Data Portability & Account Erasure */}
-        {(onExportData || onDeleteAccount || onOpenPrivacy) && (
+        {(onOpenImportExport || onExportData || onDeleteAccount || onOpenPrivacy) && (
           <div className="flex flex-col gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
             <div className="flex items-center justify-between gap-gutter-sm">
               <h3 className="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
@@ -629,6 +631,20 @@ export function AccountModal({
             </div>
 
             <div className="flex flex-wrap items-center gap-gutter-sm">
+              {onOpenImportExport && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={onOpenImportExport}
+                  className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-xs rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary font-label text-label-md disabled:opacity-50 transition-colors duration-state-change"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                    swap_vert
+                  </span>
+                  <span>Import / Export CSV</span>
+                </button>
+              )}
+
               {onExportData && (
                 <button
                   type="button"

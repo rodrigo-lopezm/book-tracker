@@ -28,6 +28,7 @@ from src.core.consensus import (
     CommunitySuggestions,
     ConsensusField,
 )
+from src.core.csv_migration import MAX_CSV_BYTES, MAX_ENRICH_BATCH, CsvSourceFormat
 from src.core.models import (
     Book,
     BookFormat,
@@ -1179,3 +1180,117 @@ class UserDataExportResponse(BaseModel):
                 EditionOverrideExportResponse.from_domain(ov) for ov in export.edition_overrides
             ],
         )
+
+
+def _validate_csv_text(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("csv_text must be a string.")
+    if len(value) > MAX_CSV_BYTES or len(value.encode("utf-8")) > MAX_CSV_BYTES:
+        raise ValueError(
+            f"CSV content exceeds maximum allowed size of {MAX_CSV_BYTES // (1024 * 1024)} MiB."
+        )
+    if not value.lstrip("\ufeff").strip():
+        raise ValueError("CSV content cannot be empty.")
+    return value
+
+
+class CsvImportPreviewRequest(BaseModel):
+    """Payload to preview a CSV import before writing to the user's library."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    csv_text: str
+
+    @field_validator("csv_text", mode="before")
+    @classmethod
+    def _check_csv_text(cls, value: object) -> str:
+        return _validate_csv_text(value)
+
+
+class CsvImportPreviewRow(BaseModel):
+    row_number: int
+    title: str
+    authors: list[str] = Field(default_factory=list)
+    isbn: str | None = None
+    status: ReadingStatus
+    rating: int | None = None
+    read_date: str | None = None
+    is_duplicate: bool
+    warnings: list[str] = Field(default_factory=list)
+
+
+class CsvRowIssueResponse(BaseModel):
+    row_number: int
+    title: str | None = None
+    reason: str
+
+
+class CsvImportPreviewResponse(BaseModel):
+    detected_format: CsvSourceFormat
+    total_rows: int
+    ready_to_import: int
+    duplicate_count: int
+    invalid_count: int
+    missing_isbn_count: int
+    ignored_custom_shelves_count: int
+    sample_rows: list[CsvImportPreviewRow] = Field(default_factory=list)
+    invalid_rows: list[CsvRowIssueResponse] = Field(default_factory=list)
+    cloud_max_books: int | None = None
+    cloud_remaining_slots: int | None = None
+
+
+class CsvImportRequest(BaseModel):
+    """Payload to execute a validated CSV import into the user's library."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    csv_text: str
+    update_existing: bool = False
+
+    @field_validator("csv_text", mode="before")
+    @classmethod
+    def _check_csv_text(cls, value: object) -> str:
+        return _validate_csv_text(value)
+
+
+class CsvImportResponse(BaseModel):
+    detected_format: CsvSourceFormat
+    imported_count: int
+    updated_count: int
+    skipped_duplicates_count: int
+    skipped_quota_count: int
+    invalid_count: int
+    enrichable_record_ids: list[int] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class CsvEnrichRequest(BaseModel):
+    """Payload to enrich a bounded batch of imported book records from external providers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    record_ids: list[int]
+
+    @field_validator("record_ids", mode="before")
+    @classmethod
+    def _check_record_ids(cls, value: object) -> list[int]:
+        if not isinstance(value, list):
+            raise ValueError("record_ids must be a list of positive integers.")
+        if not 1 <= len(value) <= MAX_ENRICH_BATCH:
+            raise ValueError(
+                f"record_ids must contain between 1 and {MAX_ENRICH_BATCH} record IDs."
+            )
+        result: list[int] = []
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= MAX_DB_ID:
+                raise ValueError(f"Record IDs must be integers between 1 and {MAX_DB_ID}.")
+            result.append(item)
+        return result
+
+
+class CsvEnrichResponse(BaseModel):
+    processed_count: int
+    enriched_count: int
+    not_found_count: int
+    provider_unavailable: bool = False
+    provider_error: str | None = None

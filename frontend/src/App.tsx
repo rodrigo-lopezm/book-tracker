@@ -11,6 +11,7 @@ import { BookDetailDrawer } from "./components/BookDetailDrawer";
 import { BookGrid } from "./components/BookGrid";
 import { BookTable } from "./components/BookTable";
 import { FilterBar } from "./components/FilterBar";
+import { ImportExportModal } from "./components/ImportExportModal";
 import { LogSessionModal } from "./components/LogSessionModal";
 import { PrivacyModal } from "./components/PrivacyModal";
 import { SupportView } from "./components/SupportView";
@@ -150,6 +151,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [importExportOpen, setImportExportOpen] = useState(false);
 
   const [activeSection, setActiveSection] = useState<NavSection>("library");
   const [viewMode, setViewMode] = useState<ViewMode>(readInitialViewMode);
@@ -204,6 +206,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     );
     setSelectedBook(null);
     setAccountOpen(false);
+    setImportExportOpen(false);
     setAddBookOpen(false);
     setAddBookForSession(false);
     setLogSessionOpen(false);
@@ -525,6 +528,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
 
   const clearSignedOutState = useCallback(() => {
     setAccountOpen(false);
+    setImportExportOpen(false);
     setSelectedBook(null);
     setAddBookOpen(false);
     setAddBookForSession(false);
@@ -579,6 +583,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     await client.deleteMyAccount({ confirm: "DELETE" });
     setAccountOpen(false);
     setPrivacyOpen(false);
+    setImportExportOpen(false);
     setSelectedBook(null);
     setBooks([]);
     setTotalBooks(null);
@@ -821,6 +826,50 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       setLogSessionOpen(true);
     }
   }, []);
+
+  const handleImportCompleted = useCallback(
+    (summary: { imported: number; updated: number; enriched: number }) => {
+      setAnalyticsRefreshKey((prev) => prev + 1);
+      const isOnLibrarySection =
+        activeSection !== "works" && activeSection !== "analytics" && activeSection !== "support";
+      if (summary.imported > 0 && (!isUnfilteredLibrary || !isOnLibrarySection)) {
+        setLibraryTotal((prev) => (prev !== null ? prev + summary.imported : prev));
+        setAuthState((prev) =>
+          prev?.cloud && prev.cloud.tracked_books_count !== null
+            ? {
+                ...prev,
+                cloud: {
+                  ...prev.cloud,
+                  tracked_books_count: prev.cloud.tracked_books_count + summary.imported,
+                },
+              }
+            : prev,
+        );
+      }
+      if (isOnLibrarySection) {
+        if (offset !== 0) {
+          setOffset(0);
+        } else {
+          void loadLibrary();
+        }
+      }
+      const parts: string[] = [];
+      if (summary.imported > 0) {
+        parts.push(`imported ${summary.imported}`);
+      }
+      if (summary.updated > 0) {
+        parts.push(`updated ${summary.updated}`);
+      }
+      if (summary.enriched > 0) {
+        parts.push(`enriched ${summary.enriched}`);
+      }
+      showToast(
+        "info",
+        parts.length > 0 ? `CSV import complete: ${parts.join(", ")}.` : "CSV import finished.",
+      );
+    },
+    [activeSection, isUnfilteredLibrary, loadLibrary, offset, showToast],
+  );
 
   const handleBookAdded = useCallback(
     (record: UserBookResponse, wasAlreadyTracked: boolean) => {
@@ -1147,6 +1196,18 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
                   </button>
                 </div>
 
+                {/* Import / Export CSV */}
+                <button
+                  type="button"
+                  onClick={() => setImportExportOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary hover:text-light-primary dark:hover:text-dark-primary font-label text-label-md transition-colors duration-state-change"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                    swap_vert
+                  </span>
+                  <span>Import / Export</span>
+                </button>
+
                 {/* Refresh */}
                 <button
                   type="button"
@@ -1351,7 +1412,9 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         book={selectedBook}
         client={client}
         cloudMode={Boolean(authState.cloud?.official_cloud_mode)}
-        escapeDisabled={addBookOpen || logSessionOpen || accountOpen || privacyOpen}
+        escapeDisabled={
+          addBookOpen || logSessionOpen || accountOpen || privacyOpen || importExportOpen
+        }
         sessionsRefreshKey={sessionsRefreshKey}
         onClose={() => setSelectedBook(null)}
         onSave={handleDrawerSave}
@@ -1398,6 +1461,10 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
           onUnlinkProvider={handleUnlinkProvider}
           onChangePassword={handleChangePassword}
           onUpdateDisplayName={handleUpdateDisplayName}
+          onOpenImportExport={() => {
+            setAccountOpen(false);
+            setImportExportOpen(true);
+          }}
           onExportData={handleExportData}
           onDeleteAccount={handleDeleteAccount}
           onOpenPrivacy={() => {
@@ -1417,6 +1484,16 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         cloudMode={Boolean(authState.cloud?.official_cloud_mode)}
         onExportData={handleExportData}
         onClose={() => setPrivacyOpen(false)}
+      />
+
+      {/* CSV Import & Export Modal */}
+      <ImportExportModal
+        open={importExportOpen}
+        client={client}
+        cloudStatus={authState.cloud}
+        onClose={() => setImportExportOpen(false)}
+        onImportCompleted={handleImportCompleted}
+        onExportJson={handleExportData}
       />
 
       {/* Feedback & Rollback Toast */}
