@@ -3,6 +3,7 @@ import type {
   AnalyticsAdvancedResponse,
   AnalyticsOverviewResponse,
   AnalyticsQueryParams,
+  AnnualGoalProgressResponse,
   AuthMeResponse,
   AuthUserResponse,
   BookLookupResponse,
@@ -35,10 +36,12 @@ import type {
   PatchUserProfileRequest,
   ReadingSessionCreateResponse,
   ReadingSessionsListResponse,
+  ReadingGoalsListResponse,
   TrackBookRequest,
   UpdateUserBookRequest,
   UpdateApplyResponse,
   UpdateStatusResponse,
+  UpsertReadingGoalRequest,
   UserBookResponse,
   UserDataExportResponse,
   WorkRankingResponse,
@@ -623,6 +626,44 @@ export class BookTrackerApiClient {
       method: "GET",
       signal,
     });
+  }
+
+  listReadingGoals(today?: string, signal?: AbortSignal): Promise<ReadingGoalsListResponse> {
+    const query = buildQueryString({ today });
+    return this.request<ReadingGoalsListResponse>(`/api/goals${query}`, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  getReadingGoal(
+    year: number,
+    today?: string,
+    signal?: AbortSignal,
+  ): Promise<AnnualGoalProgressResponse> {
+    const query = buildQueryString({ today });
+    return this.request<AnnualGoalProgressResponse>(`/api/goals/${year}${query}`, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  upsertReadingGoal(
+    year: number,
+    payload: UpsertReadingGoalRequest,
+    today?: string,
+    signal?: AbortSignal,
+  ): Promise<AnnualGoalProgressResponse> {
+    const query = buildQueryString({ today });
+    return this.request<AnnualGoalProgressResponse>(`/api/goals/${year}${query}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  deleteReadingGoal(year: number, signal?: AbortSignal): Promise<void> {
+    return this.request<void>(`/api/goals/${year}`, { method: "DELETE", signal }, true);
   }
 
   getUpdateStatus(signal?: AbortSignal): Promise<UpdateStatusResponse> {

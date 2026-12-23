@@ -68,9 +68,9 @@ book-tracker/
 │   ├── public/                 # PWA manifest.webmanifest, static-shell-only sw.js, favicon.svg & anti-aliased PNG icons (180/192/512/maskable)
 │   ├── tailwind.config.ts      # Stitch design tokens
 │   └── src/
-│       ├── api/client.ts       # Typed BookTrackerApiClient (auth, GDPR export/erasure, books, CSV/JSON import/export, overrides, consensus, sessions, works & analytics)
+│       ├── api/client.ts       # Typed BookTrackerApiClient (auth, GDPR export/erasure, books, CSV/JSON import/export, overrides, consensus, sessions, works, goals & analytics)
 │       ├── config.ts           # API base URL resolver, app/support/source URLs & strict HTTP(S) URL sanitizer (`safeHttpUrl` / `safeCoverUrl`)
-│       ├── components/         # AccountModal, AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, AuthSignInView, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, ImportExportModal, IsbnScannerPanel, LogSessionModal, PrivacyModal, StarRating, SupportView, Toast, UpdateModal, WorksView
+│       ├── components/         # AccountModal, AddBookModal, AnalyticsCharts, AnalyticsView, AppShell, AuthSignInView, BookCover, BookDetailDrawer, BookGrid, BookTable, FilterBar, GoalEditorModal, ImportExportModal, IsbnScannerPanel, LibraryGoalStrip, LogSessionModal, PrivacyModal, ReadingGoalSection, StarRating, SupportView, Toast, UpdateModal, WorksView
 │       ├── hooks/              # useAnimatedPresence, useInstallPrompt (PWA), useTheme (light/dark), useUpdateChecker
 │       ├── types/api.ts        # API contract types
 │       ├── utils/              # barcode.ts (native BarcodeDetector + lazy @zxing), filters.ts, formatters.ts, isbn.ts, scanQueue.ts
@@ -94,7 +94,7 @@ book-tracker/
 │   │   ├── schemas.py          # Pydantic request/response contracts (incl. GDPR export, CSV/JSON migration, updates & community suggestions)
 │   │   ├── security.py         # Strict CORS, slowapi rate limiting, MaxBodySizeMiddleware & security headers
 │   │   ├── updates.py          # Cached GitHub Releases update checker, semver comparator & optional webhook trigger
-│   │   └── routes/             # /api/auth (incl. GDPR export/rectification/erasure), /api/books (incl. /sessions, /import/csv*, /import/json*, /export/csv, overrides & suggestions), /api/works, /api/analytics, and /api/system routers
+│   │   └── routes/             # /api/auth (incl. GDPR export/rectification/erasure), /api/books (incl. /sessions, /import/csv*, /import/json*, /export/csv, overrides & suggestions), /api/works, /api/analytics, /api/goals, and /api/system routers
 │   ├── core/
 │   │   ├── analytics.py        # Pure Core & Advanced reading/session analytics & streak aggregations
 │   │   ├── backup_restore.py   # Pure Leafline JSON backup parser, validator & idempotent deduplication helpers
@@ -102,7 +102,7 @@ book-tracker/
 │   │   ├── csv_migration.py    # Pure Goodreads/StoryGraph/Leafline CSV parser, formula-safe exporter & duplicate matcher
 │   │   ├── errors.py           # Domain exceptions (ConfigurationError, auth/OAuth conflict & exchange errors)
 │   │   ├── interfaces.py       # Abstract contracts (BookProvider, BookRepository)
-│   │   ├── models.py           # Domain dataclasses (User, OAuthAccount, EditionOverride, UserDataExport, Book, UserBook, Work, WorkRanking, ReadingSession, ReadingProgress)
+│   │   ├── models.py           # Domain dataclasses (User, OAuthAccount, EditionOverride, ReadingGoal, UserDataExport, Book, UserBook, Work, WorkRanking, ReadingSession, ReadingProgress)
 │   │   ├── normalizers.py      # Cross-provider metadata & work-key normalizers
 │   │   ├── providers.py        # Pure provider combinators (FallbackBookProvider)
 │   │   ├── utils.py            # ISBN cleaning, modulo 10/11 validation & ISBN-13 conversion

@@ -10,8 +10,12 @@ from src.core.analytics import (
     AnalyticsAdvanced,
     AnalyticsKpis,
     AnalyticsOverview,
+    AnnualGoalProgress,
     FormatStat,
     GenreRatingInsight,
+    GoalMetricName,
+    GoalMetricProgress,
+    GoalPaceStatus,
     LanguageStat,
     LiteraryFormStat,
     MonthlyPacePoint,
@@ -38,6 +42,7 @@ from src.core.models import (
     LiteraryForm,
     OAuthAccount,
     OAuthProvider,
+    ReadingGoal,
     ReadingProgress,
     ReadingSession,
     ReadingStatus,
@@ -71,6 +76,9 @@ from src.core.validators import (
     validate_session_chapter,
     validate_session_date,
     validate_session_notes,
+    validate_target_books,
+    validate_target_listening_minutes,
+    validate_target_pages,
 )
 
 T = TypeVar("T")
@@ -1161,6 +1169,149 @@ class UserBookExportItemResponse(BaseModel):
         )
 
 
+class ReadingGoalResponse(BaseModel):
+    year: int
+    target_books: int | None = None
+    target_pages: int | None = None
+    target_listening_minutes: int | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+    @classmethod
+    def from_domain(cls, goal: ReadingGoal) -> ReadingGoalResponse:
+        return cls(
+            year=goal.year,
+            target_books=goal.target_books,
+            target_pages=goal.target_pages,
+            target_listening_minutes=goal.target_listening_minutes,
+            created_at=goal.created_at,
+            updated_at=goal.updated_at,
+        )
+
+
+class GoalMetricProgressResponse(BaseModel):
+    metric: GoalMetricName
+    target: int
+    actual: int
+    remaining: int
+    percent_complete: float
+    bar_percent: float
+    pace_status: GoalPaceStatus
+    expected_to_date: float | None = None
+    pace_delta: float | None = None
+    needed_per_day: float | None = None
+    needed_per_week: float | None = None
+
+    @classmethod
+    def from_domain(cls, item: GoalMetricProgress) -> GoalMetricProgressResponse:
+        return cls(
+            metric=item.metric,
+            target=item.target,
+            actual=item.actual,
+            remaining=item.remaining,
+            percent_complete=item.percent_complete,
+            bar_percent=item.bar_percent,
+            pace_status=item.pace_status,
+            expected_to_date=item.expected_to_date,
+            pace_delta=item.pace_delta,
+            needed_per_day=item.needed_per_day,
+            needed_per_week=item.needed_per_week,
+        )
+
+
+class AnnualGoalProgressResponse(BaseModel):
+    year: int
+    has_goal: bool
+    goal: ReadingGoalResponse | None = None
+    actual_books: int
+    actual_pages: int
+    actual_listening_minutes: int
+    days_elapsed: int
+    days_in_year: int
+    days_remaining: int
+    books: GoalMetricProgressResponse | None = None
+    pages: GoalMetricProgressResponse | None = None
+    listening_minutes: GoalMetricProgressResponse | None = None
+
+    @classmethod
+    def from_domain(cls, item: AnnualGoalProgress) -> AnnualGoalProgressResponse:
+        return cls(
+            year=item.year,
+            has_goal=item.has_goal,
+            goal=ReadingGoalResponse.from_domain(item.goal) if item.goal is not None else None,
+            actual_books=item.actual_books,
+            actual_pages=item.actual_pages,
+            actual_listening_minutes=item.actual_listening_minutes,
+            days_elapsed=item.days_elapsed,
+            days_in_year=item.days_in_year,
+            days_remaining=item.days_remaining,
+            books=(
+                GoalMetricProgressResponse.from_domain(item.books)
+                if item.books is not None
+                else None
+            ),
+            pages=(
+                GoalMetricProgressResponse.from_domain(item.pages)
+                if item.pages is not None
+                else None
+            ),
+            listening_minutes=(
+                GoalMetricProgressResponse.from_domain(item.listening_minutes)
+                if item.listening_minutes is not None
+                else None
+            ),
+        )
+
+
+class ReadingGoalsListResponse(BaseModel):
+    items: list[AnnualGoalProgressResponse] = Field(default_factory=list)
+
+
+class UpsertReadingGoalRequest(BaseModel):
+    """Payload to create, update, or clear (when all null) a user's annual reading goals."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_books: int | None = None
+    target_pages: int | None = None
+    target_listening_minutes: int | None = None
+
+    @field_validator("target_books", mode="before")
+    @classmethod
+    def _check_target_books(cls, value: object) -> int | None:
+        return validate_target_books(value)  # type: ignore[arg-type]
+
+    @field_validator("target_pages", mode="before")
+    @classmethod
+    def _check_target_pages(cls, value: object) -> int | None:
+        return validate_target_pages(value)  # type: ignore[arg-type]
+
+    @field_validator("target_listening_minutes", mode="before")
+    @classmethod
+    def _check_target_listening_minutes(cls, value: object) -> int | None:
+        return validate_target_listening_minutes(value)  # type: ignore[arg-type]
+
+
+class ReadingGoalExportResponse(BaseModel):
+    year: int
+    target_books: int | None = None
+    target_pages: int | None = None
+    target_listening_minutes: int | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+    @classmethod
+    def from_domain(cls, goal: ReadingGoal) -> ReadingGoalExportResponse:
+        return cls(
+            year=goal.year,
+            target_books=goal.target_books,
+            target_pages=goal.target_pages,
+            target_listening_minutes=goal.target_listening_minutes,
+            created_at=goal.created_at,
+            updated_at=goal.updated_at,
+        )
+
+
 class UserDataExportResponse(BaseModel):
     """Portable GDPR Art. 15/20 JSON export of a user's complete personal reading archive."""
 
@@ -1169,6 +1320,7 @@ class UserDataExportResponse(BaseModel):
     profile: AuthUserResponse
     books: list[UserBookExportItemResponse] = Field(default_factory=list)
     edition_overrides: list[EditionOverrideExportResponse] = Field(default_factory=list)
+    reading_goals: list[ReadingGoalExportResponse] = Field(default_factory=list)
 
     @classmethod
     def from_domain(cls, export: UserDataExport) -> UserDataExportResponse:
@@ -1179,6 +1331,9 @@ class UserDataExportResponse(BaseModel):
             books=[UserBookExportItemResponse.from_domain(b) for b in export.books],
             edition_overrides=[
                 EditionOverrideExportResponse.from_domain(ov) for ov in export.edition_overrides
+            ],
+            reading_goals=[
+                ReadingGoalExportResponse.from_domain(goal) for goal in export.reading_goals
             ],
         )
 
@@ -1352,6 +1507,8 @@ class JsonBackupPreviewResponse(BaseModel):
     invalid_count: int
     total_sessions: int
     overrides_count: int
+    total_goals: int = 0
+    existing_goals_count: int = 0
     sample_entries: list[JsonBackupPreviewEntry] = Field(default_factory=list)
     invalid_entries: list[JsonBackupIssueResponse] = Field(default_factory=list)
     cloud_max_books: int | None = None
@@ -1382,6 +1539,8 @@ class JsonBackupRestoreResponse(BaseModel):
     sessions_restored_count: int
     sessions_skipped_count: int
     overrides_restored_count: int
+    goals_restored_count: int = 0
+    goals_skipped_count: int = 0
     warnings: list[str] = Field(default_factory=list)
 
 

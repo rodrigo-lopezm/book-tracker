@@ -477,12 +477,80 @@ export interface UserBookExportItemResponse {
   sessions: ReadingSessionResponse[];
 }
 
+export type GoalMetricName = "books" | "pages" | "listening_minutes";
+
+export type GoalPaceStatus =
+  | "completed"
+  | "ahead"
+  | "on_track"
+  | "behind"
+  | "not_started"
+  | "missed";
+
+export interface ReadingGoalResponse {
+  year: number;
+  target_books: number | null;
+  target_pages: number | null;
+  target_listening_minutes: number | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface GoalMetricProgressResponse {
+  metric: GoalMetricName;
+  target: number;
+  actual: number;
+  remaining: number;
+  percent_complete: number;
+  bar_percent: number;
+  pace_status: GoalPaceStatus;
+  expected_to_date: number | null;
+  pace_delta: number | null;
+  needed_per_day: number | null;
+  needed_per_week: number | null;
+}
+
+export interface AnnualGoalProgressResponse {
+  year: number;
+  has_goal: boolean;
+  goal: ReadingGoalResponse | null;
+  actual_books: number;
+  actual_pages: number;
+  actual_listening_minutes: number;
+  days_elapsed: number;
+  days_in_year: number;
+  days_remaining: number;
+  books: GoalMetricProgressResponse | null;
+  pages: GoalMetricProgressResponse | null;
+  listening_minutes: GoalMetricProgressResponse | null;
+}
+
+export interface ReadingGoalsListResponse {
+  items: AnnualGoalProgressResponse[];
+}
+
+export interface UpsertReadingGoalRequest {
+  target_books?: number | null;
+  target_pages?: number | null;
+  target_listening_minutes?: number | null;
+}
+
+export interface ReadingGoalExportResponse {
+  year: number;
+  target_books: number | null;
+  target_pages: number | null;
+  target_listening_minutes: number | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
 export interface UserDataExportResponse {
   exported_at: string;
   schema_version: string;
   profile: AuthUserResponse;
   books: UserBookExportItemResponse[];
   edition_overrides: EditionOverrideExportResponse[];
+  reading_goals?: ReadingGoalExportResponse[];
 }
 
 export type CsvSourceFormat = "goodreads" | "storygraph" | "leafline" | "generic";
@@ -576,6 +644,8 @@ export interface JsonBackupPreviewResponse {
   invalid_count: number;
   total_sessions: number;
   overrides_count: number;
+  total_goals?: number;
+  existing_goals_count?: number;
   sample_entries: JsonBackupPreviewEntry[];
   invalid_entries: JsonBackupIssueResponse[];
   cloud_max_books: number | null;
@@ -597,6 +667,8 @@ export interface JsonBackupRestoreResponse {
   sessions_restored_count: number;
   sessions_skipped_count: number;
   overrides_restored_count: number;
+  goals_restored_count?: number;
+  goals_skipped_count?: number;
   warnings: string[];
 }
 

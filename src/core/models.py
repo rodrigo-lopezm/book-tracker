@@ -190,9 +190,21 @@ class UserBookExportEntry:
 
 
 @dataclass(frozen=True)
+class ReadingGoal:
+    user_id: str
+    year: int
+    target_books: int | None = None
+    target_pages: int | None = None
+    target_listening_minutes: int | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+@dataclass(frozen=True)
 class UserDataExport:
     exported_at: str
     schema_version: str
     user: User
     books: tuple[UserBookExportEntry, ...] = ()
     edition_overrides: tuple[EditionOverride, ...] = ()
+    reading_goals: tuple[ReadingGoal, ...] = ()

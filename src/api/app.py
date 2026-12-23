@@ -11,6 +11,7 @@ from src.api.routes import (
     analytics_router,
     auth_router,
     books_router,
+    goals_router,
     system_router,
     works_router,
 )
@@ -97,6 +98,7 @@ def create_app(
     application.include_router(books_router)
     application.include_router(works_router)
     application.include_router(analytics_router)
+    application.include_router(goals_router)
     application.include_router(system_router)
     return application
 

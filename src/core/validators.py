@@ -499,3 +499,72 @@ def validate_reading_session_fields(
         valid_chapter,
         valid_notes,
     )
+
+
+MIN_GOAL_YEAR = 1900
+MAX_GOAL_YEAR = 2999
+MAX_GOAL_BOOKS = 10_000
+MAX_GOAL_PAGES = 10_000_000
+MAX_GOAL_LISTENING_MINUTES = 525_600
+
+
+def validate_goal_year(year: int) -> int:
+    if (
+        isinstance(year, bool)
+        or not isinstance(year, int)
+        or not (MIN_GOAL_YEAR <= year <= MAX_GOAL_YEAR)
+    ):
+        raise ValueError(
+            f"Goal year must be an integer between {MIN_GOAL_YEAR} and {MAX_GOAL_YEAR}."
+        )
+    return year
+
+
+def validate_target_books(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= MAX_GOAL_BOOKS):
+        raise ValueError(
+            f"Target books must be a positive integer up to {MAX_GOAL_BOOKS:,}, or None."
+        )
+    return value
+
+
+def validate_target_pages(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= MAX_GOAL_PAGES):
+        raise ValueError(
+            f"Target pages must be a positive integer up to {MAX_GOAL_PAGES:,}, or None."
+        )
+    return value
+
+
+def validate_target_listening_minutes(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not (1 <= value <= MAX_GOAL_LISTENING_MINUTES)
+    ):
+        raise ValueError(
+            "Target listening minutes must be a positive integer up to "
+            f"{MAX_GOAL_LISTENING_MINUTES:,}, or None."
+        )
+    return value
+
+
+def validate_reading_goal_fields(
+    *,
+    year: int,
+    target_books: int | None = None,
+    target_pages: int | None = None,
+    target_listening_minutes: int | None = None,
+) -> tuple[int, int | None, int | None, int | None]:
+    return (
+        validate_goal_year(year),
+        validate_target_books(target_books),
+        validate_target_pages(target_pages),
+        validate_target_listening_minutes(target_listening_minutes),
+    )

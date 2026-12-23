@@ -12,6 +12,7 @@ import { BookGrid } from "./components/BookGrid";
 import { BookTable } from "./components/BookTable";
 import { FilterBar } from "./components/FilterBar";
 import { ImportExportModal, type ImportExportSummary } from "./components/ImportExportModal";
+import { LibraryGoalStrip } from "./components/LibraryGoalStrip";
 import { LogSessionModal } from "./components/LogSessionModal";
 import { PrivacyModal } from "./components/PrivacyModal";
 import { SupportView } from "./components/SupportView";
@@ -22,6 +23,7 @@ import { useInstallPrompt } from "./hooks/useInstallPrompt";
 import { useTheme } from "./hooks/useTheme";
 import { useUpdateChecker } from "./hooks/useUpdateChecker";
 import type {
+  AnnualGoalProgressResponse,
   AuthMeResponse,
   ChangePasswordRequest,
   LocalLoginRequest,
@@ -128,6 +130,22 @@ function formatErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function isValidGoalProgress(value: unknown): value is AnnualGoalProgressResponse {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Partial<AnnualGoalProgressResponse>;
+  return typeof candidate.year === "number" && typeof candidate.has_goal === "boolean";
+}
+
 function consumeAuthQueryParams(): { authError: string | null; authLinked: string | null } {
   if (typeof window === "undefined") {
     return { authError: null, authLinked: null };
@@ -191,6 +209,8 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const [logSessionInitialBook, setLogSessionInitialBook] = useState<UserBookResponse | null>(null);
   const [sessionsRefreshKey, setSessionsRefreshKey] = useState(0);
   const [analyticsRefreshKey, setAnalyticsRefreshKey] = useState(0);
+  const [goalsRefreshKey, setGoalsRefreshKey] = useState(0);
+  const [currentYearGoal, setCurrentYearGoal] = useState<AnnualGoalProgressResponse | null>(null);
 
   const [healthy, setHealthy] = useState<boolean | null>(null);
   const showUpdatesControl = Boolean(
@@ -245,6 +265,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     setBooks([]);
     setTotalBooks(null);
     setLibraryTotal(null);
+    setCurrentYearGoal(null);
   }, []);
 
   useEffect(() => {
@@ -475,6 +496,27 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     };
   }, [activeSection, authReady, client, loadLibrary, updateHealthy]);
 
+  useEffect(() => {
+    if (!authReady || healthy === false || activeSection !== "library") {
+      return;
+    }
+    const controller = new AbortController();
+    client
+      .getReadingGoal(new Date().getFullYear(), getLocalTodayIso(), controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setCurrentYearGoal(isValidGoalProgress(res) && res.has_goal ? res : null);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setCurrentYearGoal(null);
+        }
+      });
+    return () => controller.abort();
+  }, [activeSection, analyticsRefreshKey, authReady, client, goalsRefreshKey, healthy]);
+
   const handleLocalLogin = useCallback(
     async (payload: LocalLoginRequest) => {
       const user = await client.loginLocal(payload);
@@ -573,6 +615,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     setBooks([]);
     setTotalBooks(null);
     setLibraryTotal(null);
+    setCurrentYearGoal(null);
     setAuthState((prev) =>
       prev ? { ...prev, authenticated: false, user: null } : prev,
     );
@@ -628,6 +671,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     setBooks([]);
     setTotalBooks(null);
     setLibraryTotal(null);
+    setCurrentYearGoal(null);
     setAuthState((prev) =>
       prev ? { ...prev, authenticated: false, user: null } : prev,
     );
@@ -913,6 +957,9 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       if ((summary.sessionsRestored ?? 0) > 0) {
         setSessionsRefreshKey((prev) => prev + 1);
       }
+      if ((summary.goalsRestored ?? 0) > 0) {
+        setGoalsRefreshKey((prev) => prev + 1);
+      }
       const isOnLibrarySection =
         activeSection !== "works" && activeSection !== "analytics" && activeSection !== "support";
       if (summary.imported > 0 && (!isUnfilteredLibrary || !isOnLibrarySection)) {
@@ -960,8 +1007,17 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
           }`,
         );
       }
+      if ((summary.goalsRestored ?? 0) > 0) {
+        parts.push(
+          `restored ${summary.goalsRestored} ${
+            summary.goalsRestored === 1 ? "goal" : "goals"
+          }`,
+        );
+      }
       const isRestore =
-        summary.sessionsRestored !== undefined || summary.overridesRestored !== undefined;
+        summary.sessionsRestored !== undefined ||
+        summary.overridesRestored !== undefined ||
+        summary.goalsRestored !== undefined;
       const prefix = isRestore ? "JSON restore" : "CSV import";
       showToast(
         "info",
@@ -1286,6 +1342,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
             refreshKey={analyticsRefreshKey}
             onOpenAddBook={() => setAddBookOpen(true)}
             onOpenLogSession={() => handleOpenLogSession(null)}
+            onGoalChanged={() => setGoalsRefreshKey((prev) => prev + 1)}
             onUnauthorized={handleSessionExpired}
           />
         </div>
@@ -1333,6 +1390,14 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
                 </button>
               </div>
             </div>
+          )}
+
+          {/* Optional Current-Year Reading Goal Strip (Library only, when a goal is set) */}
+          {activeSection === "library" && (
+            <LibraryGoalStrip
+              goalProgress={currentYearGoal}
+              onOpenAnalytics={() => handleSelectSection("analytics")}
+            />
           )}
 
           {/* Header & View Toolbar */}

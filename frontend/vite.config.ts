@@ -12,5 +12,7 @@ export default defineConfig({
     globals: true,
     setupFiles: "./src/test/setup.ts",
     css: true,
+    maxWorkers: 4,
+    testTimeout: 15_000,
   },
 });

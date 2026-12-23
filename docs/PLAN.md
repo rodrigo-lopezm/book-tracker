@@ -116,7 +116,7 @@ This document merges the original milestones from `context.md` with the long-ter
 
 ### Milestone 11 (`v1.2.0`): Personalization, Goals & Voluntary Supporter Perks (Planned)
 **Goal:** Deepen everyday reading delight and introduce goodwill-based cosmetic supporter perks without locking core functionality.
-- [ ] **11.1 — Annual Reading Goals:** Optional per-year book count, page count, or listening-time goals with live progress cards inside Analytics.
+- [x] **11.1 — Annual Reading Goals:** Implemented optional per-year book count (deduplicated completed works), page count, and listening-time targets (`reading_goals` table across SQLite `user_version = 4` and PostgreSQL with `ON DELETE CASCADE`), pure `compute_goal_progress` pace engine matching Analytics exactly, unrestricted `GET/PUT/DELETE /api/goals*` endpoints (100% free in both Self-Hosted and Cloud Mode), GDPR export & JSON Backup Restore integration, Analytics `ReadingGoalSection` + `GoalEditorModal`, and conditional current-year `LibraryGoalStrip`.
 - [ ] **11.2 — Custom Shelves/Tags, Lending & Favorite Quotes:** User-defined tags/shelves (e.g., `owned`, `wishlist`, `book-club`), optional physical lending tracker (`lent_to`, `lent_date`), and saved book quotes in `BookDetailDrawer`.
 - [ ] **11.3 — Cover Picker & Local Cover Upload:** Alternate-edition cover refresh and optional local image upload for rare/regional editions without covers (resolving the post-6.3 deferred item).
 - [ ] **11.4 — Voluntary Supporter Badge & Curated Reading Themes:** Immich-style voluntary supporter recognition (subtle badge + curated editorial color themes such as *Sepia Parchment*, *Forest Study*, and *AMOLED Pitch Black*) with zero DRM or feature crippling.

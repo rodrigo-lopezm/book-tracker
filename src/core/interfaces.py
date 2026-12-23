@@ -7,6 +7,7 @@ from src.core.analytics import AnalyticsEntry, AnalyticsSession
 from src.core.models import (
     Book,
     EditionOverride,
+    ReadingGoal,
     ReadingSession,
     User,
     UserBook,
@@ -269,6 +270,22 @@ class BookRepository(Protocol):
         record_id: int,
         session_id: int,
     ) -> bool: ...
+
+    def list_reading_goals(self, user_id: str) -> list[ReadingGoal]: ...
+
+    def get_reading_goal(self, user_id: str, year: int) -> ReadingGoal | None: ...
+
+    def upsert_reading_goal(
+        self,
+        user_id: str,
+        year: int,
+        *,
+        target_books: int | None = None,
+        target_pages: int | None = None,
+        target_listening_minutes: int | None = None,
+    ) -> ReadingGoal | None: ...
+
+    def delete_reading_goal(self, user_id: str, year: int) -> bool: ...
 
     def get_user_by_id(self, user_id: str) -> User | None: ...
 
