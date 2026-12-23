@@ -25,6 +25,7 @@ export interface ImportExportSummary {
   enriched: number;
   sessionsRestored?: number;
   overridesRestored?: number;
+  goalsRestored?: number;
 }
 
 export interface ImportExportModalProps {
@@ -573,6 +574,7 @@ export function ImportExportModal({
         enriched: 0,
         sessionsRestored: result.sessions_restored_count,
         overridesRestored: result.overrides_restored_count,
+        goalsRestored: result.goals_restored_count,
       });
     } catch (err) {
       if (
@@ -1549,6 +1551,27 @@ export function ImportExportModal({
                     </div>
                   </div>
 
+                  {(restorePreview.total_goals ?? 0) > 0 && (
+                    <div
+                      role="note"
+                      className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-surface dark:text-dark-on-surface flex items-center gap-gutter-xs"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary"
+                      >
+                        flag
+                      </span>
+                      <span>
+                        Includes <strong>{restorePreview.total_goals}</strong> annual reading{" "}
+                        {restorePreview.total_goals === 1 ? "goal" : "goals"}
+                        {(restorePreview.existing_goals_count ?? 0) > 0
+                          ? ` (${restorePreview.existing_goals_count} already set — check "Update existing" to overwrite)`
+                          : "."}
+                      </span>
+                    </div>
+                  )}
+
                   {restorePreview.cloud_remaining_slots !== null &&
                     restorePreview.cloud_max_books !== null && (
                       <div
@@ -1681,7 +1704,10 @@ export function ImportExportModal({
                     </button>
                     <button
                       type="button"
-                      disabled={restorePreview.total_books - restorePreview.invalid_count <= 0}
+                      disabled={
+                        restorePreview.total_books - restorePreview.invalid_count <= 0 &&
+                        (restorePreview.total_goals ?? 0) <= 0
+                      }
                       onClick={() => void handleStartRestore()}
                       className="inline-flex items-center gap-1.5 px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container disabled:opacity-40 font-label text-label-md transition-colors duration-state-change"
                     >
@@ -1763,11 +1789,25 @@ export function ImportExportModal({
                   {(restoreResult.skipped_duplicates_count > 0 ||
                     restoreResult.sessions_skipped_count > 0 ||
                     restoreResult.skipped_quota_count > 0 ||
-                    restoreResult.invalid_count > 0) && (
+                    restoreResult.invalid_count > 0 ||
+                    (restoreResult.goals_restored_count ?? 0) > 0 ||
+                    (restoreResult.goals_skipped_count ?? 0) > 0) && (
                     <div
                       role="note"
                       className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant flex flex-col gap-1"
                     >
+                      {(restoreResult.goals_restored_count ?? 0) > 0 && (
+                        <span>
+                          Restored {restoreResult.goals_restored_count} annual reading{" "}
+                          {restoreResult.goals_restored_count === 1 ? "goal" : "goals"}.
+                        </span>
+                      )}
+                      {(restoreResult.goals_skipped_count ?? 0) > 0 && (
+                        <span>
+                          Skipped {restoreResult.goals_skipped_count} existing reading{" "}
+                          {restoreResult.goals_skipped_count === 1 ? "goal" : "goals"}.
+                        </span>
+                      )}
                       {restoreResult.skipped_duplicates_count > 0 && (
                         <span>
                           Skipped {restoreResult.skipped_duplicates_count} duplicate{" "}

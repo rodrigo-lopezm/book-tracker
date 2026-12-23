@@ -20,6 +20,7 @@ from src.core.models import (
     Book,
     EditionOverride,
     LiteraryForm,
+    ReadingGoal,
     ReadingSession,
     User,
     UserBook,
@@ -43,9 +44,11 @@ from src.core.validators import (
     normalize_email,
     normalize_username,
     validate_book_format,
+    validate_goal_year,
     validate_literary_form,
     validate_oauth_provider,
     validate_rating,
+    validate_reading_goal_fields,
     validate_reading_session_fields,
     validate_reading_status,
     validate_user_role,
@@ -61,6 +64,7 @@ from src.infrastructure.database import (
     _LITERARY_FORM_SQL_VALUES,
     _OAUTH_ACCOUNT_SELECT,
     _OAUTH_PROVIDER_SQL_VALUES,
+    _READING_GOAL_SELECT,
     _READING_SESSION_SELECT,
     _USER_BOOK_EDITION_SELECT,
     _USER_BOOK_SELECT,
@@ -79,6 +83,7 @@ from src.infrastructure.database import (
     _extract_isbn_search_terms,
     _is_positive_id,
     _merge_genres,
+    _reading_goal_from_row,
     _reading_session_from_row,
     _row_get,
     _user_book_from_row,
@@ -561,6 +566,26 @@ _POSTGRES_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """,
     "CREATE INDEX IF NOT EXISTS idx_user_book_overrides_book_id ON user_book_overrides(book_id)",
     "CREATE INDEX IF NOT EXISTS idx_user_book_overrides_user_id ON user_book_overrides(user_id)",
+    """
+    CREATE TABLE IF NOT EXISTS reading_goals (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        year INTEGER NOT NULL CHECK (year BETWEEN 1900 AND 2999),
+        target_books INTEGER CHECK (target_books IS NULL OR (target_books BETWEEN 1 AND 10000)),
+        target_pages INTEGER CHECK (target_pages IS NULL OR (target_pages BETWEEN 1 AND 10000000)),
+        target_listening_minutes INTEGER CHECK (
+            target_listening_minutes IS NULL OR (target_listening_minutes BETWEEN 1 AND 525600)
+        ),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (user_id, year),
+        CHECK (
+            target_books IS NOT NULL
+            OR target_pages IS NOT NULL
+            OR target_listening_minutes IS NOT NULL
+        )
+    )
+    """,
+    ("CREATE INDEX IF NOT EXISTS idx_reading_goals_user_year ON reading_goals(user_id, year DESC)"),
 )
 
 _POSTGRES_USER_BOOK_ORDER_BY: dict[tuple[str, str], str] = {
@@ -2943,6 +2968,74 @@ class PostgresBookRepository:
                 return None
         return self.get_user_by_id(clean_user_id)
 
+    def list_reading_goals(self, user_id: str) -> list[ReadingGoal]:
+        clean_user_id = _validate_user_id(user_id)
+        rows = self._connection.execute(
+            f"{_READING_GOAL_SELECT} WHERE user_id = %s ORDER BY year DESC",
+            (clean_user_id,),
+        ).fetchall()
+        return [_reading_goal_from_row(row) for row in rows]
+
+    def get_reading_goal(self, user_id: str, year: int) -> ReadingGoal | None:
+        clean_user_id = _validate_user_id(user_id)
+        valid_year = validate_goal_year(year)
+        row = self._connection.execute(
+            f"{_READING_GOAL_SELECT} WHERE user_id = %s AND year = %s",
+            (clean_user_id, valid_year),
+        ).fetchone()
+        return _reading_goal_from_row(row) if row is not None else None
+
+    def upsert_reading_goal(
+        self,
+        user_id: str,
+        year: int,
+        *,
+        target_books: int | None = None,
+        target_pages: int | None = None,
+        target_listening_minutes: int | None = None,
+    ) -> ReadingGoal | None:
+        clean_user_id = _validate_user_id(user_id)
+        valid_year, valid_books, valid_pages, valid_listening = validate_reading_goal_fields(
+            year=year,
+            target_books=target_books,
+            target_pages=target_pages,
+            target_listening_minutes=target_listening_minutes,
+        )
+        with self._connection.transaction():
+            if valid_books is None and valid_pages is None and valid_listening is None:
+                self._connection.execute(
+                    "DELETE FROM reading_goals WHERE user_id = %s AND year = %s",
+                    (clean_user_id, valid_year),
+                )
+                return None
+
+            self._ensure_user(clean_user_id)
+            self._connection.execute(
+                """
+                INSERT INTO reading_goals (
+                    user_id, year, target_books, target_pages, target_listening_minutes
+                )
+                VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT(user_id, year) DO UPDATE SET
+                    target_books = EXCLUDED.target_books,
+                    target_pages = EXCLUDED.target_pages,
+                    target_listening_minutes = EXCLUDED.target_listening_minutes,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (clean_user_id, valid_year, valid_books, valid_pages, valid_listening),
+            )
+        return self.get_reading_goal(clean_user_id, valid_year)
+
+    def delete_reading_goal(self, user_id: str, year: int) -> bool:
+        clean_user_id = _validate_user_id(user_id)
+        valid_year = validate_goal_year(year)
+        with self._connection.transaction():
+            cursor = self._connection.execute(
+                "DELETE FROM reading_goals WHERE user_id = %s AND year = %s",
+                (clean_user_id, valid_year),
+            )
+            return bool(cursor.rowcount and cursor.rowcount > 0)
+
     def export_user_data(self, user_id: str) -> UserDataExport | None:
         clean_user_id = _validate_user_id(user_id)
         user = self.get_user_by_id(clean_user_id)
@@ -2978,6 +3071,7 @@ class PostgresBookRepository:
             (clean_user_id,),
         ).fetchall()
         overrides = tuple(_edition_override_from_row(row) for row in override_rows)
+        goals = tuple(self.list_reading_goals(clean_user_id))
         book_entries = tuple(
             UserBookExportEntry(
                 record=record,
@@ -2991,6 +3085,7 @@ class PostgresBookRepository:
             user=user,
             books=book_entries,
             edition_overrides=overrides,
+            reading_goals=goals,
         )
 
     def delete_user_account(self, user_id: str) -> bool:

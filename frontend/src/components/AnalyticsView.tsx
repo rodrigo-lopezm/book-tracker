@@ -5,9 +5,11 @@ import { safeHttpUrl } from "../config";
 import type {
   AnalyticsAdvancedResponse,
   AnalyticsOverviewResponse,
+  AnnualGoalProgressResponse,
   BookFormat,
   CloudStatusResponse,
   LiteraryForm,
+  UpsertReadingGoalRequest,
 } from "../types/api";
 import {
   FORMAT_LABELS,
@@ -25,6 +27,8 @@ import {
   VerticalBarChart,
   type VerticalBarDatum,
 } from "./AnalyticsCharts";
+import { GoalEditorModal } from "./GoalEditorModal";
+import { ReadingGoalSection } from "./ReadingGoalSection";
 
 export interface AnalyticsViewProps {
   client: BookTrackerApiClient;
@@ -32,6 +36,7 @@ export interface AnalyticsViewProps {
   refreshKey?: number;
   onOpenAddBook: () => void;
   onOpenLogSession?: () => void;
+  onGoalChanged?: () => void;
   onUnauthorized?: () => void;
 }
 
@@ -110,6 +115,14 @@ function getLocalTodayIsoDate(): string {
   return `${year}-${month}-${day}`;
 }
 
+function isValidGoalProgress(value: unknown): value is AnnualGoalProgressResponse {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Partial<AnnualGoalProgressResponse>;
+  return typeof candidate.year === "number" && typeof candidate.has_goal === "boolean";
+}
+
 function formatError(err: unknown): string {
   if (err instanceof ApiError) {
     return `HTTP ${err.status}: ${err.detail}`;
@@ -157,8 +170,10 @@ export function AnalyticsView({
   refreshKey = 0,
   onOpenAddBook,
   onOpenLogSession,
+  onGoalChanged,
   onUnauthorized,
 }: AnalyticsViewProps) {
+  const currentCalendarYear = new Date().getFullYear();
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
   const [paceMetric, setPaceMetric] = useState<PaceMetric>("books");
   const [sessionPaceGranularity, setSessionPaceGranularity] =
@@ -166,10 +181,17 @@ export function AnalyticsView({
   const [sessionPaceMetric, setSessionPaceMetric] = useState<SessionPaceMetric>("pages");
   const [overview, setOverview] = useState<AnalyticsOverviewResponse | null>(null);
   const [advanced, setAdvanced] = useState<AnalyticsAdvancedResponse | null>(null);
+  const [goalProgress, setGoalProgress] = useState<AnnualGoalProgressResponse | null>(null);
+  const [allGoals, setAllGoals] = useState<AnnualGoalProgressResponse[]>([]);
+  const [goalEditorOpen, setGoalEditorOpen] = useState(false);
+  const [goalSaving, setGoalSaving] = useState(false);
+  const [goalError, setGoalError] = useState<string | null>(null);
   const [advancedLocked, setAdvancedLocked] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+
+  const goalYear = selectedYear ?? currentCalendarYear;
 
   const shouldRequestAdvanced =
     !cloudStatus?.official_cloud_mode || cloudStatus.advanced_analytics_enabled;
@@ -180,34 +202,56 @@ export function AnalyticsView({
       setError(null);
       try {
         const params = selectedYear !== null ? { year: selectedYear } : {};
+        const todayIso = getLocalTodayIsoDate();
+        const goalPromise = client
+          .getReadingGoal(goalYear, todayIso, signal)
+          .then((res) => (isValidGoalProgress(res) ? res : null))
+          .catch(() => null);
+        const allGoalsPromise = client
+          .listReadingGoals(todayIso, signal)
+          .then((res) =>
+            res && Array.isArray(res.items) ? res.items.filter(isValidGoalProgress) : [],
+          )
+          .catch(() => []);
+
         if (!shouldRequestAdvanced) {
-          const ov = await client.getAnalyticsOverview(params, signal);
+          const [ov, gp, goalsList] = await Promise.all([
+            client.getAnalyticsOverview(params, signal),
+            goalPromise,
+            allGoalsPromise,
+          ]);
           if (signal.aborted) {
             return;
           }
           setOverview(ov);
           setAdvanced(null);
+          setGoalProgress(gp);
+          setAllGoals(goalsList);
           setAdvancedLocked(true);
           setLoading(false);
           return;
         }
 
-        const [ov, advResult] = await Promise.all([
+        const [ov, advResult, gp, goalsList] = await Promise.all([
           client.getAnalyticsOverview(params, signal),
           client
-            .getAnalyticsAdvanced({ ...params, today: getLocalTodayIsoDate() }, signal)
+            .getAnalyticsAdvanced({ ...params, today: todayIso }, signal)
             .catch((advErr) => {
               if (advErr instanceof ApiError && advErr.status === 403) {
                 return null;
               }
               throw advErr;
             }),
+          goalPromise,
+          allGoalsPromise,
         ]);
         if (signal.aborted) {
           return;
         }
         setOverview(ov);
         setAdvanced(advResult);
+        setGoalProgress(gp);
+        setAllGoals(goalsList);
         setAdvancedLocked(advResult === null);
         setLoading(false);
       } catch (err) {
@@ -223,7 +267,7 @@ export function AnalyticsView({
         setLoading(false);
       }
     },
-    [client, onUnauthorized, selectedYear, shouldRequestAdvanced],
+    [client, goalYear, onUnauthorized, selectedYear, shouldRequestAdvanced],
   );
 
   useEffect(() => {
@@ -232,8 +276,87 @@ export function AnalyticsView({
     return () => controller.abort();
   }, [loadAnalytics, refreshKey, reloadTick]);
 
+  const handleSaveGoal = useCallback(
+    async (targetYear: number, payload: UpsertReadingGoalRequest) => {
+      setGoalSaving(true);
+      setGoalError(null);
+      try {
+        const todayIso = getLocalTodayIsoDate();
+        const saved = await client.upsertReadingGoal(targetYear, payload, todayIso);
+        setGoalEditorOpen(false);
+        if (targetYear === goalYear) {
+          setGoalProgress(saved);
+        } else {
+          setSelectedYear(targetYear);
+        }
+        const refreshed = await client
+          .listReadingGoals(todayIso)
+          .then((res) =>
+            res && Array.isArray(res.items) ? res.items.filter(isValidGoalProgress) : [],
+          )
+          .catch(() => null);
+        if (refreshed !== null) {
+          setAllGoals(refreshed);
+        }
+        onGoalChanged?.();
+      } catch (err) {
+        setGoalError(formatError(err));
+      } finally {
+        setGoalSaving(false);
+      }
+    },
+    [client, goalYear, onGoalChanged],
+  );
+
+  const handleDeleteGoal = useCallback(
+    async (targetYear: number) => {
+      setGoalSaving(true);
+      setGoalError(null);
+      try {
+        await client.deleteReadingGoal(targetYear);
+        setGoalEditorOpen(false);
+        const todayIso = getLocalTodayIsoDate();
+        setGoalProgress((prev) =>
+          prev && prev.year === targetYear
+            ? {
+                ...prev,
+                has_goal: false,
+                goal: null,
+                books: null,
+                pages: null,
+                listening_minutes: null,
+              }
+            : prev,
+        );
+        setAllGoals((prev) => prev.filter((item) => item.year !== targetYear));
+        const refreshed = await client
+          .listReadingGoals(todayIso)
+          .then((res) =>
+            res && Array.isArray(res.items) ? res.items.filter(isValidGoalProgress) : [],
+          )
+          .catch(() => null);
+        if (refreshed !== null) {
+          setAllGoals(refreshed);
+        }
+        onGoalChanged?.();
+      } catch (err) {
+        setGoalError(formatError(err));
+      } finally {
+        setGoalSaving(false);
+      }
+    },
+    [client, onGoalChanged],
+  );
+
   const safeSupporterUrl = safeHttpUrl(cloudStatus?.supporter_url);
-  const availableYears = overview?.available_years ?? advanced?.available_years ?? [];
+  const savedGoalYears = allGoals.filter((item) => item.has_goal).map((item) => item.year);
+  const availableYears = Array.from(
+    new Set([
+      ...(overview?.available_years ?? advanced?.available_years ?? []),
+      currentCalendarYear,
+      ...savedGoalYears,
+    ]),
+  ).sort((a, b) => b - a);
   const isEmptyLibrary =
     !loading &&
     !error &&
@@ -433,7 +556,18 @@ export function AnalyticsView({
 
       {/* Empty Library State */}
       {isEmptyLibrary && (
-        <section className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl text-center flex flex-col items-center gap-gutter-md">
+        <>
+          <ReadingGoalSection
+            year={goalYear}
+            goalProgress={goalProgress}
+            savedYears={savedGoalYears}
+            onSelectYear={(yr) => setSelectedYear(yr)}
+            onEditGoal={() => {
+              setGoalError(null);
+              setGoalEditorOpen(true);
+            }}
+          />
+          <section className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl text-center flex flex-col items-center gap-gutter-md">
           <span
             aria-hidden="true"
             className="material-symbols-outlined text-[36px] text-light-primary dark:text-dark-primary"
@@ -458,11 +592,23 @@ export function AnalyticsView({
             <span>Add a book</span>
           </button>
         </section>
+        </>
       )}
 
       {/* Core Overview Section */}
       {!loading && !error && overview && !isEmptyLibrary && (
         <>
+          <ReadingGoalSection
+            year={goalYear}
+            goalProgress={goalProgress}
+            savedYears={savedGoalYears}
+            onSelectYear={(yr) => setSelectedYear(yr)}
+            onEditGoal={() => {
+              setGoalError(null);
+              setGoalEditorOpen(true);
+            }}
+          />
+
           <section aria-label="Library overview metrics" className="grid grid-cols-2 lg:grid-cols-3 gap-gutter-md">
             <KpiCard
               label="Completed"
@@ -1165,6 +1311,22 @@ export function AnalyticsView({
           )}
         </>
       )}
+
+      <GoalEditorModal
+        open={goalEditorOpen}
+        year={goalYear}
+        initialGoal={goalProgress?.goal ?? null}
+        saving={goalSaving}
+        error={goalError}
+        onSave={handleSaveGoal}
+        onDelete={handleDeleteGoal}
+        onClose={() => {
+          if (!goalSaving) {
+            setGoalEditorOpen(false);
+            setGoalError(null);
+          }
+        }}
+      />
     </div>
   );
 }

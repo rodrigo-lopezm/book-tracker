@@ -30,6 +30,7 @@ from src.core.models import (
     EditionOverride,
     LiteraryForm,
     OAuthAccount,
+    ReadingGoal,
     ReadingProgress,
     ReadingSession,
     ReadingStatus,
@@ -67,6 +68,7 @@ from src.core.validators import (
     validate_catalog_source,
     validate_cover_url,
     validate_duration_minutes,
+    validate_goal_year,
     validate_literary_form,
     validate_notes,
     validate_oauth_provider,
@@ -74,6 +76,7 @@ from src.core.validators import (
     validate_page_count,
     validate_rating,
     validate_read_date,
+    validate_reading_goal_fields,
     validate_reading_session_fields,
     validate_reading_status,
     validate_rereads,
@@ -82,7 +85,7 @@ from src.core.validators import (
 )
 
 DEFAULT_DATABASE_PATH = Path("data") / "books.db"
-_SQLITE_SCHEMA_VERSION = 3
+_SQLITE_SCHEMA_VERSION = 4
 
 _LITERARY_FORM_SQL_VALUES = (
     "'novel', 'short_stories', 'poetry', 'essay', 'drama', "
@@ -352,6 +355,27 @@ CREATE INDEX IF NOT EXISTS idx_user_book_overrides_book_id
 CREATE INDEX IF NOT EXISTS idx_user_book_overrides_user_id
     ON user_book_overrides(user_id);
 
+CREATE TABLE IF NOT EXISTS reading_goals (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    year INTEGER NOT NULL CHECK (year BETWEEN 1900 AND 2999),
+    target_books INTEGER CHECK (target_books IS NULL OR (target_books BETWEEN 1 AND 10000)),
+    target_pages INTEGER CHECK (target_pages IS NULL OR (target_pages BETWEEN 1 AND 10000000)),
+    target_listening_minutes INTEGER CHECK (
+        target_listening_minutes IS NULL OR (target_listening_minutes BETWEEN 1 AND 525600)
+    ),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, year),
+    CHECK (
+        target_books IS NOT NULL
+        OR target_pages IS NOT NULL
+        OR target_listening_minutes IS NOT NULL
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_goals_user_year
+    ON reading_goals(user_id, year DESC);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS books_catalog_fts
 USING fts5(title, content='books_catalog', content_rowid='id');
 
@@ -478,6 +502,17 @@ SELECT id,
        notes,
        created_at
 FROM reading_sessions
+"""
+
+_READING_GOAL_SELECT = """
+SELECT user_id,
+       year,
+       target_books,
+       target_pages,
+       target_listening_minutes,
+       created_at,
+       updated_at
+FROM reading_goals
 """
 
 _WORK_SELECT = """
@@ -755,6 +790,33 @@ def _reading_session_from_row(row: sqlite3.Row | Mapping[str, Any]) -> ReadingSe
         current_chapter=_row_get(row, "current_chapter"),
         notes=_row_get(row, "notes"),
         created_at=created_at,
+    )
+
+
+def _reading_goal_from_row(row: sqlite3.Row | Mapping[str, Any]) -> ReadingGoal:
+    raw_books = _row_get(row, "target_books")
+    raw_pages = _row_get(row, "target_pages")
+    raw_listening = _row_get(row, "target_listening_minutes")
+    raw_created_at = _row_get(row, "created_at")
+    raw_updated_at = _row_get(row, "updated_at")
+    created_at = (
+        raw_created_at.isoformat()
+        if hasattr(raw_created_at, "isoformat")
+        else (str(raw_created_at) if raw_created_at is not None else None)
+    )
+    updated_at = (
+        raw_updated_at.isoformat()
+        if hasattr(raw_updated_at, "isoformat")
+        else (str(raw_updated_at) if raw_updated_at is not None else None)
+    )
+    return ReadingGoal(
+        user_id=str(row["user_id"]),
+        year=int(row["year"]),
+        target_books=int(raw_books) if raw_books is not None else None,
+        target_pages=int(raw_pages) if raw_pages is not None else None,
+        target_listening_minutes=int(raw_listening) if raw_listening is not None else None,
+        created_at=created_at,
+        updated_at=updated_at,
     )
 
 
@@ -4135,6 +4197,74 @@ class SQLiteBookRepository:
                 return None
         return self.get_user_by_id(clean_user_id)
 
+    def list_reading_goals(self, user_id: str) -> list[ReadingGoal]:
+        clean_user_id = _validate_user_id(user_id)
+        rows = self._connection.execute(
+            f"{_READING_GOAL_SELECT} WHERE user_id = ? ORDER BY year DESC",
+            (clean_user_id,),
+        ).fetchall()
+        return [_reading_goal_from_row(row) for row in rows]
+
+    def get_reading_goal(self, user_id: str, year: int) -> ReadingGoal | None:
+        clean_user_id = _validate_user_id(user_id)
+        valid_year = validate_goal_year(year)
+        row = self._connection.execute(
+            f"{_READING_GOAL_SELECT} WHERE user_id = ? AND year = ?",
+            (clean_user_id, valid_year),
+        ).fetchone()
+        return _reading_goal_from_row(row) if row is not None else None
+
+    def upsert_reading_goal(
+        self,
+        user_id: str,
+        year: int,
+        *,
+        target_books: int | None = None,
+        target_pages: int | None = None,
+        target_listening_minutes: int | None = None,
+    ) -> ReadingGoal | None:
+        clean_user_id = _validate_user_id(user_id)
+        valid_year, valid_books, valid_pages, valid_listening = validate_reading_goal_fields(
+            year=year,
+            target_books=target_books,
+            target_pages=target_pages,
+            target_listening_minutes=target_listening_minutes,
+        )
+        with self._connection:
+            if valid_books is None and valid_pages is None and valid_listening is None:
+                self._connection.execute(
+                    "DELETE FROM reading_goals WHERE user_id = ? AND year = ?",
+                    (clean_user_id, valid_year),
+                )
+                return None
+
+            self._ensure_user(clean_user_id)
+            self._connection.execute(
+                """
+                INSERT INTO reading_goals (
+                    user_id, year, target_books, target_pages, target_listening_minutes
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, year) DO UPDATE SET
+                    target_books = excluded.target_books,
+                    target_pages = excluded.target_pages,
+                    target_listening_minutes = excluded.target_listening_minutes,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (clean_user_id, valid_year, valid_books, valid_pages, valid_listening),
+            )
+        return self.get_reading_goal(clean_user_id, valid_year)
+
+    def delete_reading_goal(self, user_id: str, year: int) -> bool:
+        clean_user_id = _validate_user_id(user_id)
+        valid_year = validate_goal_year(year)
+        with self._connection:
+            cursor = self._connection.execute(
+                "DELETE FROM reading_goals WHERE user_id = ? AND year = ?",
+                (clean_user_id, valid_year),
+            )
+            return cursor.rowcount > 0
+
     def export_user_data(self, user_id: str) -> UserDataExport | None:
         clean_user_id = _validate_user_id(user_id)
         user = self.get_user_by_id(clean_user_id)
@@ -4170,6 +4300,7 @@ class SQLiteBookRepository:
             (clean_user_id,),
         ).fetchall()
         overrides = tuple(_edition_override_from_row(row) for row in override_rows)
+        goals = tuple(self.list_reading_goals(clean_user_id))
         book_entries = tuple(
             UserBookExportEntry(
                 record=record,
@@ -4183,6 +4314,7 @@ class SQLiteBookRepository:
             user=user,
             books=book_entries,
             edition_overrides=overrides,
+            reading_goals=goals,
         )
 
     def delete_user_account(self, user_id: str) -> bool:

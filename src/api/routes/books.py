@@ -869,6 +869,11 @@ def preview_json_backup(
                 )
             )
 
+    existing_goals_count = 0
+    if parsed.goals:
+        existing_goal_years = {goal.year for goal in repository.list_reading_goals(user_id)}
+        existing_goals_count = sum(1 for goal in parsed.goals if goal.year in existing_goal_years)
+
     cloud_max_books, cloud_remaining_slots = _get_cloud_quota_state(
         repository, user_id, cloud_config
     )
@@ -881,6 +886,8 @@ def preview_json_backup(
         invalid_count=len(parsed.invalid_entries),
         total_sessions=parsed.total_sessions,
         overrides_count=parsed.overrides_count,
+        total_goals=parsed.total_goals,
+        existing_goals_count=existing_goals_count,
         sample_entries=sample_entries,
         invalid_entries=[
             JsonBackupIssueResponse(
@@ -924,6 +931,8 @@ def restore_json_backup(
     sessions_restored_count = 0
     sessions_skipped_count = 0
     overrides_restored_count = 0
+    goals_restored_count = 0
+    goals_skipped_count = 0
     warnings: list[str] = []
     dropped_warnings = 0
 
@@ -1089,6 +1098,38 @@ def restore_json_backup(
             if title_key:
                 by_match_key.setdefault(title_key, saved)
 
+    for goal_warning in parsed.goal_warnings:
+        _record_warning(goal_warning)
+
+    if parsed.goals:
+        existing_goals = {goal.year: goal for goal in repository.list_reading_goals(user_id)}
+        for goal_entry in parsed.goals:
+            existing_goal = existing_goals.get(goal_entry.year)
+            if existing_goal is None:
+                repository.upsert_reading_goal(
+                    user_id,
+                    goal_entry.year,
+                    target_books=goal_entry.target_books,
+                    target_pages=goal_entry.target_pages,
+                    target_listening_minutes=goal_entry.target_listening_minutes,
+                )
+                goals_restored_count += 1
+            elif payload.update_existing and (
+                existing_goal.target_books != goal_entry.target_books
+                or existing_goal.target_pages != goal_entry.target_pages
+                or existing_goal.target_listening_minutes != goal_entry.target_listening_minutes
+            ):
+                repository.upsert_reading_goal(
+                    user_id,
+                    goal_entry.year,
+                    target_books=goal_entry.target_books,
+                    target_pages=goal_entry.target_pages,
+                    target_listening_minutes=goal_entry.target_listening_minutes,
+                )
+                goals_restored_count += 1
+            else:
+                goals_skipped_count += 1
+
     if dropped_warnings > 0:
         warnings.append(f"...and {dropped_warnings} additional warning(s) omitted.")
 
@@ -1102,6 +1143,8 @@ def restore_json_backup(
         sessions_restored_count=sessions_restored_count,
         sessions_skipped_count=sessions_skipped_count,
         overrides_restored_count=overrides_restored_count,
+        goals_restored_count=goals_restored_count,
+        goals_skipped_count=goals_skipped_count,
         warnings=warnings,
     )
 

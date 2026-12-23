@@ -37,6 +37,7 @@ from src.core.validators import (
     validate_catalog_source,
     validate_cover_url,
     validate_duration_minutes,
+    validate_goal_year,
     validate_notes,
     validate_optional_isbn,
     validate_page_count,
@@ -45,14 +46,26 @@ from src.core.validators import (
     validate_reading_session_fields,
     validate_reading_status,
     validate_rereads,
+    validate_target_books,
+    validate_target_listening_minutes,
+    validate_target_pages,
 )
 
 MAX_BACKUP_JSON_BYTES: int = 10 * 1024 * 1024
 MAX_BACKUP_BOOKS: int = 5_000
 MAX_BACKUP_SESSIONS: int = 50_000
+MAX_BACKUP_GOALS: int = 200
 MAX_TITLE_LENGTH: int = 500
 MAX_WORK_ID_LENGTH: int = 256
 SUPPORTED_BACKUP_SCHEMA_VERSIONS: frozenset[str] = frozenset({"1.0"})
+
+
+@dataclass(frozen=True)
+class ParsedBackupGoal:
+    year: int
+    target_books: int | None
+    target_pages: int | None
+    target_listening_minutes: int | None
 
 
 @dataclass(frozen=True)
@@ -109,6 +122,9 @@ class ParsedBackupResult:
     overrides_count: int
     entries: tuple[ParsedBackupBookEntry, ...]
     invalid_entries: tuple[BackupEntryIssue, ...]
+    total_goals: int = 0
+    goals: tuple[ParsedBackupGoal, ...] = ()
+    goal_warnings: tuple[str, ...] = ()
 
 
 def session_dedup_key(
@@ -263,6 +279,49 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
         if len(raw_overrides) > MAX_BACKUP_BOOKS:
             raise ValueError(
                 f"Backup exceeds the maximum of {MAX_BACKUP_BOOKS:,} edition overrides."
+            )
+
+    raw_goals = payload.get("reading_goals")
+    parsed_goals: list[ParsedBackupGoal] = []
+    goal_warnings: list[str] = []
+    if raw_goals is not None:
+        if not isinstance(raw_goals, list):
+            raise ValueError("Invalid backup JSON: 'reading_goals' must be an array.")
+        if len(raw_goals) > MAX_BACKUP_GOALS:
+            raise ValueError(f"Backup exceeds the maximum of {MAX_BACKUP_GOALS:,} reading goals.")
+        seen_goal_years: set[int] = set()
+        for goal_index, raw_goal in enumerate(raw_goals, start=1):
+            if not isinstance(raw_goal, dict):
+                goal_warnings.append(f"Goal #{goal_index}: Skipped malformed reading goal entry.")
+                continue
+            try:
+                goal_year = validate_goal_year(raw_goal.get("year"))  # type: ignore[arg-type]
+                target_books = validate_target_books(raw_goal.get("target_books"))
+                target_pages = validate_target_pages(raw_goal.get("target_pages"))
+                target_listening_minutes = validate_target_listening_minutes(
+                    raw_goal.get("target_listening_minutes")
+                )
+            except ValueError as exc:
+                goal_warnings.append(f"Goal #{goal_index}: Skipped invalid reading goal ({exc}).")
+                continue
+            if target_books is None and target_pages is None and target_listening_minutes is None:
+                goal_warnings.append(
+                    f"Goal #{goal_index} ({goal_year}): Skipped empty goal with no targets."
+                )
+                continue
+            if goal_year in seen_goal_years:
+                goal_warnings.append(
+                    f"Goal #{goal_index} ({goal_year}): Skipped duplicate goal year in backup."
+                )
+                continue
+            seen_goal_years.add(goal_year)
+            parsed_goals.append(
+                ParsedBackupGoal(
+                    year=goal_year,
+                    target_books=target_books,
+                    target_pages=target_pages,
+                    target_listening_minutes=target_listening_minutes,
+                )
             )
 
     exported_at = _clean_optional_str(payload.get("exported_at"))
@@ -500,6 +559,9 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
         overrides_count=sum(1 for entry in entries if entry.has_user_override),
         entries=tuple(entries),
         invalid_entries=tuple(invalid_entries),
+        total_goals=len(parsed_goals),
+        goals=tuple(parsed_goals),
+        goal_warnings=tuple(goal_warnings),
     )
 
 

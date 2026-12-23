@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import calendar
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 
 from src.core.models import (
     BookFormat,
     LiteraryForm,
+    ReadingGoal,
     ReadingProgress,
     ReadingStatus,
     compute_reading_progress,
 )
+from src.core.validators import validate_goal_year
 
 ANALYTICS_STATUS_ORDER: tuple[ReadingStatus, ...] = (
     "completed",
@@ -1171,3 +1175,226 @@ def build_analytics_advanced(
         monthly_session_pace=monthly_session_pace,
         active_books=active_books,
     )
+
+
+GoalMetricName = Literal["books", "pages", "listening_minutes"]
+GoalPaceStatus = Literal["completed", "ahead", "on_track", "behind", "not_started", "missed"]
+
+
+@dataclass(frozen=True)
+class GoalMetricProgress:
+    metric: GoalMetricName
+    target: int
+    actual: int
+    remaining: int
+    percent_complete: float
+    bar_percent: float
+    pace_status: GoalPaceStatus
+    expected_to_date: float | None = None
+    pace_delta: float | None = None
+    needed_per_day: float | None = None
+    needed_per_week: float | None = None
+
+
+@dataclass(frozen=True)
+class AnnualGoalProgress:
+    year: int
+    has_goal: bool
+    goal: ReadingGoal | None
+    actual_books: int
+    actual_pages: int
+    actual_listening_minutes: int
+    days_elapsed: int
+    days_in_year: int
+    days_remaining: int
+    books: GoalMetricProgress | None = None
+    pages: GoalMetricProgress | None = None
+    listening_minutes: GoalMetricProgress | None = None
+
+
+def _compute_metric_progress(
+    metric: GoalMetricName,
+    *,
+    target: int,
+    actual: int,
+    year: int,
+    ref_today: date,
+    days_in_year: int,
+    day_of_year: int,
+) -> GoalMetricProgress:
+    remaining = max(0, target - actual)
+    percent_complete = round((actual / target) * 100.0, 1)
+    bar_percent = round(min(100.0, percent_complete), 1)
+
+    if actual >= target:
+        if year == ref_today.year:
+            raw_expected = target * (day_of_year / days_in_year)
+            expected_to_date = round(raw_expected, 1)
+            pace_delta = round(actual - raw_expected, 1)
+            return GoalMetricProgress(
+                metric=metric,
+                target=target,
+                actual=actual,
+                remaining=0,
+                percent_complete=percent_complete,
+                bar_percent=100.0,
+                pace_status="completed",
+                expected_to_date=expected_to_date,
+                pace_delta=pace_delta,
+                needed_per_day=0.0,
+                needed_per_week=0.0,
+            )
+        return GoalMetricProgress(
+            metric=metric,
+            target=target,
+            actual=actual,
+            remaining=0,
+            percent_complete=percent_complete,
+            bar_percent=100.0,
+            pace_status="completed",
+        )
+
+    if year < ref_today.year:
+        return GoalMetricProgress(
+            metric=metric,
+            target=target,
+            actual=actual,
+            remaining=remaining,
+            percent_complete=percent_complete,
+            bar_percent=bar_percent,
+            pace_status="missed",
+        )
+
+    if year > ref_today.year:
+        return GoalMetricProgress(
+            metric=metric,
+            target=target,
+            actual=actual,
+            remaining=remaining,
+            percent_complete=percent_complete,
+            bar_percent=bar_percent,
+            pace_status="not_started",
+        )
+
+    raw_expected = target * (day_of_year / days_in_year)
+    expected_to_date = round(raw_expected, 1)
+    pace_delta = round(actual - raw_expected, 1)
+    margin = max(0.5, 0.05 * target)
+    if actual >= raw_expected + margin:
+        pace_status: GoalPaceStatus = "ahead"
+    elif actual + margin < raw_expected:
+        pace_status = "behind"
+    else:
+        pace_status = "on_track"
+
+    remaining_days_inclusive = max(1, (days_in_year - day_of_year) + 1)
+    needed_per_day = round(remaining / remaining_days_inclusive, 2)
+    needed_per_week = round(remaining / max(1.0, remaining_days_inclusive / 7.0), 2)
+    return GoalMetricProgress(
+        metric=metric,
+        target=target,
+        actual=actual,
+        remaining=remaining,
+        percent_complete=percent_complete,
+        bar_percent=bar_percent,
+        pace_status=pace_status,
+        expected_to_date=expected_to_date,
+        pace_delta=pace_delta,
+        needed_per_day=needed_per_day,
+        needed_per_week=needed_per_week,
+    )
+
+
+def compute_goal_progress(
+    entries: Sequence[AnalyticsEntry],
+    sessions: Sequence[AnalyticsSession] = (),
+    *,
+    year: int,
+    goal: ReadingGoal | None = None,
+    today: date | None = None,
+) -> AnnualGoalProgress:
+    valid_year = validate_goal_year(year)
+    ref_today = today or datetime.now(UTC).date()
+    days_in_year = 366 if calendar.isleap(valid_year) else 365
+    if valid_year < ref_today.year:
+        day_of_year = days_in_year
+        days_remaining = 0
+    elif valid_year > ref_today.year:
+        day_of_year = 0
+        days_remaining = days_in_year
+    else:
+        day_of_year = ref_today.timetuple().tm_yday
+        days_remaining = max(0, days_in_year - day_of_year)
+
+    overview = build_analytics_overview(entries, sessions, year=valid_year)
+    actual_books = overview.kpis.completed_works
+    actual_pages = overview.kpis.total_pages_read
+    actual_listening_minutes = overview.kpis.total_audio_minutes
+
+    books_progress: GoalMetricProgress | None = None
+    pages_progress: GoalMetricProgress | None = None
+    listening_progress: GoalMetricProgress | None = None
+
+    if goal is not None:
+        if goal.target_books is not None:
+            books_progress = _compute_metric_progress(
+                "books",
+                target=goal.target_books,
+                actual=actual_books,
+                year=valid_year,
+                ref_today=ref_today,
+                days_in_year=days_in_year,
+                day_of_year=day_of_year,
+            )
+        if goal.target_pages is not None:
+            pages_progress = _compute_metric_progress(
+                "pages",
+                target=goal.target_pages,
+                actual=actual_pages,
+                year=valid_year,
+                ref_today=ref_today,
+                days_in_year=days_in_year,
+                day_of_year=day_of_year,
+            )
+        if goal.target_listening_minutes is not None:
+            listening_progress = _compute_metric_progress(
+                "listening_minutes",
+                target=goal.target_listening_minutes,
+                actual=actual_listening_minutes,
+                year=valid_year,
+                ref_today=ref_today,
+                days_in_year=days_in_year,
+                day_of_year=day_of_year,
+            )
+
+    has_goal = goal is not None and any(
+        value is not None
+        for value in (goal.target_books, goal.target_pages, goal.target_listening_minutes)
+    )
+    return AnnualGoalProgress(
+        year=valid_year,
+        has_goal=has_goal,
+        goal=goal if has_goal else None,
+        actual_books=actual_books,
+        actual_pages=actual_pages,
+        actual_listening_minutes=actual_listening_minutes,
+        days_elapsed=day_of_year,
+        days_in_year=days_in_year,
+        days_remaining=days_remaining,
+        books=books_progress,
+        pages=pages_progress,
+        listening_minutes=listening_progress,
+    )
+
+
+def compute_goals_progress(
+    entries: Sequence[AnalyticsEntry],
+    sessions: Sequence[AnalyticsSession] = (),
+    goals: Sequence[ReadingGoal] = (),
+    *,
+    today: date | None = None,
+) -> list[AnnualGoalProgress]:
+    return [
+        compute_goal_progress(entries, sessions, year=goal.year, goal=goal, today=today)
+        for goal in sorted(goals, key=lambda item: item.year, reverse=True)
+    ]

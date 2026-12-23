@@ -743,8 +743,14 @@ def test_postgres_repository_live_roundtrip() -> None:
         assert len(exported.books[0].sessions) == 1
         assert len(exported.edition_overrides) == 1
 
+        saved_goal = repo.upsert_reading_goal(uid, 2026, target_books=12, target_pages=4000)
+        assert saved_goal is not None and saved_goal.target_books == 12
+        exported_with_goal = repo.export_user_data(uid)
+        assert exported_with_goal is not None
+        assert len(exported_with_goal.reading_goals) == 1
         assert repo.delete_user_account(uid) is True
         assert repo.get_user_by_id(uid) is None
+        assert repo.list_reading_goals(uid) == []
 
         # Verify local password account lifecycle against live PostgreSQL.
         pw_uid = f"pg-pw-{uuid.uuid4().hex[:12]}"
@@ -1397,6 +1403,7 @@ def test_postgres_cloud_overrides_and_gdpr_repository_contracts() -> None:
             FakePostgresCursor(fetchall_result=[book_row]),
             FakePostgresCursor(fetchall_result=[]),
             FakePostgresCursor(fetchall_result=[override_row]),
+            FakePostgresCursor(fetchall_result=[]),  # reading_goals
             # 6. delete_user_account
             FakePostgresCursor(fetchone_result={"id": "u-pg"}),
             FakePostgresCursor(fetchall_result=[{"id": 99, "work_id": 77}]),
@@ -1784,3 +1791,55 @@ def test_postgres_add_reading_sessions_bulk_contract() -> None:
     )
     assert promoted == 1
     assert any("UPDATE user_books SET status = 'reading'" in sql for sql, _ in conn.executed)
+
+
+def test_postgres_reading_goals_contract() -> None:
+    goal_row = {
+        "user_id": "u-pg",
+        "year": 2026,
+        "target_books": 24,
+        "target_pages": 8000,
+        "target_listening_minutes": 600,
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }
+    conn = FakePostgresConnection(
+        responses=[
+            FakePostgresCursor(fetchall_result=[goal_row]),  # list_reading_goals
+            FakePostgresCursor(fetchone_result=goal_row),  # get_reading_goal
+            FakePostgresCursor(),  # _ensure_user for upsert
+            FakePostgresCursor(),  # INSERT ON CONFLICT upsert
+            FakePostgresCursor(fetchone_result=goal_row),  # reload after upsert
+            FakePostgresCursor(),  # DELETE when clearing all targets
+            FakePostgresCursor(rowcount=1),  # delete_reading_goal found
+            FakePostgresCursor(rowcount=0),  # delete_reading_goal missing
+        ]
+    )
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    listed = repo.list_reading_goals("u-pg")
+    assert len(listed) == 1 and listed[0].year == 2026
+    assert repo.get_reading_goal("u-pg", 2026) is not None
+
+    upserted = repo.upsert_reading_goal(
+        "u-pg",
+        2026,
+        target_books=24,
+        target_pages=8000,
+        target_listening_minutes=600,
+    )
+    assert upserted is not None and upserted.target_pages == 8000
+    assert any("ON CONFLICT(user_id, year) DO UPDATE" in sql for sql, _ in conn.executed)
+
+    assert (
+        repo.upsert_reading_goal(
+            "u-pg",
+            2026,
+            target_books=None,
+            target_pages=None,
+            target_listening_minutes=None,
+        )
+        is None
+    )
+    assert repo.delete_reading_goal("u-pg", 2026) is True
+    assert repo.delete_reading_goal("u-pg", 2026) is False
