@@ -13,10 +13,12 @@ from src.core.csv_migration import (
 )
 from src.core.models import (
     BookFormat,
+    BookQuote,
     CatalogSource,
     LiteraryForm,
     ReadingSession,
     ReadingStatus,
+    ShelfColor,
     UserBook,
 )
 from src.core.normalizers import (
@@ -34,10 +36,16 @@ from src.core.normalizers import (
 )
 from src.core.validators import (
     MAX_NOTES_LENGTH,
+    MAX_SHELVES_PER_BOOK,
+    MAX_SHELVES_PER_USER,
+    slugify_shelf_name,
+    validate_book_quote_fields,
     validate_catalog_source,
     validate_cover_url,
     validate_duration_minutes,
     validate_goal_year,
+    validate_lent_date,
+    validate_lent_to,
     validate_notes,
     validate_optional_isbn,
     validate_page_count,
@@ -46,6 +54,8 @@ from src.core.validators import (
     validate_reading_session_fields,
     validate_reading_status,
     validate_rereads,
+    validate_shelf_color,
+    validate_shelf_name,
     validate_target_books,
     validate_target_listening_minutes,
     validate_target_pages,
@@ -55,6 +65,8 @@ MAX_BACKUP_JSON_BYTES: int = 10 * 1024 * 1024
 MAX_BACKUP_BOOKS: int = 5_000
 MAX_BACKUP_SESSIONS: int = 50_000
 MAX_BACKUP_GOALS: int = 200
+MAX_BACKUP_SHELVES: int = MAX_SHELVES_PER_USER
+MAX_BACKUP_QUOTES: int = 20_000
 MAX_TITLE_LENGTH: int = 500
 MAX_WORK_ID_LENGTH: int = 256
 SUPPORTED_BACKUP_SCHEMA_VERSIONS: frozenset[str] = frozenset({"1.0"})
@@ -66,6 +78,21 @@ class ParsedBackupGoal:
     target_books: int | None
     target_pages: int | None
     target_listening_minutes: int | None
+
+
+@dataclass(frozen=True)
+class ParsedBackupShelf:
+    name: str
+    slug: str
+    color: ShelfColor | None
+
+
+@dataclass(frozen=True)
+class ParsedBackupQuote:
+    quote_text: str
+    page_number: int | None
+    chapter: str | None
+    note: str | None
 
 
 @dataclass(frozen=True)
@@ -104,6 +131,10 @@ class ParsedBackupBookEntry:
     sessions: tuple[ParsedBackupSession, ...]
     warnings: tuple[str, ...]
     match_key: str
+    lent_to: str | None = None
+    lent_date: str | None = None
+    shelf_slugs: tuple[str, ...] = ()
+    quotes: tuple[ParsedBackupQuote, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -125,6 +156,21 @@ class ParsedBackupResult:
     total_goals: int = 0
     goals: tuple[ParsedBackupGoal, ...] = ()
     goal_warnings: tuple[str, ...] = ()
+    total_shelves: int = 0
+    shelves: tuple[ParsedBackupShelf, ...] = ()
+    shelf_warnings: tuple[str, ...] = ()
+    total_quotes: int = 0
+
+
+def quote_dedup_key(
+    quote: BookQuote | ParsedBackupQuote,
+) -> tuple[str, int | None, str | None, str | None]:
+    return (
+        quote.quote_text.strip(),
+        quote.page_number,
+        (quote.chapter or "").strip() or None,
+        (quote.note or "").strip() or None,
+    )
 
 
 def session_dedup_key(
@@ -233,6 +279,64 @@ def _parse_entry_sessions(
     return tuple(parsed_sessions), len(raw_sessions)
 
 
+def _parse_entry_quotes(
+    raw_quotes: object,
+    warnings: list[str],
+    *,
+    remaining_quote_budget: int,
+) -> tuple[tuple[ParsedBackupQuote, ...], int]:
+    if raw_quotes is None:
+        return (), 0
+    if not isinstance(raw_quotes, list):
+        warnings.append("Ignored invalid quotes list (expected an array).")
+        return (), 0
+    if len(raw_quotes) > remaining_quote_budget:
+        raise ValueError(f"Backup exceeds the maximum of {MAX_BACKUP_QUOTES:,} book quotes.")
+
+    parsed_quotes: list[ParsedBackupQuote] = []
+    seen_keys: set[tuple[str, int | None, str | None, str | None]] = set()
+    # Export returns quotes newest-first (id DESC); reverse so restored rows keep original order.
+    for raw_quote in reversed(raw_quotes):
+        if not isinstance(raw_quote, dict):
+            warnings.append("Skipped malformed quote entry.")
+            continue
+        raw_text = raw_quote.get("quote_text")
+        if not isinstance(raw_text, str):
+            warnings.append("Skipped quote entry missing quote_text.")
+            continue
+        try:
+            valid_text, valid_page, valid_chapter, valid_note = validate_book_quote_fields(
+                quote_text=raw_text.replace("\x00", ""),
+                page_number=raw_quote.get("page_number"),
+                chapter=(
+                    raw_quote["chapter"].replace("\x00", "")
+                    if isinstance(raw_quote.get("chapter"), str)
+                    else raw_quote.get("chapter")
+                ),
+                note=(
+                    raw_quote["note"].replace("\x00", "")
+                    if isinstance(raw_quote.get("note"), str)
+                    else raw_quote.get("note")
+                ),
+            )
+        except ValueError as exc:
+            warnings.append(f"Skipped invalid quote: {exc}")
+            continue
+        quote = ParsedBackupQuote(
+            quote_text=valid_text,
+            page_number=valid_page,
+            chapter=valid_chapter,
+            note=valid_note,
+        )
+        key = quote_dedup_key(quote)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        parsed_quotes.append(quote)
+
+    return tuple(parsed_quotes), len(raw_quotes)
+
+
 def parse_backup_json(json_text: str) -> ParsedBackupResult:
     if not isinstance(json_text, str):
         raise ValueError("Backup JSON payload must be a string.")
@@ -324,12 +428,51 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
                 )
             )
 
+    raw_shelves = payload.get("shelves")
+    shelves_by_slug: dict[str, ParsedBackupShelf] = {}
+    shelf_warnings: list[str] = []
+    if raw_shelves is not None:
+        if not isinstance(raw_shelves, list):
+            raise ValueError("Invalid backup JSON: 'shelves' must be an array.")
+        if len(raw_shelves) > MAX_BACKUP_SHELVES:
+            raise ValueError(
+                f"Backup exceeds the maximum of {MAX_BACKUP_SHELVES:,} custom shelves."
+            )
+        for shelf_index, raw_shelf in enumerate(raw_shelves, start=1):
+            if not isinstance(raw_shelf, dict):
+                shelf_warnings.append(f"Shelf #{shelf_index}: Skipped malformed shelf entry.")
+                continue
+            raw_name = raw_shelf.get("name")
+            if not isinstance(raw_name, str):
+                shelf_warnings.append(f"Shelf #{shelf_index}: Skipped shelf missing name.")
+                continue
+            try:
+                valid_name = validate_shelf_name(raw_name.replace("\x00", ""))
+                slug = slugify_shelf_name(valid_name)
+            except ValueError as exc:
+                shelf_warnings.append(f"Shelf #{shelf_index}: Skipped invalid shelf ({exc}).")
+                continue
+            color: ShelfColor | None = None
+            raw_color = raw_shelf.get("color")
+            if raw_color is not None:
+                try:
+                    color = validate_shelf_color(raw_color)
+                except ValueError:
+                    shelf_warnings.append(
+                        f"Shelf #{shelf_index} ({valid_name}): Ignored invalid color {raw_color!r}."
+                    )
+            if slug in shelves_by_slug:
+                continue
+            shelves_by_slug[slug] = ParsedBackupShelf(name=valid_name, slug=slug, color=color)
+
     exported_at = _clean_optional_str(payload.get("exported_at"))
 
     entries: list[ParsedBackupBookEntry] = []
     invalid_entries: list[BackupEntryIssue] = []
     seen_raw_sessions = 0
     total_sessions = 0
+    seen_raw_quotes = 0
+    total_quotes = 0
 
     for entry_index, item in enumerate(raw_books, start=1):
         if not isinstance(item, dict):
@@ -514,6 +657,62 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
 
         has_user_override = record.get("has_user_override") is True
 
+        lent_to: str | None = None
+        raw_lent_to = record.get("lent_to")
+        if isinstance(raw_lent_to, str) and raw_lent_to.strip():
+            try:
+                lent_to = validate_lent_to(raw_lent_to.replace("\x00", ""))
+            except ValueError as exc:
+                warnings.append(f"Ignored invalid lent_to: {exc}")
+        elif raw_lent_to is not None and raw_lent_to != "":
+            warnings.append("Ignored invalid lent_to value.")
+
+        lent_date: str | None = None
+        raw_lent_date = record.get("lent_date")
+        if lent_to is not None and isinstance(raw_lent_date, str) and raw_lent_date.strip():
+            try:
+                lent_date = validate_lent_date(raw_lent_date.replace("\x00", ""))
+            except ValueError:
+                warnings.append(f"Ignored invalid lent_date {raw_lent_date!r}.")
+        elif raw_lent_date is not None and raw_lent_date != "" and lent_to is not None:
+            warnings.append("Ignored invalid lent_date value.")
+
+        entry_shelf_slugs: list[str] = []
+        raw_entry_shelves = record.get("shelves")
+        if isinstance(raw_entry_shelves, list):
+            seen_entry_slugs: set[str] = set()
+            for raw_item in raw_entry_shelves[:MAX_SHELVES_PER_BOOK]:
+                shelf_name_raw: object = (
+                    raw_item.get("name") if isinstance(raw_item, dict) else raw_item
+                )
+                shelf_color_raw: object = (
+                    raw_item.get("color") if isinstance(raw_item, dict) else None
+                )
+                if not isinstance(shelf_name_raw, str):
+                    continue
+                try:
+                    valid_name = validate_shelf_name(shelf_name_raw.replace("\x00", ""))
+                    slug = slugify_shelf_name(valid_name)
+                except ValueError:
+                    continue
+                if slug not in shelves_by_slug and len(shelves_by_slug) < MAX_BACKUP_SHELVES:
+                    color_val: ShelfColor | None = None
+                    if isinstance(shelf_color_raw, str):
+                        try:
+                            color_val = validate_shelf_color(shelf_color_raw)
+                        except ValueError:
+                            color_val = None
+                    shelves_by_slug[slug] = ParsedBackupShelf(
+                        name=valid_name,
+                        slug=slug,
+                        color=color_val,
+                    )
+                if slug in shelves_by_slug and slug not in seen_entry_slugs:
+                    seen_entry_slugs.add(slug)
+                    entry_shelf_slugs.append(slug)
+        elif raw_entry_shelves is not None:
+            warnings.append("Ignored invalid record shelves list.")
+
         sessions, raw_session_count = _parse_entry_sessions(
             item.get("sessions"),
             warnings,
@@ -521,6 +720,14 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
         )
         seen_raw_sessions += raw_session_count
         total_sessions += len(sessions)
+
+        quotes, raw_quote_count = _parse_entry_quotes(
+            item.get("quotes"),
+            warnings,
+            remaining_quote_budget=MAX_BACKUP_QUOTES - seen_raw_quotes,
+        )
+        seen_raw_quotes += raw_quote_count
+        total_quotes += len(quotes)
 
         entries.append(
             ParsedBackupBookEntry(
@@ -548,6 +755,10 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
                 sessions=sessions,
                 warnings=tuple(warnings),
                 match_key=build_work_match_key(title, authors),
+                lent_to=lent_to,
+                lent_date=lent_date,
+                shelf_slugs=tuple(entry_shelf_slugs),
+                quotes=quotes,
             )
         )
 
@@ -562,6 +773,10 @@ def parse_backup_json(json_text: str) -> ParsedBackupResult:
         total_goals=len(parsed_goals),
         goals=tuple(parsed_goals),
         goal_warnings=tuple(goal_warnings),
+        total_shelves=len(shelves_by_slug),
+        shelves=tuple(shelves_by_slug.values()),
+        shelf_warnings=tuple(shelf_warnings),
+        total_quotes=total_quotes,
     )
 
 

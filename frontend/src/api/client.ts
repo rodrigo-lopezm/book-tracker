@@ -7,10 +7,14 @@ import type {
   AuthMeResponse,
   AuthUserResponse,
   BookLookupResponse,
+  BookQuoteResponse,
+  BookQuotesListResponse,
   BookResponse,
   ChangePasswordRequest,
   CommunitySuggestionsResponse,
+  CreateBookQuoteRequest,
   CreateReadingSessionRequest,
+  CreateShelfRequest,
   CsvEnrichRequest,
   CsvEnrichResponse,
   CsvImportPreviewResponse,
@@ -32,11 +36,15 @@ import type {
   PaginatedResponse,
   PaginationParams,
   PatchBookEditionRequest,
+  PatchShelfRequest,
   PatchUserBookRequest,
   PatchUserProfileRequest,
   ReadingSessionCreateResponse,
   ReadingSessionsListResponse,
   ReadingGoalsListResponse,
+  SetUserBookShelvesRequest,
+  ShelfResponse,
+  ShelvesListResponse,
   TrackBookRequest,
   UpdateUserBookRequest,
   UpdateApplyResponse,
@@ -67,7 +75,9 @@ export interface ApiClientOptions {
   fetchImpl?: typeof fetch;
 }
 
-function buildQueryString(params: Record<string, string | number | undefined>): string {
+function buildQueryString(
+  params: Record<string, string | number | boolean | undefined>,
+): string {
   const searchParams = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined) {
@@ -290,6 +300,8 @@ export class BookTrackerApiClient {
       language: params.language,
       literary_form: params.literary_form,
       format: params.format,
+      shelf: params.shelf,
+      lent: params.lent,
       sort_by: params.sort_by,
       sort_dir: params.sort_dir,
       limit: params.limit,
@@ -533,6 +545,73 @@ export class BookTrackerApiClient {
   ): Promise<void> {
     return this.request<void>(
       `/api/books/records/${recordId}/sessions/${sessionId}`,
+      { method: "DELETE", signal },
+      true,
+    );
+  }
+
+  listShelves(signal?: AbortSignal): Promise<ShelvesListResponse> {
+    return this.request<ShelvesListResponse>("/api/shelves", { method: "GET", signal });
+  }
+
+  createShelf(payload: CreateShelfRequest, signal?: AbortSignal): Promise<ShelfResponse> {
+    return this.request<ShelfResponse>("/api/shelves", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  updateShelf(
+    shelfId: number,
+    payload: PatchShelfRequest,
+    signal?: AbortSignal,
+  ): Promise<ShelfResponse> {
+    return this.request<ShelfResponse>(`/api/shelves/${shelfId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  deleteShelf(shelfId: number, signal?: AbortSignal): Promise<void> {
+    return this.request<void>(`/api/shelves/${shelfId}`, { method: "DELETE", signal }, true);
+  }
+
+  setBookShelves(
+    recordId: number,
+    payload: SetUserBookShelvesRequest,
+    signal?: AbortSignal,
+  ): Promise<UserBookResponse> {
+    return this.request<UserBookResponse>(`/api/books/records/${recordId}/shelves`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  listBookQuotes(recordId: number, signal?: AbortSignal): Promise<BookQuotesListResponse> {
+    return this.request<BookQuotesListResponse>(`/api/books/records/${recordId}/quotes`, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  createBookQuote(
+    recordId: number,
+    payload: CreateBookQuoteRequest,
+    signal?: AbortSignal,
+  ): Promise<BookQuoteResponse> {
+    return this.request<BookQuoteResponse>(`/api/books/records/${recordId}/quotes`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  deleteBookQuote(recordId: number, quoteId: number, signal?: AbortSignal): Promise<void> {
+    return this.request<void>(
+      `/api/books/records/${recordId}/quotes/${quoteId}`,
       { method: "DELETE", signal },
       true,
     );

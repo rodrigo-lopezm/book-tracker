@@ -22,6 +22,10 @@ class LastAuthMethodError(ValueError):
     """Raised when attempting to unlink a user's only remaining sign-in method."""
 
 
+class ShelfAlreadyExistsError(ValueError):
+    """Raised when a user creates or renames a custom shelf to an already-used slug."""
+
+
 class OAuthExchangeError(RuntimeError):
     """Raised when exchanging an OAuth authorization code or fetching profile info fails."""
 

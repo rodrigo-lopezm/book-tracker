@@ -37,6 +37,7 @@ from src.core.csv_migration import MAX_CSV_BYTES, MAX_ENRICH_BATCH, CsvSourceFor
 from src.core.models import (
     Book,
     BookFormat,
+    BookQuote,
     CatalogSource,
     EditionOverride,
     LiteraryForm,
@@ -46,6 +47,8 @@ from src.core.models import (
     ReadingProgress,
     ReadingSession,
     ReadingStatus,
+    Shelf,
+    ShelfColor,
     User,
     UserBook,
     UserBookExportEntry,
@@ -57,17 +60,24 @@ from src.core.models import (
 )
 from src.core.validators import (
     MAX_DB_ID,
+    MAX_SHELVES_PER_BOOK,
     normalize_display_name,
     normalize_email,
     normalize_username,
     validate_book_format,
     validate_current_page,
     validate_duration_minutes,
+    validate_lent_date,
+    validate_lent_to,
     validate_literary_form,
     validate_optional_isbn,
     validate_page_count,
     validate_pages_read,
     validate_password,
+    validate_quote_chapter,
+    validate_quote_note,
+    validate_quote_page_number,
+    validate_quote_text,
     validate_rating,
     validate_read_date,
     validate_reading_session_fields,
@@ -76,6 +86,8 @@ from src.core.validators import (
     validate_session_chapter,
     validate_session_date,
     validate_session_notes,
+    validate_shelf_color,
+    validate_shelf_name,
     validate_target_books,
     validate_target_listening_minutes,
     validate_target_pages,
@@ -243,6 +255,141 @@ class ReadingSessionResponse(BaseModel):
         )
 
 
+class ShelfResponse(BaseModel):
+    id: int
+    name: str
+    slug: str
+    color: ShelfColor | None = None
+    book_count: int = 0
+    created_at: str | None = None
+
+    @classmethod
+    def from_domain(cls, shelf: Shelf) -> ShelfResponse:
+        return cls(
+            id=shelf.id,
+            name=shelf.name,
+            slug=shelf.slug,
+            color=shelf.color,
+            book_count=shelf.book_count,
+            created_at=shelf.created_at,
+        )
+
+
+class ShelvesListResponse(BaseModel):
+    items: list[ShelfResponse] = Field(default_factory=list)
+
+
+class CreateShelfRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    color: ShelfColor | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _check_name(cls, value: object) -> str:
+        return validate_shelf_name(value)  # type: ignore[arg-type]
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def _check_color(cls, value: object) -> ShelfColor | None:
+        return validate_shelf_color(value)  # type: ignore[arg-type]
+
+
+class PatchShelfRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    color: ShelfColor | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _check_name(cls, value: object) -> str:
+        if value is None:
+            raise ValueError("Shelf name cannot be null.")
+        return validate_shelf_name(value)  # type: ignore[arg-type]
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def _check_color(cls, value: object) -> ShelfColor | None:
+        return validate_shelf_color(value)  # type: ignore[arg-type]
+
+
+class SetUserBookShelvesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    shelf_ids: list[int] = Field(default_factory=list)
+
+    @field_validator("shelf_ids", mode="before")
+    @classmethod
+    def _check_shelf_ids(cls, value: object) -> list[int]:
+        if not isinstance(value, list):
+            raise ValueError("shelf_ids must be a list of positive integers.")
+        if len(value) > MAX_SHELVES_PER_BOOK:
+            raise ValueError(f"A book can belong to at most {MAX_SHELVES_PER_BOOK} shelves.")
+        result: list[int] = []
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= MAX_DB_ID:
+                raise ValueError(f"Shelf IDs must be integers between 1 and {MAX_DB_ID}.")
+            result.append(item)
+        return result
+
+
+class BookQuoteResponse(BaseModel):
+    id: int
+    user_book_id: int
+    quote_text: str
+    page_number: int | None = None
+    chapter: str | None = None
+    note: str | None = None
+    created_at: str | None = None
+
+    @classmethod
+    def from_domain(cls, quote: BookQuote) -> BookQuoteResponse:
+        return cls(
+            id=quote.id,
+            user_book_id=quote.user_book_id,
+            quote_text=quote.quote_text,
+            page_number=quote.page_number,
+            chapter=quote.chapter,
+            note=quote.note,
+            created_at=quote.created_at,
+        )
+
+
+class BookQuotesListResponse(BaseModel):
+    items: list[BookQuoteResponse] = Field(default_factory=list)
+
+
+class CreateBookQuoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    quote_text: str
+    page_number: int | None = None
+    chapter: str | None = None
+    note: str | None = None
+
+    @field_validator("quote_text", mode="before")
+    @classmethod
+    def _check_quote_text(cls, value: object) -> str:
+        return validate_quote_text(value)  # type: ignore[arg-type]
+
+    @field_validator("page_number", mode="before")
+    @classmethod
+    def _check_page_number(cls, value: object) -> int | None:
+        return validate_quote_page_number(value)  # type: ignore[arg-type]
+
+    @field_validator("chapter", mode="before")
+    @classmethod
+    def _check_chapter(cls, value: object) -> str | None:
+        return validate_quote_chapter(value)  # type: ignore[arg-type]
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _check_note(cls, value: object) -> str | None:
+        return validate_quote_note(value)  # type: ignore[arg-type]
+
+
 class UserBookResponse(BaseModel):
     id: int
     user_id: str
@@ -252,6 +399,9 @@ class UserBookResponse(BaseModel):
     rereads: int = 0
     notes: str | None = None
     read_date: str | None = None
+    lent_to: str | None = None
+    lent_date: str | None = None
+    shelves: list[ShelfResponse] = Field(default_factory=list)
     progress: ReadingProgressResponse | None = None
     has_user_override: bool = False
 
@@ -266,6 +416,9 @@ class UserBookResponse(BaseModel):
             rereads=user_book.rereads,
             notes=user_book.notes,
             read_date=user_book.read_date,
+            lent_to=user_book.lent_to,
+            lent_date=user_book.lent_date,
+            shelves=[ShelfResponse.from_domain(s) for s in user_book.shelves],
             progress=(
                 ReadingProgressResponse.from_domain(user_book.progress)
                 if user_book.progress is not None
@@ -441,6 +594,8 @@ class UpdateUserBookRequest(BaseModel):
     rereads: int = 0
     notes: str | None = None
     read_date: str | None = None
+    lent_to: str | None = None
+    lent_date: str | None = None
 
     @field_validator("status", mode="before")
     @classmethod
@@ -467,6 +622,16 @@ class UpdateUserBookRequest(BaseModel):
     def _check_read_date(cls, value: object) -> str | None:
         return validate_read_date(value)  # type: ignore[arg-type]
 
+    @field_validator("lent_to", mode="before")
+    @classmethod
+    def _check_lent_to(cls, value: object) -> str | None:
+        return validate_lent_to(value)  # type: ignore[arg-type]
+
+    @field_validator("lent_date", mode="before")
+    @classmethod
+    def _check_lent_date(cls, value: object) -> str | None:
+        return validate_lent_date(value)  # type: ignore[arg-type]
+
 
 class PatchUserBookRequest(BaseModel):
     status: ReadingStatus | None = None
@@ -474,6 +639,8 @@ class PatchUserBookRequest(BaseModel):
     rereads: int | None = None
     notes: str | None = None
     read_date: str | None = None
+    lent_to: str | None = None
+    lent_date: str | None = None
 
     @field_validator("status", mode="before")
     @classmethod
@@ -503,6 +670,16 @@ class PatchUserBookRequest(BaseModel):
     @classmethod
     def _check_read_date(cls, value: object) -> str | None:
         return validate_read_date(value)  # type: ignore[arg-type]
+
+    @field_validator("lent_to", mode="before")
+    @classmethod
+    def _check_lent_to(cls, value: object) -> str | None:
+        return validate_lent_to(value)  # type: ignore[arg-type]
+
+    @field_validator("lent_date", mode="before")
+    @classmethod
+    def _check_lent_date(cls, value: object) -> str | None:
+        return validate_lent_date(value)  # type: ignore[arg-type]
 
 
 class PatchBookEditionRequest(BaseModel):
@@ -1160,12 +1337,14 @@ class EditionOverrideExportResponse(BaseModel):
 class UserBookExportItemResponse(BaseModel):
     record: UserBookResponse
     sessions: list[ReadingSessionResponse] = Field(default_factory=list)
+    quotes: list[BookQuoteResponse] = Field(default_factory=list)
 
     @classmethod
     def from_domain(cls, item: UserBookExportEntry) -> UserBookExportItemResponse:
         return cls(
             record=UserBookResponse.from_domain(item.record),
             sessions=[ReadingSessionResponse.from_domain(s) for s in item.sessions],
+            quotes=[BookQuoteResponse.from_domain(q) for q in item.quotes],
         )
 
 
@@ -1321,6 +1500,7 @@ class UserDataExportResponse(BaseModel):
     books: list[UserBookExportItemResponse] = Field(default_factory=list)
     edition_overrides: list[EditionOverrideExportResponse] = Field(default_factory=list)
     reading_goals: list[ReadingGoalExportResponse] = Field(default_factory=list)
+    shelves: list[ShelfResponse] = Field(default_factory=list)
 
     @classmethod
     def from_domain(cls, export: UserDataExport) -> UserDataExportResponse:
@@ -1335,6 +1515,7 @@ class UserDataExportResponse(BaseModel):
             reading_goals=[
                 ReadingGoalExportResponse.from_domain(goal) for goal in export.reading_goals
             ],
+            shelves=[ShelfResponse.from_domain(shelf) for shelf in export.shelves],
         )
 
 
@@ -1509,6 +1690,8 @@ class JsonBackupPreviewResponse(BaseModel):
     overrides_count: int
     total_goals: int = 0
     existing_goals_count: int = 0
+    total_shelves: int = 0
+    total_quotes: int = 0
     sample_entries: list[JsonBackupPreviewEntry] = Field(default_factory=list)
     invalid_entries: list[JsonBackupIssueResponse] = Field(default_factory=list)
     cloud_max_books: int | None = None
@@ -1541,6 +1724,9 @@ class JsonBackupRestoreResponse(BaseModel):
     overrides_restored_count: int
     goals_restored_count: int = 0
     goals_skipped_count: int = 0
+    shelves_restored_count: int = 0
+    quotes_restored_count: int = 0
+    quotes_skipped_count: int = 0
     warnings: list[str] = Field(default_factory=list)
 
 

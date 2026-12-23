@@ -745,12 +745,34 @@ def test_postgres_repository_live_roundtrip() -> None:
 
         saved_goal = repo.upsert_reading_goal(uid, 2026, target_books=12, target_pages=4000)
         assert saved_goal is not None and saved_goal.target_books == 12
+
+        shelf = repo.create_shelf(uid, name="Owned", color="sage")
+        assert shelf.slug == "owned"
+        with_shelf = repo.set_user_book_shelves(uid, record_id, [shelf.id])
+        assert with_shelf is not None and len(with_shelf.shelves) == 1
+
+        lent_rec = repo.patch_user_book_by_id(
+            uid, record_id, lent_to="Alex", lent_date="2026-05-15"
+        )
+        assert lent_rec is not None and lent_rec.lent_to == "Alex"
+        by_shelf_lent, sl_total = repo.query_user_books(uid, shelf="owned", lent=True)
+        assert sl_total == 1 and by_shelf_lent[0].id == record_id
+
+        quote = repo.add_book_quote(
+            uid, record_id, quote_text="Fear is the mind-killer.", page_number=19
+        )
+        assert quote is not None and quote.page_number == 19
+        assert len(repo.list_book_quotes(uid, record_id) or []) == 1
+
         exported_with_goal = repo.export_user_data(uid)
         assert exported_with_goal is not None
         assert len(exported_with_goal.reading_goals) == 1
+        assert len(exported_with_goal.shelves) == 1
+        assert len(exported_with_goal.books[0].quotes) == 1
         assert repo.delete_user_account(uid) is True
         assert repo.get_user_by_id(uid) is None
         assert repo.list_reading_goals(uid) == []
+        assert repo.list_shelves(uid) == []
 
         # Verify local password account lifecycle against live PostgreSQL.
         pw_uid = f"pg-pw-{uuid.uuid4().hex[:12]}"
@@ -1404,6 +1426,8 @@ def test_postgres_cloud_overrides_and_gdpr_repository_contracts() -> None:
             FakePostgresCursor(fetchall_result=[]),
             FakePostgresCursor(fetchall_result=[override_row]),
             FakePostgresCursor(fetchall_result=[]),  # reading_goals
+            FakePostgresCursor(fetchall_result=[]),  # user_shelves
+            FakePostgresCursor(fetchall_result=[]),  # book_quotes
             # 6. delete_user_account
             FakePostgresCursor(fetchone_result={"id": "u-pg"}),
             FakePostgresCursor(fetchall_result=[{"id": 99, "work_id": 77}]),
@@ -1843,3 +1867,116 @@ def test_postgres_reading_goals_contract() -> None:
     )
     assert repo.delete_reading_goal("u-pg", 2026) is True
     assert repo.delete_reading_goal("u-pg", 2026) is False
+
+
+def test_postgres_shelves_lending_and_quotes_contract() -> None:
+    shelf_row = {
+        "id": 7,
+        "user_id": "u-pg",
+        "name": "Owned",
+        "slug": "owned",
+        "color": "sage",
+        "created_at": "2026-04-01T00:00:00+00:00",
+        "book_count": 1,
+    }
+    quote_row = {
+        "id": 31,
+        "user_book_id": 11,
+        "quote_text": "Fear is the mind-killer.",
+        "page_number": 19,
+        "chapter": "Ch. 1",
+        "note": "Classic",
+        "created_at": "2026-04-01T00:00:00+00:00",
+    }
+    book_row = {
+        "user_book_id": 11,
+        "user_id": "u-pg",
+        "status": "reading",
+        "rating": 9,
+        "rereads": 0,
+        "notes": None,
+        "read_date": None,
+        "lent_to": "Alex",
+        "lent_date": "2026-04-01",
+        "shelves_json": [shelf_row],
+        "isbn": DUNE_ISBN13,
+        "title": "Dune",
+        "authors": ["Frank Herbert"],
+        "genres": ["Science Fiction"],
+        "publish_date": "1965",
+        "literary_form": "novel",
+        "format": "paperback",
+        "page_count": 412,
+        "duration_minutes": None,
+        "language": "en",
+        "publisher": "Ace",
+        "cover_url": None,
+        "source": "open_library",
+        "created_by_user_id": None,
+        "work_external_key": "/works/OL893415W",
+        "has_user_override": False,
+        "session_count": 0,
+    }
+    conn = FakePostgresConnection(
+        responses=[
+            # list_shelves
+            FakePostgresCursor(fetchall_result=[shelf_row]),
+            # create_shelf
+            FakePostgresCursor(),  # _ensure_user
+            FakePostgresCursor(fetchone_result={"cnt": 0}),
+            FakePostgresCursor(fetchone_result={**shelf_row, "book_count": 0}),
+            # update_shelf
+            FakePostgresCursor(fetchone_result={"id": 7}),
+            FakePostgresCursor(),  # UPDATE
+            FakePostgresCursor(
+                fetchone_result={**shelf_row, "name": "Physical", "slug": "physical"}
+            ),
+            # set_user_book_shelves
+            FakePostgresCursor(fetchone_result={"id": 11}),  # owner check
+            FakePostgresCursor(fetchall_result=[{"id": 7}]),  # owned shelf check
+            FakePostgresCursor(),  # DELETE existing links
+            FakePostgresCursor(fetchone_result=book_row),  # reload get_user_book_by_id
+            # query_user_books with shelf & lent filters
+            FakePostgresCursor(fetchone_result={"total": 1}),
+            FakePostgresCursor(fetchall_result=[book_row]),
+            # list_book_quotes
+            FakePostgresCursor(fetchone_result={"id": 11}),
+            FakePostgresCursor(fetchall_result=[quote_row]),
+            # add_book_quote
+            FakePostgresCursor(fetchone_result={"id": 11}),
+            FakePostgresCursor(fetchone_result=quote_row),
+            # add_book_quotes_bulk
+            FakePostgresCursor(fetchone_result={"id": 11}),
+            # delete_book_quote
+            FakePostgresCursor(rowcount=1),
+            # delete_shelf
+            FakePostgresCursor(rowcount=1),
+        ]
+    )
+    repo = PostgresBookRepository(connection=conn, initialize_schema=False)
+
+    assert len(repo.list_shelves("u-pg")) == 1
+    created = repo.create_shelf("u-pg", name="Owned", color="sage")
+    assert created.slug == "owned"
+    renamed = repo.update_shelf("u-pg", 7, name="Physical", color="plum")
+    assert renamed is not None and renamed.slug == "physical"
+
+    assigned = repo.set_user_book_shelves("u-pg", 11, [7])
+    assert assigned is not None and len(assigned.shelves) == 1
+    assert any("INSERT INTO user_book_shelves" in sql for sql, _ in conn.executed_many)
+
+    items, total = repo.query_user_books("u-pg", shelf="owned", lent=True)
+    assert total == 1 and items[0].lent_to == "Alex"
+    assert any("user_books.lent_to IS NOT NULL" in sql for sql, _ in conn.executed)
+    assert any("FROM user_book_shelves ubs" in sql for sql, _ in conn.executed)
+
+    quotes = repo.list_book_quotes("u-pg", 11)
+    assert quotes is not None and len(quotes) == 1
+    added_quote = repo.add_book_quote(
+        "u-pg", 11, quote_text="Fear is the mind-killer.", page_number=19
+    )
+    assert added_quote is not None and added_quote.id == 31
+    assert repo.add_book_quotes_bulk("u-pg", 11, [{"quote_text": "Walk without rhythm."}]) == 1
+    assert any("INSERT INTO book_quotes" in sql for sql, _ in conn.executed_many)
+    assert repo.delete_book_quote("u-pg", 11, 31) is True
+    assert repo.delete_shelf("u-pg", 7) is True
