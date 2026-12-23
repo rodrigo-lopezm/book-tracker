@@ -15,6 +15,7 @@ import { ImportExportModal, type ImportExportSummary } from "./components/Import
 import { LibraryGoalStrip } from "./components/LibraryGoalStrip";
 import { LogSessionModal } from "./components/LogSessionModal";
 import { PrivacyModal } from "./components/PrivacyModal";
+import { ShelfManagerModal } from "./components/ShelfManagerModal";
 import { SupportView } from "./components/SupportView";
 import { Toast, type ToastMessage } from "./components/Toast";
 import { UpdateModal } from "./components/UpdateModal";
@@ -33,6 +34,7 @@ import type {
   PatchUserBookRequest,
   ReadingSessionCreateResponse,
   ReadingStatus,
+  ShelfResponse,
   SortDirection,
   UserBookResponse,
   UserBookSortField,
@@ -146,6 +148,18 @@ function isValidGoalProgress(value: unknown): value is AnnualGoalProgressRespons
   return typeof candidate.year === "number" && typeof candidate.has_goal === "boolean";
 }
 
+function isValidShelf(value: unknown): value is ShelfResponse {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Partial<ShelfResponse>;
+  return (
+    typeof candidate.id === "number" &&
+    typeof candidate.name === "string" &&
+    typeof candidate.slug === "string"
+  );
+}
+
 function consumeAuthQueryParams(): { authError: string | null; authLinked: string | null } {
   if (typeof window === "undefined") {
     return { authError: null, authLinked: null };
@@ -211,6 +225,9 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
   const [analyticsRefreshKey, setAnalyticsRefreshKey] = useState(0);
   const [goalsRefreshKey, setGoalsRefreshKey] = useState(0);
   const [currentYearGoal, setCurrentYearGoal] = useState<AnnualGoalProgressResponse | null>(null);
+  const [shelves, setShelves] = useState<ShelfResponse[]>([]);
+  const [shelvesRefreshKey, setShelvesRefreshKey] = useState(0);
+  const [shelfManagerOpen, setShelfManagerOpen] = useState(false);
 
   const [healthy, setHealthy] = useState<boolean | null>(null);
   const showUpdatesControl = Boolean(
@@ -266,6 +283,8 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     setTotalBooks(null);
     setLibraryTotal(null);
     setCurrentYearGoal(null);
+    setShelves([]);
+    setShelfManagerOpen(false);
   }, []);
 
   useEffect(() => {
@@ -364,7 +383,9 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     filters.minRating === null &&
     !filters.format &&
     !filters.literaryForm &&
-    !filters.status;
+    !filters.status &&
+    !filters.shelf &&
+    !filters.lentOnly;
 
   const loadLibrary = useCallback(
     async (options?: { forceHealthCheck?: boolean }) => {
@@ -387,6 +408,8 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
             min_rating: filters.minRating ?? undefined,
             format: filters.format || undefined,
             literary_form: filters.literaryForm || undefined,
+            shelf: filters.shelf || undefined,
+            lent: filters.lentOnly ? true : undefined,
             sort_by: sort.by,
             sort_dir: sort.dir,
             limit: PAGE_SIZE,
@@ -452,6 +475,8 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       filters.minRating,
       filters.format,
       filters.literaryForm,
+      filters.shelf,
+      filters.lentOnly,
       effectiveStatus,
       sort.by,
       sort.dir,
@@ -516,6 +541,30 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       });
     return () => controller.abort();
   }, [activeSection, analyticsRefreshKey, authReady, client, goalsRefreshKey, healthy]);
+
+  useEffect(() => {
+    if (!authReady || healthy === false) {
+      return;
+    }
+    const controller = new AbortController();
+    client
+      .listShelves(controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        const validItems = Array.isArray(res.items)
+          ? res.items.filter((item) => isValidShelf(item))
+          : [];
+        setShelves(validItems);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setShelves([]);
+        }
+      });
+    return () => controller.abort();
+  }, [authReady, client, healthy, shelvesRefreshKey]);
 
   const handleLocalLogin = useCallback(
     async (payload: LocalLoginRequest) => {
@@ -616,6 +665,8 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     setTotalBooks(null);
     setLibraryTotal(null);
     setCurrentYearGoal(null);
+    setShelves([]);
+    setShelfManagerOpen(false);
     setAuthState((prev) =>
       prev ? { ...prev, authenticated: false, user: null } : prev,
     );
@@ -672,6 +723,8 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
     setTotalBooks(null);
     setLibraryTotal(null);
     setCurrentYearGoal(null);
+    setShelves([]);
+    setShelfManagerOpen(false);
     setAuthState((prev) =>
       prev ? { ...prev, authenticated: false, user: null } : prev,
     );
@@ -750,9 +803,26 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       if (filters.genre && !(updated.book.genres ?? []).includes(filters.genre)) {
         return true;
       }
+      if (
+        filters.shelf &&
+        !(updated.shelves ?? []).some((shelfItem) => shelfItem.slug === filters.shelf)
+      ) {
+        return true;
+      }
+      if (filters.lentOnly && !updated.lent_to) {
+        return true;
+      }
       return false;
     },
-    [effectiveStatus, filters.format, filters.genre, filters.literaryForm, filters.minRating],
+    [
+      effectiveStatus,
+      filters.format,
+      filters.genre,
+      filters.lentOnly,
+      filters.literaryForm,
+      filters.minRating,
+      filters.shelf,
+    ],
   );
 
   const applyOptimisticPatch = useCallback(
@@ -770,6 +840,8 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         rereads: patch.rereads !== undefined ? patch.rereads : item.rereads,
         notes: patch.notes !== undefined ? patch.notes : item.notes,
         read_date: patch.read_date !== undefined ? patch.read_date : item.read_date,
+        lent_to: patch.lent_to !== undefined ? patch.lent_to : item.lent_to,
+        lent_date: patch.lent_date !== undefined ? patch.lent_date : item.lent_date,
       };
 
       setBooks((prev) => prev.map((entry) => (entry.id === recordId ? optimisticItem : entry)));
@@ -871,6 +943,7 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       const deletedTitle = selectedBook?.book.title ?? `Record #${recordId}`;
       await client.deleteBookRecord(recordId);
       setSelectedBook(null);
+      setShelvesRefreshKey((prev) => prev + 1);
       setLibraryTotal((prev) => (prev !== null ? Math.max(0, prev - 1) : prev));
       setAuthState((prev) =>
         prev?.cloud && prev.cloud.tracked_books_count !== null
@@ -887,6 +960,63 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       showToast("info", `Removed "${deletedTitle}" from your library.`);
     },
     [client, reloadAfterShelfRemoval, selectedBook, showToast],
+  );
+
+  const handleSetBookShelves = useCallback(
+    async (recordId: number, shelfIds: number[]) => {
+      const updated = await client.setBookShelves(recordId, { shelf_ids: shelfIds });
+      setSelectedBook((prev) => (prev && prev.id === updated.id ? updated : prev));
+      setShelvesRefreshKey((prev) => prev + 1);
+      if (violatesActiveViewFilters(updated)) {
+        await reloadAfterShelfRemoval();
+      } else {
+        setBooks((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
+      }
+    },
+    [client, reloadAfterShelfRemoval, violatesActiveViewFilters],
+  );
+
+  const handleQuickCreateShelf = useCallback(
+    async (name: string): Promise<ShelfResponse> => {
+      const created = await client.createShelf({ name });
+      setShelves((prev) =>
+        [...prev, created].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
+      );
+      setShelvesRefreshKey((prev) => prev + 1);
+      showToast("info", `Created shelf "${created.name}".`);
+      return created;
+    },
+    [client, showToast],
+  );
+
+  const handleShelvesUpdated = useCallback(
+    (nextShelves: ShelfResponse[]) => {
+      setShelves(nextShelves);
+      if (filters.shelf && !nextShelves.some((item) => item.slug === filters.shelf)) {
+        setFilters((prev) => ({ ...prev, shelf: "" }));
+        setOffset(0);
+      } else if (
+        activeSection !== "works" &&
+        activeSection !== "analytics" &&
+        activeSection !== "support"
+      ) {
+        void loadLibrary();
+      }
+      if (selectedBook) {
+        const shelfById = new Map(nextShelves.map((item) => [item.id, item]));
+        setSelectedBook((prev) =>
+          prev
+            ? {
+                ...prev,
+                shelves: (prev.shelves ?? [])
+                  .map((item) => shelfById.get(item.id))
+                  .filter((item): item is ShelfResponse => Boolean(item)),
+              }
+            : null,
+        );
+      }
+    },
+    [activeSection, filters.shelf, loadLibrary, selectedBook],
   );
 
   const handleOpenLogSession = useCallback((book: UserBookResponse | null = null) => {
@@ -960,6 +1090,9 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
       if ((summary.goalsRestored ?? 0) > 0) {
         setGoalsRefreshKey((prev) => prev + 1);
       }
+      if ((summary.shelvesRestored ?? 0) > 0 || summary.imported > 0) {
+        setShelvesRefreshKey((prev) => prev + 1);
+      }
       const isOnLibrarySection =
         activeSection !== "works" && activeSection !== "analytics" && activeSection !== "support";
       if (summary.imported > 0 && (!isUnfilteredLibrary || !isOnLibrarySection)) {
@@ -1014,10 +1147,26 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
           }`,
         );
       }
+      if ((summary.shelvesRestored ?? 0) > 0) {
+        parts.push(
+          `restored ${summary.shelvesRestored} ${
+            summary.shelvesRestored === 1 ? "shelf" : "shelves"
+          }`,
+        );
+      }
+      if ((summary.quotesRestored ?? 0) > 0) {
+        parts.push(
+          `restored ${summary.quotesRestored} ${
+            summary.quotesRestored === 1 ? "quote" : "quotes"
+          }`,
+        );
+      }
       const isRestore =
         summary.sessionsRestored !== undefined ||
         summary.overridesRestored !== undefined ||
-        summary.goalsRestored !== undefined;
+        summary.goalsRestored !== undefined ||
+        summary.shelvesRestored !== undefined ||
+        summary.quotesRestored !== undefined;
       const prefix = isRestore ? "JSON restore" : "CSV import";
       showToast(
         "info",
@@ -1532,6 +1681,8 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
               filters={filters}
               showStatusFilter={activeSection === "library"}
               hasSearchQuery={searchQuery.trim().length > 0}
+              shelves={shelves}
+              onManageShelves={() => setShelfManagerOpen(true)}
               onChange={handleFiltersChange}
               onClearAll={handleClearAllFilters}
             />
@@ -1717,9 +1868,11 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
           accountOpen ||
           privacyOpen ||
           importExportOpen ||
-          updatesOpen
+          updatesOpen ||
+          shelfManagerOpen
         }
         sessionsRefreshKey={sessionsRefreshKey}
+        availableShelves={shelves}
         onClose={() => setSelectedBook(null)}
         onSave={handleDrawerSave}
         onSaveEdition={handleDrawerSaveEdition}
@@ -1727,6 +1880,18 @@ export function App({ client = defaultApiClient, onNavigate }: AppProps) {
         onDelete={handleDrawerDelete}
         onOpenLogSession={handleOpenLogSession}
         onSessionDeleted={handleDrawerSessionDeleted}
+        onSetBookShelves={handleSetBookShelves}
+        onQuickCreateShelf={handleQuickCreateShelf}
+        onOpenShelfManager={() => setShelfManagerOpen(true)}
+      />
+
+      {/* Custom Shelves & Tags Manager Modal */}
+      <ShelfManagerModal
+        open={shelfManagerOpen}
+        client={client}
+        shelves={shelves}
+        onShelvesUpdated={handleShelvesUpdated}
+        onClose={() => setShelfManagerOpen(false)}
       />
 
       {/* Add Book Modal (ISBN lookup + Manual / No-ISBN entry) */}

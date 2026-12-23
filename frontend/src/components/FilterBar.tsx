@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
-import type { BookFormat, LiteraryForm, ReadingStatus } from "../types/api";
+import type { BookFormat, LiteraryForm, ReadingStatus, ShelfResponse } from "../types/api";
 import { type LibraryFilters, countActiveFilters } from "../utils/filters";
 import {
   CANONICAL_GENRES,
@@ -19,6 +19,8 @@ export interface FilterBarProps {
   filters: LibraryFilters;
   showStatusFilter: boolean;
   hasSearchQuery: boolean;
+  shelves?: ShelfResponse[];
+  onManageShelves?: () => void;
   onChange: (next: LibraryFilters) => void;
   onClearAll: () => void;
 }
@@ -51,6 +53,8 @@ export function FilterBar({
   filters,
   showStatusFilter,
   hasSearchQuery,
+  shelves = [],
+  onManageShelves,
   onChange,
   onClearAll,
 }: FilterBarProps) {
@@ -101,6 +105,21 @@ export function FilterBar({
       key: "status",
       label: STATUS_LABELS[filters.status],
       onRemove: () => onChange({ ...filters, status: "" }),
+    });
+  }
+  if (filters.shelf) {
+    const matchedShelf = shelves.find((item) => item.slug === filters.shelf);
+    activeChips.push({
+      key: "shelf",
+      label: `Shelf: ${matchedShelf ? matchedShelf.name : filters.shelf}`,
+      onRemove: () => onChange({ ...filters, shelf: "" }),
+    });
+  }
+  if (filters.lentOnly) {
+    activeChips.push({
+      key: "lentOnly",
+      label: "Lent out",
+      onRemove: () => onChange({ ...filters, lentOnly: false }),
     });
   }
 
@@ -329,6 +348,55 @@ export function FilterBar({
                 showZeroOption
               />
             </div>
+          </div>
+
+          {/* Custom Shelf / Tag */}
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between gap-gutter-xs">
+              <label htmlFor="filter-shelf" className={FIELD_LABEL_CLASSES}>
+                Custom Shelf
+              </label>
+              {onManageShelves && (
+                <button
+                  type="button"
+                  onClick={onManageShelves}
+                  className="font-label text-[11px] text-light-primary dark:text-dark-primary hover:underline"
+                >
+                  Manage shelves
+                </button>
+              )}
+            </div>
+            <select
+              id="filter-shelf"
+              aria-label="Filter by custom shelf"
+              value={filters.shelf}
+              onChange={(event) => onChange({ ...filters, shelf: event.target.value })}
+              className={SELECT_CLASSES}
+            >
+              <option value="">All custom shelves</option>
+              {shelves.map((item) => (
+                <option key={item.id} value={item.slug}>
+                  {item.name} ({item.book_count})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Physical Lending Toggle */}
+          <div className="flex flex-col gap-1">
+            <span className={FIELD_LABEL_CLASSES}>Lending</span>
+            <label className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-1.5 min-h-[38px] flex items-center gap-gutter-sm cursor-pointer">
+              <input
+                id="filter-lent-only"
+                type="checkbox"
+                checked={filters.lentOnly}
+                onChange={(event) => onChange({ ...filters, lentOnly: event.target.checked })}
+                className="rounded border-light-outline dark:border-dark-outline text-light-primary dark:text-dark-primary focus:ring-light-primary dark:focus:ring-dark-primary"
+              />
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Lent out only
+              </span>
+            </label>
           </div>
         </div>
       )}

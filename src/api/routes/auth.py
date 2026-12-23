@@ -357,6 +357,7 @@ def export_auth_me_data(
                 books=(),
                 edition_overrides=(),
                 reading_goals=(),
+                shelves=(),
             )
         else:
             raise HTTPException(

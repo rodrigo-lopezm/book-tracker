@@ -18,6 +18,7 @@ CatalogSource = Literal["open_library", "google_books", "manual"]
 UserTier = Literal["free", "pro", "self_hosted"]
 UserRole = Literal["user", "admin"]
 OAuthProvider = Literal["github", "google"]
+ShelfColor = Literal["sage", "amber", "terracotta", "slate", "plum", "ocean"]
 
 
 @dataclass(frozen=True)
@@ -169,6 +170,28 @@ class EditionOverride:
     updated_at: str | None = None
 
 
+@dataclass(frozen=True)
+class Shelf:
+    id: int
+    user_id: str
+    name: str
+    slug: str
+    color: ShelfColor | None = None
+    book_count: int = 0
+    created_at: str | None = None
+
+
+@dataclass(frozen=True)
+class BookQuote:
+    id: int
+    user_book_id: int
+    quote_text: str
+    page_number: int | None = None
+    chapter: str | None = None
+    note: str | None = None
+    created_at: str | None = None
+
+
 @dataclass
 class UserBook:
     id: int
@@ -179,6 +202,9 @@ class UserBook:
     rereads: int = 0
     notes: str | None = None
     read_date: str | None = None
+    lent_to: str | None = None
+    lent_date: str | None = None
+    shelves: list[Shelf] = field(default_factory=list)
     progress: ReadingProgress | None = None
     has_user_override: bool = False
 
@@ -187,6 +213,7 @@ class UserBook:
 class UserBookExportEntry:
     record: UserBook
     sessions: tuple[ReadingSession, ...] = ()
+    quotes: tuple[BookQuote, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -208,3 +235,4 @@ class UserDataExport:
     books: tuple[UserBookExportEntry, ...] = ()
     edition_overrides: tuple[EditionOverride, ...] = ()
     reading_goals: tuple[ReadingGoal, ...] = ()
+    shelves: tuple[Shelf, ...] = ()

@@ -84,6 +84,7 @@ def main() -> int:
         SRC / "api" / "routes" / "auth.py",
         SRC / "api" / "routes" / "books.py",
         SRC / "api" / "routes" / "goals.py",
+        SRC / "api" / "routes" / "shelves.py",
         SRC / "api" / "routes" / "system.py",
         SRC / "api" / "routes" / "works.py",
         SRC / "core" / "analytics.py",
@@ -130,8 +131,8 @@ def main() -> int:
                 "src.infrastructure.postgres, src.api.app, src.api.auth, src.api.cloud, "
                 "src.api.dependencies, src.api.schemas, src.api.security, src.api.updates, "
                 "src.api.routes.analytics, src.api.routes.auth, src.api.routes.books, "
-                "src.api.routes.goals, src.api.routes.system, src.api.routes.works, "
-                "scripts.normalize_catalog; "
+                "src.api.routes.goals, src.api.routes.shelves, src.api.routes.system, "
+                "src.api.routes.works, scripts.normalize_catalog; "
                 "print('All core, infrastructure, API, and script modules imported successfully.')"
             ),
         ],

@@ -15,8 +15,11 @@ from src.api.dependencies import (
 )
 from src.api.schemas import (
     BookLookupResponse,
+    BookQuoteResponse,
+    BookQuotesListResponse,
     BookResponse,
     CommunitySuggestionsResponse,
+    CreateBookQuoteRequest,
     CreateReadingSessionRequest,
     CsvEnrichRequest,
     CsvEnrichResponse,
@@ -40,6 +43,7 @@ from src.api.schemas import (
     ReadingSessionCreateResponse,
     ReadingSessionResponse,
     ReadingSessionsListResponse,
+    SetUserBookShelvesRequest,
     TrackBookRequest,
     UpdateUserBookRequest,
     UserBookResponse,
@@ -47,9 +51,11 @@ from src.api.schemas import (
 )
 from src.core.backup_restore import (
     ParsedBackupBookEntry,
+    ParsedBackupQuote,
     ParsedBackupSession,
     match_existing_backup_entry,
     parse_backup_json,
+    quote_dedup_key,
     session_dedup_key,
 )
 from src.core.consensus import compute_community_suggestions
@@ -61,7 +67,7 @@ from src.core.csv_migration import (
     match_existing_record,
     parse_books_csv,
 )
-from src.core.errors import ProviderUnavailableError
+from src.core.errors import ProviderUnavailableError, ShelfAlreadyExistsError
 from src.core.interfaces import (
     DEFAULT_PAGE_LIMIT,
     MAX_PAGE_LIMIT,
@@ -77,6 +83,7 @@ from src.core.utils import to_isbn13, validate_isbn
 from src.core.validators import (
     MAX_DB_ID,
     MAX_PAGE_OFFSET,
+    MAX_SHELVES_PER_BOOK,
     validate_book_format,
     validate_literary_form,
     validate_reading_status,
@@ -91,6 +98,7 @@ AdminUserDep = Annotated[User, Depends(require_admin_user)]
 CloudConfigDep = Annotated[CloudConfig, Depends(get_cloud_config)]
 RecordIdPath = Annotated[int, Path(ge=1, le=MAX_DB_ID)]
 SessionIdPath = Annotated[int, Path(ge=1, le=MAX_DB_ID)]
+QuoteIdPath = Annotated[int, Path(ge=1, le=MAX_DB_ID)]
 
 
 def _enforce_cloud_book_quota(
@@ -155,6 +163,8 @@ def list_books(
     language: Annotated[str | None, Query()] = None,
     literary_form: Annotated[str | None, Query()] = None,
     book_format: Annotated[str | None, Query(alias="format")] = None,
+    shelf: Annotated[str | None, Query()] = None,
+    lent: Annotated[bool | None, Query()] = None,
     sort_by: Annotated[UserBookSortField, Query()] = "title",
     sort_dir: Annotated[SortDirection, Query()] = "asc",
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
@@ -201,6 +211,8 @@ def list_books(
         language=language,
         literary_form=validated_literary_form,
         book_format=validated_format,
+        shelf=shelf,
+        lent=lent,
         sort_by=sort_by,
         sort_dir=sort_dir,
         limit=limit,
@@ -342,6 +354,10 @@ def _compute_non_destructive_user_book_patch(
         patch["read_date"] = row.read_date
     if row.rereads > existing.rereads:
         patch["rereads"] = row.rereads
+    if isinstance(row, ParsedBackupBookEntry) and existing.lent_to is None and row.lent_to:
+        patch["lent_to"] = row.lent_to
+        if row.lent_date:
+            patch["lent_date"] = row.lent_date
     return patch
 
 
@@ -796,6 +812,65 @@ def _restore_sessions_for_record(
     return restored, skipped + (len(to_insert) - restored)
 
 
+def _restore_quotes_for_record(
+    repository: BookRepository,
+    user_id: str,
+    record_id: int,
+    *,
+    quotes: Sequence[ParsedBackupQuote],
+) -> tuple[int, int]:
+    if not quotes:
+        return 0, 0
+    existing_quotes = repository.list_book_quotes(user_id, record_id)
+    existing_keys = (
+        {quote_dedup_key(q) for q in existing_quotes} if existing_quotes is not None else set()
+    )
+    to_insert: list[dict[str, object]] = []
+    skipped = 0
+    for quote in quotes:
+        key = quote_dedup_key(quote)
+        if key in existing_keys:
+            skipped += 1
+            continue
+        existing_keys.add(key)
+        to_insert.append(
+            {
+                "quote_text": quote.quote_text,
+                "page_number": quote.page_number,
+                "chapter": quote.chapter,
+                "note": quote.note,
+            }
+        )
+    if not to_insert:
+        return 0, skipped
+    restored = repository.add_book_quotes_bulk(user_id, record_id, to_insert)
+    return restored, skipped + (len(to_insert) - restored)
+
+
+def _merge_shelves_for_record(
+    repository: BookRepository,
+    user_id: str,
+    record: UserBook,
+    *,
+    entry_shelf_slugs: Sequence[str],
+    shelf_id_by_slug: dict[str, int],
+) -> UserBook:
+    if not entry_shelf_slugs:
+        return record
+    existing_ids = [s.id for s in record.shelves]
+    merged_ids = list(existing_ids)
+    seen = set(existing_ids)
+    for slug in entry_shelf_slugs:
+        sid = shelf_id_by_slug.get(slug)
+        if sid is not None and sid not in seen and len(merged_ids) < MAX_SHELVES_PER_BOOK:
+            seen.add(sid)
+            merged_ids.append(sid)
+    if merged_ids == existing_ids:
+        return record
+    updated = repository.set_user_book_shelves(user_id, record.id, merged_ids)
+    return updated if updated is not None else record
+
+
 @router.post("/import/json/preview", response_model=JsonBackupPreviewResponse)
 def preview_json_backup(
     payload: JsonBackupPreviewRequest,
@@ -888,6 +963,8 @@ def preview_json_backup(
         overrides_count=parsed.overrides_count,
         total_goals=parsed.total_goals,
         existing_goals_count=existing_goals_count,
+        total_shelves=parsed.total_shelves,
+        total_quotes=parsed.total_quotes,
         sample_entries=sample_entries,
         invalid_entries=[
             JsonBackupIssueResponse(
@@ -933,6 +1010,9 @@ def restore_json_backup(
     overrides_restored_count = 0
     goals_restored_count = 0
     goals_skipped_count = 0
+    shelves_restored_count = 0
+    quotes_restored_count = 0
+    quotes_skipped_count = 0
     warnings: list[str] = []
     dropped_warnings = 0
 
@@ -942,6 +1022,27 @@ def restore_json_backup(
             warnings.append(message)
         else:
             dropped_warnings += 1
+
+    for shelf_warning in parsed.shelf_warnings:
+        _record_warning(shelf_warning)
+
+    shelf_id_by_slug: dict[str, int] = {}
+    if parsed.shelves:
+        existing_shelves = repository.list_shelves(user_id)
+        shelf_id_by_slug = {shelf.slug: shelf.id for shelf in existing_shelves}
+        for backup_shelf in parsed.shelves:
+            if backup_shelf.slug in shelf_id_by_slug:
+                continue
+            try:
+                created_shelf = repository.create_shelf(
+                    user_id,
+                    name=backup_shelf.name,
+                    color=backup_shelf.color,
+                )
+                shelf_id_by_slug[created_shelf.slug] = created_shelf.id
+                shelves_restored_count += 1
+            except (ShelfAlreadyExistsError, ValueError) as exc:
+                _record_warning(f"Shelf {backup_shelf.name!r}: {exc}")
 
     for entry in parsed.entries:
         for entry_warning in entry.warnings:
@@ -1002,6 +1103,24 @@ def restore_json_backup(
             )
             sessions_restored_count += restored
             sessions_skipped_count += skipped
+
+            q_restored, q_skipped = _restore_quotes_for_record(
+                repository,
+                user_id,
+                existing.id,
+                quotes=entry.quotes,
+            )
+            quotes_restored_count += q_restored
+            quotes_skipped_count += q_skipped
+
+            if entry.shelf_slugs:
+                _merge_shelves_for_record(
+                    repository,
+                    user_id,
+                    existing,
+                    entry_shelf_slugs=entry.shelf_slugs,
+                    shelf_id_by_slug=shelf_id_by_slug,
+                )
             continue
 
         if remaining_slots is not None:
@@ -1054,6 +1173,8 @@ def restore_json_backup(
             rereads=entry.rereads,
             notes=entry.notes,
             read_date=entry.read_date,
+            lent_to=entry.lent_to,
+            lent_date=entry.lent_date,
         )
         saved: UserBook | None = None
         if edition_patch:
@@ -1075,12 +1196,29 @@ def restore_json_backup(
         sessions_restored_count += restored
         sessions_skipped_count += skipped
 
+        q_restored, q_skipped = _restore_quotes_for_record(
+            repository,
+            user_id,
+            record_id,
+            quotes=entry.quotes,
+        )
+        quotes_restored_count += q_restored
+        quotes_skipped_count += q_skipped
+
         if saved is None:
             saved = repository.get_user_book_by_id(user_id, record_id)
         if saved is None:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Restored reading record could not be reloaded.",
+            )
+        if entry.shelf_slugs:
+            saved = _merge_shelves_for_record(
+                repository,
+                user_id,
+                saved,
+                entry_shelf_slugs=entry.shelf_slugs,
+                shelf_id_by_slug=shelf_id_by_slug,
             )
 
         imported_books_count += 1
@@ -1145,6 +1283,9 @@ def restore_json_backup(
         overrides_restored_count=overrides_restored_count,
         goals_restored_count=goals_restored_count,
         goals_skipped_count=goals_skipped_count,
+        shelves_restored_count=shelves_restored_count,
+        quotes_restored_count=quotes_restored_count,
+        quotes_skipped_count=quotes_skipped_count,
         warnings=warnings,
     )
 
@@ -1179,6 +1320,8 @@ def update_book_record(
         rereads=payload.rereads,
         notes=payload.notes,
         read_date=payload.read_date,
+        lent_to=payload.lent_to,
+        lent_date=payload.lent_date,
     )
     if updated is None:
         raise HTTPException(
@@ -1204,6 +1347,8 @@ def patch_book_record(
         rereads=payload.rereads if "rereads" in fields and payload.rereads is not None else UNSET,
         notes=payload.notes if "notes" in fields else UNSET,
         read_date=payload.read_date if "read_date" in fields else UNSET,
+        lent_to=payload.lent_to if "lent_to" in fields else UNSET,
+        lent_date=payload.lent_date if "lent_date" in fields else UNSET,
     )
     if updated is None:
         raise HTTPException(
@@ -1387,6 +1532,89 @@ def delete_book_session(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.put("/records/{record_id}/shelves", response_model=UserBookResponse)
+def set_book_record_shelves(
+    record_id: RecordIdPath,
+    payload: SetUserBookShelvesRequest,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> UserBookResponse:
+    try:
+        updated = repository.set_user_book_shelves(user_id, record_id, payload.shelf_ids)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    return UserBookResponse.from_domain(updated)
+
+
+@router.get("/records/{record_id}/quotes", response_model=BookQuotesListResponse)
+def list_book_record_quotes(
+    record_id: RecordIdPath,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> BookQuotesListResponse:
+    quotes = repository.list_book_quotes(user_id, record_id)
+    if quotes is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    return BookQuotesListResponse(items=[BookQuoteResponse.from_domain(q) for q in quotes])
+
+
+@router.post(
+    "/records/{record_id}/quotes",
+    response_model=BookQuoteResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_book_record_quote(
+    record_id: RecordIdPath,
+    payload: CreateBookQuoteRequest,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> BookQuoteResponse:
+    created = repository.add_book_quote(
+        user_id,
+        record_id,
+        quote_text=payload.quote_text,
+        page_number=payload.page_number,
+        chapter=payload.chapter,
+        note=payload.note,
+    )
+    if created is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked book record {record_id} not found.",
+        )
+    return BookQuoteResponse.from_domain(created)
+
+
+@router.delete(
+    "/records/{record_id}/quotes/{quote_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_book_record_quote(
+    record_id: RecordIdPath,
+    quote_id: QuoteIdPath,
+    repository: RepositoryDep,
+    user_id: UserIdDep,
+) -> Response:
+    deleted = repository.delete_book_quote(user_id, record_id, quote_id)
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Quote {quote_id} not found for record {record_id}.",
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/{isbn}", response_model=UserBookResponse)
 def get_book(
     isbn: str,
@@ -1444,6 +1672,8 @@ def track_book(
             rereads=payload.rereads,
             notes=payload.notes,
             read_date=payload.read_date,
+            lent_to=payload.lent_to,
+            lent_date=payload.lent_date,
         )
         saved = repository.get_user_book_by_id(user_id, record_id)
         if saved is None:
@@ -1560,6 +1790,8 @@ def track_book(
             rereads=payload.rereads if "rereads" in fields else UNSET,
             notes=payload.notes if "notes" in fields else UNSET,
             read_date=payload.read_date if "read_date" in fields else UNSET,
+            lent_to=payload.lent_to if "lent_to" in fields else UNSET,
+            lent_date=payload.lent_date if "lent_date" in fields else UNSET,
         )
     else:
         record_id = repository.save_user_book(
@@ -1570,6 +1802,8 @@ def track_book(
             rereads=payload.rereads,
             notes=payload.notes,
             read_date=payload.read_date,
+            lent_to=payload.lent_to,
+            lent_date=payload.lent_date,
         )
         if cloud_override_fields:
             saved = repository.patch_book_edition_by_record_id(
@@ -1610,6 +1844,8 @@ def update_book(
         rereads=payload.rereads,
         notes=payload.notes,
         read_date=payload.read_date,
+        lent_to=payload.lent_to,
+        lent_date=payload.lent_date,
     )
     if updated is None:
         raise HTTPException(
@@ -1636,6 +1872,8 @@ def patch_book(
         rereads=payload.rereads if "rereads" in fields and payload.rereads is not None else UNSET,
         notes=payload.notes if "notes" in fields else UNSET,
         read_date=payload.read_date if "read_date" in fields else UNSET,
+        lent_to=payload.lent_to if "lent_to" in fields else UNSET,
+        lent_date=payload.lent_date if "lent_date" in fields else UNSET,
     )
     if updated is None:
         raise HTTPException(

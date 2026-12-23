@@ -13,6 +13,7 @@ import {
 } from "../utils/formatters";
 import { BookCover } from "./BookCover";
 import { StarRating } from "./StarRating";
+import { getShelfBadgeClasses } from "../utils/shelves";
 
 export interface BookTableProps {
   books: UserBookResponse[];
@@ -153,6 +154,26 @@ export function BookTable({
                         <p className="font-mono text-label-sm text-light-primary dark:text-dark-primary tabular-nums truncate">
                           {progressSummary}
                         </p>
+                      )}
+                      {(item.lent_to || (item.shelves && item.shelves.length > 0)) && (
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          {item.lent_to && (
+                            <span
+                              title={`Lent to ${item.lent_to}${item.lent_date ? ` (${item.lent_date})` : ""}`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-light-secondary-container/40 dark:bg-dark-secondary-container/45 font-label text-[11px] text-light-secondary dark:text-dark-secondary"
+                            >
+                              Lent · {item.lent_to}
+                            </span>
+                          )}
+                          {(item.shelves ?? []).slice(0, 2).map((shelf) => (
+                            <span
+                              key={`table-shelf-${shelf.id}`}
+                              className={`px-1.5 py-0.5 rounded-full border font-label text-[11px] ${getShelfBadgeClasses(shelf.color)}`}
+                            >
+                              {shelf.name}
+                            </span>
+                          ))}
+                        </div>
                       )}
                     </div>
                   </button>

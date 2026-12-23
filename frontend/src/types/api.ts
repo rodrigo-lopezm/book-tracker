@@ -15,6 +15,56 @@ export type BookFormat = "paperback" | "hardcover" | "ebook" | "audiobook" | "ot
 
 export type CatalogSource = "open_library" | "google_books" | "manual";
 
+export type ShelfColor = "sage" | "amber" | "terracotta" | "slate" | "plum" | "ocean";
+
+export interface ShelfResponse {
+  id: number;
+  name: string;
+  slug: string;
+  color: ShelfColor | null;
+  book_count: number;
+  created_at: string | null;
+}
+
+export interface ShelvesListResponse {
+  items: ShelfResponse[];
+}
+
+export interface CreateShelfRequest {
+  name: string;
+  color?: ShelfColor | null;
+}
+
+export interface PatchShelfRequest {
+  name?: string;
+  color?: ShelfColor | null;
+}
+
+export interface SetUserBookShelvesRequest {
+  shelf_ids: number[];
+}
+
+export interface BookQuoteResponse {
+  id: number;
+  user_book_id: number;
+  quote_text: string;
+  page_number: number | null;
+  chapter: string | null;
+  note: string | null;
+  created_at: string | null;
+}
+
+export interface BookQuotesListResponse {
+  items: BookQuoteResponse[];
+}
+
+export interface CreateBookQuoteRequest {
+  quote_text: string;
+  page_number?: number | null;
+  chapter?: string | null;
+  note?: string | null;
+}
+
 export type UserBookSortField =
   | "title"
   | "author"
@@ -88,6 +138,9 @@ export interface UserBookResponse {
   rereads: number;
   notes: string | null;
   read_date: string | null;
+  lent_to?: string | null;
+  lent_date?: string | null;
+  shelves?: ShelfResponse[];
   progress?: ReadingProgressResponse | null;
   has_user_override?: boolean;
 }
@@ -177,6 +230,8 @@ export interface ListBooksParams extends PaginationParams {
   language?: string;
   literary_form?: LiteraryForm;
   format?: BookFormat;
+  shelf?: string;
+  lent?: boolean;
   sort_by?: UserBookSortField;
   sort_dir?: SortDirection;
 }
@@ -191,6 +246,8 @@ export interface UpdateUserBookRequest {
   rereads?: number;
   notes?: string | null;
   read_date?: string | null;
+  lent_to?: string | null;
+  lent_date?: string | null;
 }
 
 export interface PatchUserBookRequest {
@@ -199,6 +256,8 @@ export interface PatchUserBookRequest {
   rereads?: number;
   notes?: string | null;
   read_date?: string | null;
+  lent_to?: string | null;
+  lent_date?: string | null;
 }
 
 export interface PatchBookEditionRequest {
@@ -475,6 +534,7 @@ export interface EditionOverrideExportResponse {
 export interface UserBookExportItemResponse {
   record: UserBookResponse;
   sessions: ReadingSessionResponse[];
+  quotes?: BookQuoteResponse[];
 }
 
 export type GoalMetricName = "books" | "pages" | "listening_minutes";
@@ -551,6 +611,7 @@ export interface UserDataExportResponse {
   books: UserBookExportItemResponse[];
   edition_overrides: EditionOverrideExportResponse[];
   reading_goals?: ReadingGoalExportResponse[];
+  shelves?: ShelfResponse[];
 }
 
 export type CsvSourceFormat = "goodreads" | "storygraph" | "leafline" | "generic";
@@ -646,6 +707,8 @@ export interface JsonBackupPreviewResponse {
   overrides_count: number;
   total_goals?: number;
   existing_goals_count?: number;
+  total_shelves?: number;
+  total_quotes?: number;
   sample_entries: JsonBackupPreviewEntry[];
   invalid_entries: JsonBackupIssueResponse[];
   cloud_max_books: number | null;
@@ -669,6 +732,9 @@ export interface JsonBackupRestoreResponse {
   overrides_restored_count: number;
   goals_restored_count?: number;
   goals_skipped_count?: number;
+  shelves_restored_count?: number;
+  quotes_restored_count?: number;
+  quotes_skipped_count?: number;
   warnings: string[];
 }
 

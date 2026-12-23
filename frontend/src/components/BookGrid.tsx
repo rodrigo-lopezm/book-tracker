@@ -10,6 +10,7 @@ import {
 } from "../utils/formatters";
 import { BookCover } from "./BookCover";
 import { StarRating } from "./StarRating";
+import { getShelfBadgeClasses, getShelfDotClasses } from "../utils/shelves";
 
 export interface BookGridProps {
   books: UserBookResponse[];
@@ -85,6 +86,19 @@ export function BookGrid({
                 {STATUS_LABELS[item.status]}
               </span>
 
+              {/* Top-right Lent Badge */}
+              {item.lent_to && (
+                <span
+                  title={`Lent to ${item.lent_to}${item.lent_date ? ` (${item.lent_date})` : ""}`}
+                  className="absolute top-gutter-sm right-gutter-sm inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-secondary-container/90 dark:bg-dark-secondary-container/90 text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm max-w-[140px] truncate"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[13px] shrink-0">
+                    outbound
+                  </span>
+                  <span className="truncate">Lent</span>
+                </span>
+              )}
+
               {/* Bottom-right Format / Length Mono Badge */}
               {overlayParts.length > 0 && (
                 <span className="absolute bottom-gutter-sm right-gutter-sm px-gutter-sm py-0.5 rounded bg-light-inverse-surface/90 dark:bg-dark-surface-container-highest/95 text-light-inverse-on-surface dark:text-dark-on-surface font-mono text-mono-sm tabular-nums">
@@ -122,6 +136,18 @@ export function BookGrid({
                       className="px-gutter-sm py-0.5 rounded-full bg-light-surface-variant/70 dark:bg-dark-surface-variant/70 font-label text-label-sm text-light-primary dark:text-dark-primary"
                     >
                       {genre}
+                    </span>
+                  ))}
+                  {(item.shelves ?? []).slice(0, 2).map((shelf) => (
+                    <span
+                      key={`shelf-${shelf.id}`}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-label text-label-sm ${getShelfBadgeClasses(shelf.color)}`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`w-1.5 h-1.5 rounded-full ${getShelfDotClasses(shelf.color)}`}
+                      />
+                      <span>{shelf.name}</span>
                     </span>
                   ))}
                   {item.rereads > 0 && (

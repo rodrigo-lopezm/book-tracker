@@ -4,6 +4,7 @@ import { BookTrackerApiClient } from "../api/client";
 import { useAnimatedPresence, usePreservedValue } from "../hooks/useAnimatedPresence";
 import type {
   BookFormat,
+  BookQuoteResponse,
   CommunityFieldSuggestionResponse,
   LiteraryForm,
   PatchBookEditionRequest,
@@ -11,6 +12,7 @@ import type {
   ReadingProgressResponse,
   ReadingSessionResponse,
   ReadingStatus,
+  ShelfResponse,
   UserBookResponse,
 } from "../types/api";
 import {
@@ -28,6 +30,7 @@ import {
   formatSessionDate,
 } from "../utils/formatters";
 import { isValidHttpUrl } from "../utils/isbn";
+import { getShelfBadgeClasses, getShelfDotClasses } from "../utils/shelves";
 import { BookCover } from "./BookCover";
 import { StarRating } from "./StarRating";
 
@@ -37,6 +40,7 @@ export interface BookDetailDrawerProps {
   cloudMode?: boolean;
   escapeDisabled?: boolean;
   sessionsRefreshKey?: number;
+  availableShelves?: ShelfResponse[];
   onClose: () => void;
   onSave: (recordId: number, patch: PatchUserBookRequest) => Promise<void>;
   onSaveEdition?: (recordId: number, patch: PatchBookEditionRequest) => Promise<void>;
@@ -44,6 +48,25 @@ export interface BookDetailDrawerProps {
   onDelete: (recordId: number) => Promise<void>;
   onOpenLogSession?: (book: UserBookResponse) => void;
   onSessionDeleted?: (recordId: number) => Promise<void> | void;
+  onSetBookShelves?: (recordId: number, shelfIds: number[]) => Promise<void>;
+  onQuickCreateShelf?: (name: string) => Promise<ShelfResponse>;
+  onOpenShelfManager?: () => void;
+}
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function isValidBookQuote(value: unknown): value is BookQuoteResponse {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Partial<BookQuoteResponse>;
+  return typeof candidate.id === "number" && typeof candidate.quote_text === "string";
 }
 
 function formatSuggestionFieldLabel(field: CommunityFieldSuggestionResponse["field"]): string {
@@ -114,6 +137,7 @@ export function BookDetailDrawer({
   cloudMode = false,
   escapeDisabled = false,
   sessionsRefreshKey = 0,
+  availableShelves = [],
   onClose,
   onSave,
   onSaveEdition,
@@ -121,16 +145,40 @@ export function BookDetailDrawer({
   onDelete,
   onOpenLogSession,
   onSessionDeleted,
+  onSetBookShelves,
+  onQuickCreateShelf,
+  onOpenShelfManager,
 }: BookDetailDrawerProps) {
   const [status, setStatus] = useState<ReadingStatus>("to_read");
   const [rating, setRating] = useState<number | null>(null);
   const [rereads, setRereads] = useState<string>("0");
   const [readDate, setReadDate] = useState<string>("");
   const [notes, setNotes] = useState<string>("");
+  const [lentTo, setLentTo] = useState<string>("");
+  const [lentDate, setLentDate] = useState<string>("");
+  const [markingReturned, setMarkingReturned] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Custom shelves assignment state
+  const [savingShelves, setSavingShelves] = useState(false);
+  const [shelfError, setShelfError] = useState<string | null>(null);
+  const [quickShelfName, setQuickShelfName] = useState("");
+  const [creatingShelf, setCreatingShelf] = useState(false);
+
+  // Favorite quotes state
+  const [quotes, setQuotes] = useState<BookQuoteResponse[]>([]);
+  const [quotesLoading, setQuotesLoading] = useState(false);
+  const [quotesError, setQuotesError] = useState<string | null>(null);
+  const [quoteFormOpen, setQuoteFormOpen] = useState(false);
+  const [quoteText, setQuoteText] = useState("");
+  const [quotePage, setQuotePage] = useState("");
+  const [quoteChapter, setQuoteChapter] = useState("");
+  const [quoteNote, setQuoteNote] = useState("");
+  const [savingQuote, setSavingQuote] = useState(false);
+  const [deletingQuoteId, setDeletingQuoteId] = useState<number | null>(null);
 
   // Reading sessions history state
   const [sessions, setSessions] = useState<ReadingSessionResponse[]>([]);
@@ -190,12 +238,23 @@ export function BookDetailDrawer({
       setRereads(String(bookProp.rereads));
       setReadDate(bookProp.read_date ?? "");
       setNotes(bookProp.notes ?? "");
+      setLentTo(bookProp.lent_to ?? "");
+      setLentDate(bookProp.lent_date ?? "");
+      setMarkingReturned(false);
       setSaving(false);
       setDeleting(false);
       setConfirmingDelete(false);
       setFormError(null);
       setEditingEdition(false);
       setSavingEdition(false);
+      setShelfError(null);
+      setQuickShelfName("");
+      setQuoteFormOpen(false);
+      setQuoteText("");
+      setQuotePage("");
+      setQuoteChapter("");
+      setQuoteNote("");
+      setQuotesError(null);
       resetEditionFields(bookProp);
       return;
     }
@@ -216,6 +275,12 @@ export function BookDetailDrawer({
     }
     if (bookProp.notes !== prev.notes) {
       setNotes(bookProp.notes ?? "");
+    }
+    if (bookProp.lent_to !== prev.lent_to) {
+      setLentTo(bookProp.lent_to ?? "");
+    }
+    if (bookProp.lent_date !== prev.lent_date) {
+      setLentDate(bookProp.lent_date ?? "");
     }
     if (!editingEdition) {
       resetEditionFields(bookProp);
@@ -260,6 +325,38 @@ export function BookDetailDrawer({
       });
     return () => controller.abort();
   }, [currentBookId, client, sessionsRefreshKey]);
+
+  useEffect(() => {
+    if (currentBookId === null || !client) {
+      setQuotes([]);
+      setQuotesLoading(false);
+      setQuotesError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setQuotesLoading(true);
+    setQuotesError(null);
+    client
+      .listBookQuotes(currentBookId, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        const validItems = Array.isArray(res.items)
+          ? res.items.filter((item) => isValidBookQuote(item))
+          : [];
+        setQuotes(validItems);
+        setQuotesLoading(false);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setQuotes([]);
+        setQuotesLoading(false);
+      });
+    return () => controller.abort();
+  }, [currentBookId, client]);
 
   const editionConsensusFingerprint = bookProp
     ? [
@@ -313,13 +410,136 @@ export function BookDetailDrawer({
   const book = activeBook;
 
   const recordId = book.id;
+  const assignedShelfIds = new Set((book.shelves ?? []).map((item) => item.id));
   const isBusy =
     saving ||
+    markingReturned ||
     savingEdition ||
+    savingShelves ||
+    creatingShelf ||
+    savingQuote ||
     deleting ||
     deletingSessionId !== null ||
+    deletingQuoteId !== null ||
     applyingField !== null ||
     resettingOverride;
+
+  const handleToggleShelf = async (shelfId: number) => {
+    if (!onSetBookShelves) {
+      return;
+    }
+    const nextIds = new Set(assignedShelfIds);
+    if (nextIds.has(shelfId)) {
+      nextIds.delete(shelfId);
+    } else {
+      nextIds.add(shelfId);
+    }
+    setSavingShelves(true);
+    setShelfError(null);
+    try {
+      await onSetBookShelves(recordId, Array.from(nextIds));
+    } catch (err) {
+      setShelfError(err instanceof Error ? err.message : "Could not update custom shelves.");
+    } finally {
+      setSavingShelves(false);
+    }
+  };
+
+  const handleQuickCreateShelf = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!onQuickCreateShelf || !onSetBookShelves) {
+      return;
+    }
+    const trimmed = quickShelfName.trim();
+    if (!trimmed) {
+      setShelfError("Enter a shelf name.");
+      return;
+    }
+    setCreatingShelf(true);
+    setShelfError(null);
+    try {
+      const created = await onQuickCreateShelf(trimmed);
+      setQuickShelfName("");
+      const nextIds = Array.from(new Set([...assignedShelfIds, created.id]));
+      await onSetBookShelves(recordId, nextIds);
+    } catch (err) {
+      setShelfError(err instanceof Error ? err.message : "Could not create shelf.");
+    } finally {
+      setCreatingShelf(false);
+    }
+  };
+
+  const handleCreateQuote = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!client) {
+      return;
+    }
+    const cleanQuote = quoteText.trim();
+    if (!cleanQuote) {
+      setQuotesError("Quote text cannot be empty.");
+      return;
+    }
+    let parsedPage: number | null = null;
+    const cleanPage = quotePage.trim();
+    if (cleanPage) {
+      if (!/^[1-9]\d*$/.test(cleanPage)) {
+        setQuotesError("Page number must be a positive integer.");
+        return;
+      }
+      parsedPage = Number.parseInt(cleanPage, 10);
+    }
+
+    setSavingQuote(true);
+    setQuotesError(null);
+    try {
+      const created = await client.createBookQuote(recordId, {
+        quote_text: cleanQuote,
+        page_number: parsedPage,
+        chapter: quoteChapter.trim() || null,
+        note: quoteNote.trim() || null,
+      });
+      setQuotes((prev) => [created, ...prev]);
+      setQuoteText("");
+      setQuotePage("");
+      setQuoteChapter("");
+      setQuoteNote("");
+      setQuoteFormOpen(false);
+    } catch (err) {
+      setQuotesError(err instanceof Error ? err.message : "Could not save quote.");
+    } finally {
+      setSavingQuote(false);
+    }
+  };
+
+  const handleDeleteQuote = async (quoteId: number) => {
+    if (!client) {
+      return;
+    }
+    setDeletingQuoteId(quoteId);
+    setQuotesError(null);
+    try {
+      await client.deleteBookQuote(recordId, quoteId);
+      setQuotes((prev) => prev.filter((item) => item.id !== quoteId));
+    } catch (err) {
+      setQuotesError(err instanceof Error ? err.message : "Could not delete quote.");
+    } finally {
+      setDeletingQuoteId(null);
+    }
+  };
+
+  const handleMarkReturned = async () => {
+    setMarkingReturned(true);
+    setFormError(null);
+    try {
+      await onSave(recordId, { lent_to: null, lent_date: null });
+      setLentTo("");
+      setLentDate("");
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Could not mark book as returned.");
+    } finally {
+      setMarkingReturned(false);
+    }
+  };
 
   const handleApplySuggestion = async (suggestion: CommunityFieldSuggestionResponse) => {
     if (!onSaveEdition) {
@@ -490,6 +710,13 @@ export function BookDetailDrawer({
 
     const cleanDate = readDate.trim();
     const cleanNotes = notes.trim();
+    const cleanLentTo = lentTo.trim();
+    const cleanLentDate = cleanLentTo ? lentDate.trim() : "";
+
+    if (cleanLentDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanLentDate)) {
+      setFormError("Lent date must use YYYY-MM-DD format.");
+      return;
+    }
 
     setSaving(true);
     setFormError(null);
@@ -500,6 +727,8 @@ export function BookDetailDrawer({
         rereads: parsedRereads,
         read_date: cleanDate ? cleanDate : null,
         notes: cleanNotes ? cleanNotes : null,
+        lent_to: cleanLentTo ? cleanLentTo : null,
+        lent_date: cleanLentTo && cleanLentDate ? cleanLentDate : null,
       });
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Could not save reading record.");
@@ -1004,6 +1233,104 @@ export function BookDetailDrawer({
             )}
           </div>
 
+          {/* Custom Shelves & Tags */}
+          {onSetBookShelves && (
+            <section
+              aria-label="Custom shelves"
+              className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm"
+            >
+              <div className="flex items-center justify-between gap-gutter-sm">
+                <h3 className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                  Custom shelves
+                </h3>
+                {onOpenShelfManager && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={onOpenShelfManager}
+                    className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline disabled:opacity-50"
+                  >
+                    Manage
+                  </button>
+                )}
+              </div>
+
+              {shelfError && (
+                <div
+                  role="alert"
+                  className="rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error px-gutter-sm py-1.5 font-body text-label-md text-light-on-error-container dark:text-dark-on-error-container"
+                >
+                  {shelfError}
+                </div>
+              )}
+
+              {availableShelves.length === 0 ? (
+                <p className="font-body text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  No custom shelves yet. Create one below to tag this book.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {availableShelves.map((shelf) => {
+                    const active = assignedShelfIds.has(shelf.id);
+                    return (
+                      <button
+                        key={shelf.id}
+                        type="button"
+                        disabled={isBusy}
+                        aria-pressed={active}
+                        onClick={() => void handleToggleShelf(shelf.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-label text-label-sm transition-colors disabled:opacity-50 ${
+                          active
+                            ? getShelfBadgeClasses(shelf.color)
+                            : "bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`w-2 h-2 rounded-full ${getShelfDotClasses(shelf.color)}`}
+                        />
+                        <span>{shelf.name}</span>
+                        {active && (
+                          <span aria-hidden="true" className="material-symbols-outlined text-[13px]">
+                            check
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {onQuickCreateShelf && (
+                <form
+                  onSubmit={(event) => void handleQuickCreateShelf(event)}
+                  className="flex items-center gap-gutter-xs pt-1"
+                >
+                  <input
+                    type="text"
+                    aria-label="Quick create custom shelf"
+                    maxLength={60}
+                    placeholder="New shelf (e.g. Owned, Book Club)"
+                    value={quickShelfName}
+                    disabled={isBusy}
+                    onChange={(event) => setQuickShelfName(event.target.value)}
+                    className={`${EDITION_INPUT_CLASSES} flex-1`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={isBusy}
+                    className="shrink-0 inline-flex items-center gap-1 px-gutter-sm py-1.5 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:border-light-primary dark:hover:border-dark-primary font-label text-label-sm disabled:opacity-50"
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[15px]">
+                      add
+                    </span>
+                    <span>{creatingShelf ? "Adding..." : "Add shelf"}</span>
+                  </button>
+                </form>
+              )}
+            </section>
+          )}
+
           {/* Reading Sessions History & Progress */}
           {(client || onOpenLogSession) && (
             <section
@@ -1203,6 +1530,219 @@ export function BookDetailDrawer({
             </section>
           )}
 
+          {/* Favorite Quotes & Passages */}
+          {client && (
+            <section
+              aria-label="Favorite quotes"
+              className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-md"
+            >
+              <div className="flex items-center justify-between gap-gutter-sm">
+                <div className="flex items-center gap-gutter-sm">
+                  <h3 className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                    Favorite quotes
+                  </h3>
+                  {quotes.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                      {quotes.length}
+                    </span>
+                  )}
+                </div>
+
+                {!quoteFormOpen && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setQuotesError(null);
+                      setQuoteFormOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:border-light-primary dark:hover:border-dark-primary font-label text-label-sm disabled:opacity-50 transition-colors duration-state-change"
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[15px]">
+                      add
+                    </span>
+                    <span>Add quote</span>
+                  </button>
+                )}
+              </div>
+
+              {quotesError && (
+                <div
+                  role="alert"
+                  className="rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error px-gutter-sm py-1.5 font-body text-label-md text-light-on-error-container dark:text-dark-on-error-container"
+                >
+                  {quotesError}
+                </div>
+              )}
+
+              {quoteFormOpen && (
+                <form
+                  onSubmit={(event) => void handleCreateQuote(event)}
+                  aria-label="Add favorite quote"
+                  className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col gap-gutter-sm"
+                >
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="drawer-quote-text"
+                      className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    >
+                      Passage / Quote
+                    </label>
+                    <textarea
+                      id="drawer-quote-text"
+                      rows={3}
+                      maxLength={2000}
+                      placeholder="Paste or type a memorable line..."
+                      value={quoteText}
+                      disabled={savingQuote}
+                      onChange={(event) => setQuoteText(event.target.value)}
+                      className={EDITION_INPUT_CLASSES}
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-xs">
+                    <div className="flex flex-col gap-1">
+                      <label
+                        htmlFor="drawer-quote-page"
+                        className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      >
+                        Page (optional)
+                      </label>
+                      <input
+                        id="drawer-quote-page"
+                        type="number"
+                        min={1}
+                        step={1}
+                        placeholder="e.g. 42"
+                        value={quotePage}
+                        disabled={savingQuote}
+                        onChange={(event) => setQuotePage(event.target.value)}
+                        className={`${EDITION_INPUT_CLASSES} font-mono text-mono-sm tabular-nums`}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label
+                        htmlFor="drawer-quote-chapter"
+                        className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      >
+                        Chapter (optional)
+                      </label>
+                      <input
+                        id="drawer-quote-chapter"
+                        type="text"
+                        maxLength={200}
+                        placeholder="e.g. Chapter 4"
+                        value={quoteChapter}
+                        disabled={savingQuote}
+                        onChange={(event) => setQuoteChapter(event.target.value)}
+                        className={EDITION_INPUT_CLASSES}
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="drawer-quote-note"
+                      className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    >
+                      Reflection / Note (optional)
+                    </label>
+                    <input
+                      id="drawer-quote-note"
+                      type="text"
+                      maxLength={1000}
+                      placeholder="Why this passage stood out..."
+                      value={quoteNote}
+                      disabled={savingQuote}
+                      onChange={(event) => setQuoteNote(event.target.value)}
+                      className={EDITION_INPUT_CLASSES}
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-gutter-xs">
+                    <button
+                      type="button"
+                      disabled={savingQuote}
+                      onClick={() => {
+                        setQuoteFormOpen(false);
+                        setQuotesError(null);
+                      }}
+                      className="px-gutter-sm py-1 rounded-full border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingQuote}
+                      className="px-gutter-md py-1 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-60"
+                    >
+                      {savingQuote ? "Saving..." : "Save quote"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {quotesLoading && (
+                <p className="font-body text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Loading quotes...
+                </p>
+              )}
+
+              {!quotesLoading && quotes.length === 0 && !quoteFormOpen && (
+                <p className="font-body text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  No saved quotes yet.
+                </p>
+              )}
+
+              {!quotesLoading && quotes.length > 0 && (
+                <ul className="flex flex-col gap-gutter-sm max-h-72 overflow-y-auto pr-0.5">
+                  {quotes.map((item) => {
+                    const isDeletingThis = deletingQuoteId === item.id;
+                    return (
+                      <li
+                        key={item.id}
+                        className="rounded-md bg-light-surface-container-lowest/80 dark:bg-dark-surface-container-low/90 border border-light-outline-variant/60 dark:border-dark-outline-variant/60 p-3 flex flex-col gap-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <blockquote className="border-l-2 border-light-primary dark:border-dark-primary pl-3 font-body text-body-md italic text-light-on-surface dark:text-dark-on-surface whitespace-pre-wrap break-words flex-1">
+                            {item.quote_text}
+                          </blockquote>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDeleteQuote(item.id)}
+                            aria-label="Delete quote"
+                            className="shrink-0 inline-flex items-center justify-center w-6 h-6 rounded-full text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75 hover:text-light-error dark:hover:text-dark-error hover:bg-light-error-container/50 dark:hover:bg-dark-error-container/50 disabled:opacity-40 transition-colors"
+                          >
+                            <span aria-hidden="true" className="material-symbols-outlined text-[15px]">
+                              {isDeletingThis ? "hourglass_empty" : "delete"}
+                            </span>
+                          </button>
+                        </div>
+                        {(item.page_number !== null || item.chapter) && (
+                          <div className="flex flex-wrap items-center gap-1.5 pl-3">
+                            {item.page_number !== null && (
+                              <span className="px-2 py-0.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                                p. {item.page_number}
+                              </span>
+                            )}
+                            {item.chapter && (
+                              <span className="px-2 py-0.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant font-label text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                {item.chapter}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {item.note && (
+                          <p className="pl-3 font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant break-words">
+                            {item.note}
+                          </p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          )}
+
           {/* Reading Record Form */}
           <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-gutter-md">
             <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
@@ -1304,6 +1844,92 @@ export function BookDetailDrawer({
                   onChange={(event) => setReadDate(event.target.value)}
                   className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums focus:border-light-primary dark:focus:border-dark-primary focus:ring-0 disabled:opacity-50"
                 />
+              </div>
+            </div>
+
+            {/* Physical Lending Tracker */}
+            <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm">
+              <div className="flex items-center justify-between gap-gutter-sm">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="material-symbols-outlined text-[17px] text-light-secondary dark:text-dark-secondary"
+                  >
+                    swap_horiz
+                  </span>
+                  <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                    Physical lending
+                  </span>
+                </div>
+                {book.lent_to && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleMarkReturned()}
+                    className="inline-flex items-center gap-1 px-gutter-sm py-0.5 rounded-full bg-light-primary-container/50 dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container hover:opacity-90 font-label text-label-sm disabled:opacity-50 transition-opacity"
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[14px]">
+                      assignment_return
+                    </span>
+                    <span>{markingReturned ? "Updating..." : "Mark returned"}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="drawer-lent-to"
+                    className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                  >
+                    Lent to
+                  </label>
+                  <input
+                    id="drawer-lent-to"
+                    type="text"
+                    maxLength={120}
+                    placeholder="e.g. Alex"
+                    value={lentTo}
+                    disabled={saving || markingReturned}
+                    onChange={(event) => {
+                      const nextVal = event.target.value;
+                      setLentTo(nextVal);
+                      if (!nextVal.trim()) {
+                        setLentDate("");
+                      }
+                    }}
+                    className={EDITION_INPUT_CLASSES}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <label
+                      htmlFor="drawer-lent-date"
+                      className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    >
+                      Lent date (YYYY-MM-DD)
+                    </label>
+                    {lentTo.trim() && (
+                      <button
+                        type="button"
+                        disabled={saving || markingReturned}
+                        onClick={() => setLentDate(getLocalTodayIso())}
+                        className="font-label text-[11px] text-light-primary dark:text-dark-primary hover:underline"
+                      >
+                        Today
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    id="drawer-lent-date"
+                    type="text"
+                    placeholder="2026-04-01"
+                    value={lentDate}
+                    disabled={saving || markingReturned || !lentTo.trim()}
+                    onChange={(event) => setLentDate(event.target.value)}
+                    className={`${EDITION_INPUT_CLASSES} font-mono text-mono-sm tabular-nums`}
+                  />
+                </div>
               </div>
             </div>
 

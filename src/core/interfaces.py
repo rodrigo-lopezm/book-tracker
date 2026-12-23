@@ -6,9 +6,11 @@ from typing import Any, Final, Literal, Protocol, Self
 from src.core.analytics import AnalyticsEntry, AnalyticsSession
 from src.core.models import (
     Book,
+    BookQuote,
     EditionOverride,
     ReadingGoal,
     ReadingSession,
+    Shelf,
     User,
     UserBook,
     UserDataExport,
@@ -101,6 +103,8 @@ class BookRepository(Protocol):
         rereads: int = 0,
         notes: str | None = None,
         read_date: str | None = None,
+        lent_to: str | None = None,
+        lent_date: str | None = None,
     ) -> int: ...
 
     def save_user_book(
@@ -112,6 +116,8 @@ class BookRepository(Protocol):
         rereads: int = 0,
         notes: str | None = None,
         read_date: str | None = None,
+        lent_to: str | None = None,
+        lent_date: str | None = None,
     ) -> int: ...
 
     def get_user_book_by_id(self, user_id: str, record_id: int) -> UserBook | None: ...
@@ -130,6 +136,8 @@ class BookRepository(Protocol):
         rereads: int = 0,
         notes: str | None = None,
         read_date: str | None = None,
+        lent_to: str | None = None,
+        lent_date: str | None = None,
     ) -> UserBook | None: ...
 
     def update_user_book_by_id(
@@ -142,6 +150,8 @@ class BookRepository(Protocol):
         rereads: int = 0,
         notes: str | None = None,
         read_date: str | None = None,
+        lent_to: str | None = None,
+        lent_date: str | None = None,
     ) -> UserBook | None: ...
 
     def patch_user_book(
@@ -154,6 +164,8 @@ class BookRepository(Protocol):
         rereads: int | _UnsetType = UNSET,
         notes: str | None | _UnsetType = UNSET,
         read_date: str | None | _UnsetType = UNSET,
+        lent_to: str | None | _UnsetType = UNSET,
+        lent_date: str | None | _UnsetType = UNSET,
     ) -> UserBook | None: ...
 
     def patch_user_book_by_id(
@@ -166,6 +178,8 @@ class BookRepository(Protocol):
         rereads: int | _UnsetType = UNSET,
         notes: str | None | _UnsetType = UNSET,
         read_date: str | None | _UnsetType = UNSET,
+        lent_to: str | None | _UnsetType = UNSET,
+        lent_date: str | None | _UnsetType = UNSET,
     ) -> UserBook | None: ...
 
     def patch_book_edition_by_record_id(
@@ -216,6 +230,8 @@ class BookRepository(Protocol):
         language: str | None = None,
         literary_form: str | None = None,
         book_format: str | None = None,
+        shelf: str | None = None,
+        lent: bool | None = None,
         sort_by: str = "title",
         sort_dir: str = "asc",
         limit: int = DEFAULT_PAGE_LIMIT,
@@ -286,6 +302,65 @@ class BookRepository(Protocol):
     ) -> ReadingGoal | None: ...
 
     def delete_reading_goal(self, user_id: str, year: int) -> bool: ...
+
+    def list_shelves(self, user_id: str) -> list[Shelf]: ...
+
+    def create_shelf(
+        self,
+        user_id: str,
+        *,
+        name: str,
+        color: str | None = None,
+    ) -> Shelf: ...
+
+    def update_shelf(
+        self,
+        user_id: str,
+        shelf_id: int,
+        *,
+        name: str | _UnsetType = UNSET,
+        color: str | None | _UnsetType = UNSET,
+    ) -> Shelf | None: ...
+
+    def delete_shelf(self, user_id: str, shelf_id: int) -> bool: ...
+
+    def set_user_book_shelves(
+        self,
+        user_id: str,
+        record_id: int,
+        shelf_ids: Sequence[int],
+    ) -> UserBook | None: ...
+
+    def list_book_quotes(
+        self,
+        user_id: str,
+        record_id: int,
+    ) -> list[BookQuote] | None: ...
+
+    def add_book_quote(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        quote_text: str,
+        page_number: int | None = None,
+        chapter: str | None = None,
+        note: str | None = None,
+    ) -> BookQuote | None: ...
+
+    def add_book_quotes_bulk(
+        self,
+        user_id: str,
+        record_id: int,
+        quotes: Sequence[Mapping[str, Any]],
+    ) -> int: ...
+
+    def delete_book_quote(
+        self,
+        user_id: str,
+        record_id: int,
+        quote_id: int,
+    ) -> bool: ...
 
     def get_user_by_id(self, user_id: str) -> User | None: ...
 

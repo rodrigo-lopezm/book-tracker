@@ -26,6 +26,8 @@ export interface ImportExportSummary {
   sessionsRestored?: number;
   overridesRestored?: number;
   goalsRestored?: number;
+  shelvesRestored?: number;
+  quotesRestored?: number;
 }
 
 export interface ImportExportModalProps {
@@ -568,14 +570,23 @@ export function ImportExportModal({
       }
       setRestoreResult(result);
       setRestoreStep("done");
-      onImportCompleted({
+      const restoreSummary: ImportExportSummary = {
         imported: result.imported_books_count,
         updated: result.updated_books_count,
         enriched: 0,
         sessionsRestored: result.sessions_restored_count,
         overridesRestored: result.overrides_restored_count,
-        goalsRestored: result.goals_restored_count,
-      });
+      };
+      if (result.goals_restored_count !== undefined) {
+        restoreSummary.goalsRestored = result.goals_restored_count;
+      }
+      if (result.shelves_restored_count !== undefined) {
+        restoreSummary.shelvesRestored = result.shelves_restored_count;
+      }
+      if (result.quotes_restored_count !== undefined) {
+        restoreSummary.quotesRestored = result.quotes_restored_count;
+      }
+      onImportCompleted(restoreSummary);
     } catch (err) {
       if (
         !openRef.current ||
@@ -1439,8 +1450,9 @@ export function ImportExportModal({
                     Drop a Leafline JSON backup here
                   </h3>
                   <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md">
-                    Restores books, reading logs, notes, ratings, reading sessions, and edition
-                    overrides exported from Leafline. Up to 10 MiB.
+                    Restores books, reading logs, notes, ratings, custom shelves, lending history,
+                    favorite quotes, reading sessions, goals, and edition overrides exported from
+                    Leafline. Up to 10 MiB.
                   </p>
                   <input
                     ref={restoreFileInputRef}
@@ -1568,6 +1580,40 @@ export function ImportExportModal({
                         {(restorePreview.existing_goals_count ?? 0) > 0
                           ? ` (${restorePreview.existing_goals_count} already set — check "Update existing" to overwrite)`
                           : "."}
+                      </span>
+                    </div>
+                  )}
+
+                  {((restorePreview.total_shelves ?? 0) > 0 ||
+                    (restorePreview.total_quotes ?? 0) > 0) && (
+                    <div
+                      role="note"
+                      className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-surface dark:text-dark-on-surface flex items-center gap-gutter-xs"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary"
+                      >
+                        sell
+                      </span>
+                      <span>
+                        Includes{" "}
+                        {(restorePreview.total_shelves ?? 0) > 0 && (
+                          <>
+                            <strong>{restorePreview.total_shelves}</strong> custom{" "}
+                            {restorePreview.total_shelves === 1 ? "shelf" : "shelves"}
+                          </>
+                        )}
+                        {(restorePreview.total_shelves ?? 0) > 0 &&
+                          (restorePreview.total_quotes ?? 0) > 0 &&
+                          " and "}
+                        {(restorePreview.total_quotes ?? 0) > 0 && (
+                          <>
+                            <strong>{restorePreview.total_quotes}</strong> favorite{" "}
+                            {restorePreview.total_quotes === 1 ? "quote" : "quotes"}
+                          </>
+                        )}
+                        .
                       </span>
                     </div>
                   )}
@@ -1706,7 +1752,8 @@ export function ImportExportModal({
                       type="button"
                       disabled={
                         restorePreview.total_books - restorePreview.invalid_count <= 0 &&
-                        (restorePreview.total_goals ?? 0) <= 0
+                        (restorePreview.total_goals ?? 0) <= 0 &&
+                        (restorePreview.total_shelves ?? 0) <= 0
                       }
                       onClick={() => void handleStartRestore()}
                       className="inline-flex items-center gap-1.5 px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container dark:hover:bg-dark-primary-container dark:hover:text-dark-on-primary-container disabled:opacity-40 font-label text-label-md transition-colors duration-state-change"
@@ -1791,11 +1838,32 @@ export function ImportExportModal({
                     restoreResult.skipped_quota_count > 0 ||
                     restoreResult.invalid_count > 0 ||
                     (restoreResult.goals_restored_count ?? 0) > 0 ||
-                    (restoreResult.goals_skipped_count ?? 0) > 0) && (
+                    (restoreResult.goals_skipped_count ?? 0) > 0 ||
+                    (restoreResult.shelves_restored_count ?? 0) > 0 ||
+                    (restoreResult.quotes_restored_count ?? 0) > 0 ||
+                    (restoreResult.quotes_skipped_count ?? 0) > 0) && (
                     <div
                       role="note"
                       className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant flex flex-col gap-1"
                     >
+                      {(restoreResult.shelves_restored_count ?? 0) > 0 && (
+                        <span>
+                          Restored {restoreResult.shelves_restored_count} custom{" "}
+                          {restoreResult.shelves_restored_count === 1 ? "shelf" : "shelves"}.
+                        </span>
+                      )}
+                      {(restoreResult.quotes_restored_count ?? 0) > 0 && (
+                        <span>
+                          Restored {restoreResult.quotes_restored_count} favorite{" "}
+                          {restoreResult.quotes_restored_count === 1 ? "quote" : "quotes"}.
+                        </span>
+                      )}
+                      {(restoreResult.quotes_skipped_count ?? 0) > 0 && (
+                        <span>
+                          Skipped {restoreResult.quotes_skipped_count} already-present{" "}
+                          {restoreResult.quotes_skipped_count === 1 ? "quote" : "quotes"}.
+                        </span>
+                      )}
                       {(restoreResult.goals_restored_count ?? 0) > 0 && (
                         <span>
                           Restored {restoreResult.goals_restored_count} annual reading{" "}

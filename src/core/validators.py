@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from urllib.parse import urlsplit
 
 from src.core.models import (
@@ -7,6 +8,7 @@ from src.core.models import (
     LiteraryForm,
     OAuthProvider,
     ReadingStatus,
+    ShelfColor,
     UserRole,
     UserTier,
 )
@@ -567,4 +569,157 @@ def validate_reading_goal_fields(
         validate_target_books(target_books),
         validate_target_pages(target_pages),
         validate_target_listening_minutes(target_listening_minutes),
+    )
+
+
+VALID_SHELF_COLORS: tuple[ShelfColor, ...] = (
+    "sage",
+    "amber",
+    "terracotta",
+    "slate",
+    "plum",
+    "ocean",
+)
+MAX_SHELF_NAME_LENGTH = 60
+MAX_SHELF_SLUG_LENGTH = 80
+MAX_SHELVES_PER_USER = 100
+MAX_SHELVES_PER_BOOK = 50
+MAX_LENT_TO_LENGTH = 120
+MAX_QUOTE_TEXT_LENGTH = 2_000
+MAX_QUOTE_CHAPTER_LENGTH = 200
+MAX_QUOTE_NOTE_LENGTH = 1_000
+
+
+def validate_shelf_name(name: str) -> str:
+    if not isinstance(name, str):
+        raise ValueError("Shelf name must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise ValueError("Shelf name cannot contain control characters.")
+    cleaned = " ".join(name.split())
+    if not cleaned:
+        raise ValueError("Shelf name cannot be empty.")
+    if len(cleaned) > MAX_SHELF_NAME_LENGTH:
+        raise ValueError(f"Shelf name must be at most {MAX_SHELF_NAME_LENGTH} characters.")
+    return cleaned
+
+
+def slugify_shelf_name(name: str) -> str:
+    cleaned = validate_shelf_name(name)
+    ascii_norm = (
+        unicodedata.normalize("NFKD", cleaned).encode("ascii", "ignore").decode("ascii").lower()
+    )
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_norm).strip("-")
+    if not slug:
+        # Preserve non-Latin shelf names (e.g., Japanese, Greek, Cyrillic) deterministically.
+        unicode_norm = unicodedata.normalize("NFKC", cleaned).casefold()
+        slug = re.sub(r"[^\w]+", "-", unicode_norm, flags=re.UNICODE).strip("-_")
+    if not slug:
+        raise ValueError("Shelf name must include at least one letter or number.")
+    return slug[:MAX_SHELF_SLUG_LENGTH]
+
+
+def validate_shelf_color(color: str | None) -> ShelfColor | None:
+    if color is None:
+        return None
+    if not isinstance(color, str):
+        raise ValueError("Shelf color must be a string or None.")
+    cleaned = color.strip().lower()
+    if not cleaned:
+        return None
+    for valid_color in VALID_SHELF_COLORS:
+        if cleaned == valid_color:
+            return valid_color
+    allowed = ", ".join(VALID_SHELF_COLORS)
+    raise ValueError(f"Invalid shelf color {color!r}; expected one of: {allowed}.")
+
+
+def validate_lent_to(lent_to: str | None) -> str | None:
+    if lent_to is None:
+        return None
+    if not isinstance(lent_to, str):
+        raise ValueError("lent_to must be a string or None.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in lent_to):
+        raise ValueError("lent_to cannot contain control characters.")
+    cleaned = " ".join(lent_to.split())
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_LENT_TO_LENGTH:
+        raise ValueError(f"lent_to must be at most {MAX_LENT_TO_LENGTH} characters.")
+    return cleaned
+
+
+def validate_lent_date(lent_date: str | None) -> str | None:
+    if lent_date is None:
+        return None
+    if not isinstance(lent_date, str):
+        raise ValueError("lent_date must be a string in YYYY-MM-DD format or None.")
+    if not lent_date.strip():
+        return None
+    return validate_session_date(lent_date)
+
+
+def validate_quote_text(quote_text: str) -> str:
+    if not isinstance(quote_text, str):
+        raise ValueError("Quote text must be a string.")
+    cleaned = quote_text.replace("\x00", "").strip()
+    if not cleaned:
+        raise ValueError("Quote text cannot be empty.")
+    if len(cleaned) > MAX_QUOTE_TEXT_LENGTH:
+        raise ValueError(f"Quote text must be at most {MAX_QUOTE_TEXT_LENGTH:,} characters.")
+    return cleaned
+
+
+def validate_quote_page_number(page_number: int | None) -> int | None:
+    if page_number is None:
+        return None
+    if (
+        isinstance(page_number, bool)
+        or not isinstance(page_number, int)
+        or page_number <= 0
+        or page_number > MAX_PAGE_NUMBER
+    ):
+        raise ValueError(
+            f"Quote page number must be a positive integer up to {MAX_PAGE_NUMBER:,}, or None."
+        )
+    return page_number
+
+
+def validate_quote_chapter(chapter: str | None) -> str | None:
+    if chapter is None:
+        return None
+    if not isinstance(chapter, str):
+        raise ValueError("Quote chapter must be a string or None.")
+    cleaned = " ".join(chapter.replace("\x00", "").split())
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_QUOTE_CHAPTER_LENGTH:
+        raise ValueError(f"Quote chapter must be at most {MAX_QUOTE_CHAPTER_LENGTH} characters.")
+    return cleaned
+
+
+def validate_quote_note(note: str | None) -> str | None:
+    if note is None:
+        return None
+    if not isinstance(note, str):
+        raise ValueError("Quote note must be a string or None.")
+    cleaned = note.replace("\x00", "").strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_QUOTE_NOTE_LENGTH:
+        raise ValueError(f"Quote note must be at most {MAX_QUOTE_NOTE_LENGTH:,} characters.")
+    return cleaned
+
+
+def validate_book_quote_fields(
+    *,
+    quote_text: str,
+    page_number: int | None = None,
+    chapter: str | None = None,
+    note: str | None = None,
+) -> tuple[str, int | None, str | None, str | None]:
+    return (
+        validate_quote_text(quote_text),
+        validate_quote_page_number(page_number),
+        validate_quote_chapter(chapter),
+        validate_quote_note(note),
     )

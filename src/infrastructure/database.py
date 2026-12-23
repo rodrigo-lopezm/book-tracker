@@ -13,6 +13,7 @@ from src.core.errors import (
     LastAuthMethodError,
     OAuthAccountConflictError,
     ProviderUnavailableError,
+    ShelfAlreadyExistsError,
     UsernameAlreadyExistsError,
 )
 from src.core.interfaces import (
@@ -26,6 +27,7 @@ from src.core.interfaces import (
 from src.core.models import (
     Book,
     BookFormat,
+    BookQuote,
     CatalogSource,
     EditionOverride,
     LiteraryForm,
@@ -34,6 +36,8 @@ from src.core.models import (
     ReadingProgress,
     ReadingSession,
     ReadingStatus,
+    Shelf,
+    ShelfColor,
     User,
     UserBook,
     UserBookExportEntry,
@@ -61,14 +65,20 @@ from src.core.validators import (
     MAX_DB_ID,
     MAX_PAGE_NUMBER,
     MAX_PAGE_OFFSET,
+    MAX_SHELVES_PER_BOOK,
+    MAX_SHELVES_PER_USER,
     normalize_display_name,
     normalize_email,
     normalize_username,
+    slugify_shelf_name,
     validate_book_format,
+    validate_book_quote_fields,
     validate_catalog_source,
     validate_cover_url,
     validate_duration_minutes,
     validate_goal_year,
+    validate_lent_date,
+    validate_lent_to,
     validate_literary_form,
     validate_notes,
     validate_oauth_provider,
@@ -80,12 +90,14 @@ from src.core.validators import (
     validate_reading_session_fields,
     validate_reading_status,
     validate_rereads,
+    validate_shelf_color,
+    validate_shelf_name,
     validate_user_role,
     validate_user_tier,
 )
 
 DEFAULT_DATABASE_PATH = Path("data") / "books.db"
-_SQLITE_SCHEMA_VERSION = 4
+_SQLITE_SCHEMA_VERSION = 5
 
 _LITERARY_FORM_SQL_VALUES = (
     "'novel', 'short_stories', 'poetry', 'essay', 'drama', "
@@ -95,6 +107,7 @@ _BOOK_FORMAT_SQL_VALUES = "'paperback', 'hardcover', 'ebook', 'audiobook', 'othe
 _CATALOG_SOURCE_SQL_VALUES = "'open_library', 'google_books', 'manual'"
 _USER_ROLE_SQL_VALUES = "'user', 'admin'"
 _OAUTH_PROVIDER_SQL_VALUES = "'github', 'google'"
+_SHELF_COLOR_SQL_VALUES = "'sage', 'amber', 'terracotta', 'slate', 'plum', 'ocean'"
 
 _USER_BOOK_ORDER_BY: dict[tuple[str, str], str] = {
     ("title", "asc"): "books_catalog.title COLLATE NOCASE ASC, user_books.id ASC",
@@ -241,6 +254,8 @@ CREATE TABLE {table_name} (
     rereads INTEGER NOT NULL DEFAULT 0 CHECK (rereads >= 0),
     notes TEXT,
     read_date TEXT,
+    lent_to TEXT,
+    lent_date TEXT CHECK (lent_date IS NULL OR LENGTH(TRIM(lent_date)) = 10),
     UNIQUE(user_id, book_id)
 )
 """
@@ -376,6 +391,42 @@ CREATE TABLE IF NOT EXISTS reading_goals (
 CREATE INDEX IF NOT EXISTS idx_reading_goals_user_year
     ON reading_goals(user_id, year DESC);
 
+CREATE TABLE IF NOT EXISTS user_shelves (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL CHECK (LENGTH(TRIM(name)) > 0),
+    slug TEXT NOT NULL CHECK (LENGTH(TRIM(slug)) > 0),
+    color TEXT CHECK (color IS NULL OR color IN ({_SHELF_COLOR_SQL_VALUES})),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(user_id, slug)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_shelves_user_id
+    ON user_shelves(user_id);
+
+CREATE TABLE IF NOT EXISTS user_book_shelves (
+    user_book_id INTEGER NOT NULL REFERENCES user_books(id) ON DELETE CASCADE,
+    shelf_id INTEGER NOT NULL REFERENCES user_shelves(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_book_id, shelf_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_book_shelves_shelf_id
+    ON user_book_shelves(shelf_id);
+
+CREATE TABLE IF NOT EXISTS book_quotes (
+    id INTEGER PRIMARY KEY,
+    user_book_id INTEGER NOT NULL REFERENCES user_books(id) ON DELETE CASCADE,
+    quote_text TEXT NOT NULL CHECK (LENGTH(TRIM(quote_text)) > 0),
+    page_number INTEGER CHECK (page_number IS NULL OR page_number > 0),
+    chapter TEXT,
+    note TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_book_quotes_user_book_id
+    ON book_quotes(user_book_id, id DESC);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS books_catalog_fts
 USING fts5(title, content='books_catalog', content_rowid='id');
 
@@ -432,6 +483,27 @@ SELECT user_books.id AS user_book_id,
        user_books.rereads,
        user_books.notes,
        user_books.read_date,
+       user_books.lent_to,
+       user_books.lent_date,
+       (
+           SELECT json_group_array(
+               json_object(
+                   'id', s.id,
+                   'user_id', s.user_id,
+                   'name', s.name,
+                   'slug', s.slug,
+                   'color', s.color,
+                   'created_at', s.created_at
+               )
+           )
+           FROM (
+               SELECT us.id, us.user_id, us.name, us.slug, us.color, us.created_at
+               FROM user_book_shelves ubs
+               JOIN user_shelves us ON us.id = ubs.shelf_id
+               WHERE ubs.user_book_id = user_books.id
+               ORDER BY us.name COLLATE NOCASE ASC, us.id ASC
+           ) AS s
+       ) AS shelves_json,
        books_catalog.isbn,
        books_catalog.title,
        books_catalog.authors,
@@ -513,6 +585,17 @@ SELECT user_id,
        created_at,
        updated_at
 FROM reading_goals
+"""
+
+_BOOK_QUOTE_SELECT = """
+SELECT id,
+       user_book_id,
+       quote_text,
+       page_number,
+       chapter,
+       note,
+       created_at
+FROM book_quotes
 """
 
 _WORK_SELECT = """
@@ -656,6 +739,81 @@ def _work_from_row(row: sqlite3.Row | Mapping[str, Any], *, id_column: str = "id
     )
 
 
+def _decode_shelves(value: object) -> list[Shelf]:
+    if value is None:
+        return []
+    raw_items = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(raw_items, list):
+        return []
+    result: list[Shelf] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            continue
+        raw_id = item.get("id")
+        raw_name = item.get("name")
+        raw_slug = item.get("slug")
+        raw_user_id = item.get("user_id")
+        if raw_id is None or not isinstance(raw_name, str) or not isinstance(raw_slug, str):
+            continue
+        raw_color = item.get("color")
+        raw_created_at = item.get("created_at")
+        created_at = (
+            raw_created_at.isoformat()
+            if hasattr(raw_created_at, "isoformat")
+            else (str(raw_created_at) if raw_created_at is not None else None)
+        )
+        result.append(
+            Shelf(
+                id=int(raw_id),
+                user_id=str(raw_user_id or ""),
+                name=raw_name,
+                slug=raw_slug,
+                color=cast(ShelfColor | None, raw_color),
+                book_count=0,
+                created_at=created_at,
+            )
+        )
+    return result
+
+
+def _shelf_from_row(row: sqlite3.Row | Mapping[str, Any]) -> Shelf:
+    raw_created_at = _row_get(row, "created_at")
+    created_at = (
+        raw_created_at.isoformat()
+        if hasattr(raw_created_at, "isoformat")
+        else (str(raw_created_at) if raw_created_at is not None else None)
+    )
+    raw_count = _row_get(row, "book_count")
+    return Shelf(
+        id=int(row["id"]),
+        user_id=str(row["user_id"]),
+        name=str(row["name"]),
+        slug=str(row["slug"]),
+        color=cast(ShelfColor | None, _row_get(row, "color")),
+        book_count=int(raw_count) if raw_count is not None else 0,
+        created_at=created_at,
+    )
+
+
+def _book_quote_from_row(row: sqlite3.Row | Mapping[str, Any]) -> BookQuote:
+    raw_page = _row_get(row, "page_number")
+    raw_created_at = _row_get(row, "created_at")
+    created_at = (
+        raw_created_at.isoformat()
+        if hasattr(raw_created_at, "isoformat")
+        else (str(raw_created_at) if raw_created_at is not None else None)
+    )
+    return BookQuote(
+        id=int(row["id"]),
+        user_book_id=int(row["user_book_id"]),
+        quote_text=str(row["quote_text"]),
+        page_number=int(raw_page) if raw_page is not None else None,
+        chapter=_row_get(row, "chapter"),
+        note=_row_get(row, "note"),
+        created_at=created_at,
+    )
+
+
 def _user_book_from_row(row: sqlite3.Row | Mapping[str, Any]) -> UserBook:
     book = _book_from_row(row)
     raw_session_count = _row_get(row, "session_count")
@@ -686,6 +844,9 @@ def _user_book_from_row(row: sqlite3.Row | Mapping[str, Any]) -> UserBook:
         rereads=validate_rereads(row["rereads"]),
         notes=row["notes"],
         read_date=row["read_date"],
+        lent_to=_row_get(row, "lent_to"),
+        lent_date=_row_get(row, "lent_date"),
+        shelves=_decode_shelves(_row_get(row, "shelves_json")),
         progress=progress,
         has_user_override=bool(_row_get(row, "has_user_override", False)),
     )
@@ -1009,13 +1170,17 @@ def _validate_user_book_fields(
     rereads: int,
     notes: str | None,
     read_date: str | None,
-) -> tuple[str, ReadingStatus, int | None, int, str | None, str | None]:
+    lent_to: str | None = None,
+    lent_date: str | None = None,
+) -> tuple[str, ReadingStatus, int | None, int, str | None, str | None, str | None, str | None]:
     clean_user_id = _validate_user_id(user_id)
     validated_status = validate_reading_status(status)
     validated_rating = validate_rating(rating)
     validated_rereads = validate_rereads(rereads)
     clean_notes = validate_notes(notes)
     validated_read_date = validate_read_date(read_date)
+    clean_lent_to = validate_lent_to(lent_to)
+    clean_lent_date = validate_lent_date(lent_date) if clean_lent_to is not None else None
     return (
         clean_user_id,
         validated_status,
@@ -1023,6 +1188,8 @@ def _validate_user_book_fields(
         validated_rereads,
         clean_notes,
         validated_read_date,
+        clean_lent_to,
+        clean_lent_date,
     )
 
 
@@ -1034,6 +1201,8 @@ def _validate_user_book_patch_fields(
     rereads: int | _UnsetType = UNSET,
     notes: str | None | _UnsetType = UNSET,
     read_date: str | None | _UnsetType = UNSET,
+    lent_to: str | None | _UnsetType = UNSET,
+    lent_date: str | None | _UnsetType = UNSET,
 ) -> tuple[str, dict[str, Any]]:
     clean_user_id = _validate_user_id(user_id)
     updates: dict[str, Any] = {}
@@ -1047,6 +1216,16 @@ def _validate_user_book_patch_fields(
         updates["notes"] = validate_notes(notes)
     if not isinstance(read_date, _UnsetType):
         updates["read_date"] = validate_read_date(read_date)
+    if not isinstance(lent_to, _UnsetType):
+        clean_lent_to = validate_lent_to(lent_to)
+        updates["lent_to"] = clean_lent_to
+        if clean_lent_to is None:
+            updates["lent_date"] = None
+    if not isinstance(lent_date, _UnsetType):
+        if "lent_to" in updates and updates["lent_to"] is None:
+            updates["lent_date"] = None
+        else:
+            updates["lent_date"] = validate_lent_date(lent_date)
     return clean_user_id, updates
 
 
@@ -1317,6 +1496,18 @@ class SQLiteBookRepository:
                 )
 
         with self._connection:
+            user_books_columns = {
+                row["name"]
+                for row in self._connection.execute("PRAGMA table_info(user_books)").fetchall()
+            }
+            if "lent_to" not in user_books_columns:
+                self._connection.execute("ALTER TABLE user_books ADD COLUMN lent_to TEXT")
+            if "lent_date" not in user_books_columns:
+                self._connection.execute("ALTER TABLE user_books ADD COLUMN lent_date TEXT")
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_user_books_lent_to "
+                "ON user_books(user_id) WHERE lent_to IS NOT NULL"
+            )
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_books_catalog_work_id ON books_catalog(work_id)"
             )
@@ -1450,6 +1641,12 @@ class SQLiteBookRepository:
         )
 
     def _recreate_user_books_table(self, *, rescale_legacy_ratings: bool = False) -> None:
+        existing_cols = {
+            row["name"]
+            for row in self._connection.execute("PRAGMA table_info(user_books)").fetchall()
+        }
+        lent_to_expr = "lent_to" if "lent_to" in existing_cols else "NULL"
+        lent_date_expr = "lent_date" if "lent_date" in existing_cols else "NULL"
         self._connection.execute("DROP TABLE IF EXISTS user_books_new")
         self._connection.execute(_USER_BOOKS_TABLE_DDL.format(table_name="user_books_new"))
         rating_select = (
@@ -1460,7 +1657,8 @@ class SQLiteBookRepository:
         self._connection.execute(
             f"""
             INSERT INTO user_books_new (
-                id, user_id, book_id, status, rating, rereads, notes, read_date
+                id, user_id, book_id, status, rating, rereads, notes, read_date,
+                lent_to, lent_date
             )
             SELECT id,
                    TRIM(user_id),
@@ -1469,7 +1667,9 @@ class SQLiteBookRepository:
                    {rating_select},
                    rereads,
                    notes,
-                   read_date
+                   read_date,
+                   {lent_to_expr},
+                   {lent_date_expr}
             FROM user_books
             ORDER BY id ASC
             """
@@ -2089,6 +2289,8 @@ class SQLiteBookRepository:
         rereads: int = 0,
         notes: str | None = None,
         read_date: str | None = None,
+        lent_to: str | None = None,
+        lent_date: str | None = None,
     ) -> int:
         (
             clean_user_id,
@@ -2097,16 +2299,21 @@ class SQLiteBookRepository:
             validated_rereads,
             clean_notes,
             validated_read_date,
-        ) = _validate_user_book_fields(user_id, status, rating, rereads, notes, read_date)
+            clean_lent_to,
+            clean_lent_date,
+        ) = _validate_user_book_fields(
+            user_id, status, rating, rereads, notes, read_date, lent_to, lent_date
+        )
 
         with self._connection:
             self._ensure_user(clean_user_id)
             cursor = self._connection.execute(
                 """
                 INSERT INTO user_books (
-                    user_id, book_id, status, rating, rereads, notes, read_date
+                    user_id, book_id, status, rating, rereads, notes, read_date,
+                    lent_to, lent_date
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     clean_user_id,
@@ -2116,6 +2323,8 @@ class SQLiteBookRepository:
                     validated_rereads,
                     clean_notes,
                     validated_read_date,
+                    clean_lent_to,
+                    clean_lent_date,
                 ),
             )
 
@@ -2132,6 +2341,8 @@ class SQLiteBookRepository:
         rereads: int = 0,
         notes: str | None = None,
         read_date: str | None = None,
+        lent_to: str | None = None,
+        lent_date: str | None = None,
     ) -> int:
         (
             clean_user_id,
@@ -2140,22 +2351,29 @@ class SQLiteBookRepository:
             validated_rereads,
             clean_notes,
             validated_read_date,
-        ) = _validate_user_book_fields(user_id, status, rating, rereads, notes, read_date)
+            clean_lent_to,
+            clean_lent_date,
+        ) = _validate_user_book_fields(
+            user_id, status, rating, rereads, notes, read_date, lent_to, lent_date
+        )
 
         with self._connection:
             self._ensure_user(clean_user_id)
             self._connection.execute(
                 """
                 INSERT INTO user_books (
-                    user_id, book_id, status, rating, rereads, notes, read_date
+                    user_id, book_id, status, rating, rereads, notes, read_date,
+                    lent_to, lent_date
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id, book_id) DO UPDATE SET
                     status = excluded.status,
                     rating = excluded.rating,
                     rereads = excluded.rereads,
                     notes = excluded.notes,
-                    read_date = excluded.read_date
+                    read_date = excluded.read_date,
+                    lent_to = excluded.lent_to,
+                    lent_date = excluded.lent_date
                 """,
                 (
                     clean_user_id,
@@ -2165,6 +2383,8 @@ class SQLiteBookRepository:
                     validated_rereads,
                     clean_notes,
                     validated_read_date,
+                    clean_lent_to,
+                    clean_lent_date,
                 ),
             )
             row = self._connection.execute(
@@ -2219,6 +2439,8 @@ class SQLiteBookRepository:
         rereads: int = 0,
         notes: str | None = None,
         read_date: str | None = None,
+        lent_to: str | None = None,
+        lent_date: str | None = None,
     ) -> UserBook | None:
         (
             clean_user_id,
@@ -2227,7 +2449,11 @@ class SQLiteBookRepository:
             validated_rereads,
             clean_notes,
             validated_read_date,
-        ) = _validate_user_book_fields(user_id, status, rating, rereads, notes, read_date)
+            clean_lent_to,
+            clean_lent_date,
+        ) = _validate_user_book_fields(
+            user_id, status, rating, rereads, notes, read_date, lent_to, lent_date
+        )
         if not validate_isbn(isbn):
             return None
 
@@ -2240,7 +2466,9 @@ class SQLiteBookRepository:
                     rating = ?,
                     rereads = ?,
                     notes = ?,
-                    read_date = ?
+                    read_date = ?,
+                    lent_to = ?,
+                    lent_date = ?
                 WHERE user_id = ?
                   AND book_id = (SELECT id FROM books_catalog WHERE isbn = ?)
                 """,
@@ -2250,6 +2478,8 @@ class SQLiteBookRepository:
                     validated_rereads,
                     clean_notes,
                     validated_read_date,
+                    clean_lent_to,
+                    clean_lent_date,
                     clean_user_id,
                     canonical_isbn,
                 ),
@@ -2269,6 +2499,8 @@ class SQLiteBookRepository:
         rereads: int = 0,
         notes: str | None = None,
         read_date: str | None = None,
+        lent_to: str | None = None,
+        lent_date: str | None = None,
     ) -> UserBook | None:
         (
             clean_user_id,
@@ -2277,7 +2509,11 @@ class SQLiteBookRepository:
             validated_rereads,
             clean_notes,
             validated_read_date,
-        ) = _validate_user_book_fields(user_id, status, rating, rereads, notes, read_date)
+            clean_lent_to,
+            clean_lent_date,
+        ) = _validate_user_book_fields(
+            user_id, status, rating, rereads, notes, read_date, lent_to, lent_date
+        )
         if not _is_positive_id(record_id):
             return None
 
@@ -2289,7 +2525,9 @@ class SQLiteBookRepository:
                     rating = ?,
                     rereads = ?,
                     notes = ?,
-                    read_date = ?
+                    read_date = ?,
+                    lent_to = ?,
+                    lent_date = ?
                 WHERE user_id = ?
                   AND id = ?
                 """,
@@ -2299,6 +2537,8 @@ class SQLiteBookRepository:
                     validated_rereads,
                     clean_notes,
                     validated_read_date,
+                    clean_lent_to,
+                    clean_lent_date,
                     clean_user_id,
                     record_id,
                 ),
@@ -2318,6 +2558,8 @@ class SQLiteBookRepository:
         rereads: int | _UnsetType = UNSET,
         notes: str | None | _UnsetType = UNSET,
         read_date: str | None | _UnsetType = UNSET,
+        lent_to: str | None | _UnsetType = UNSET,
+        lent_date: str | None | _UnsetType = UNSET,
     ) -> UserBook | None:
         clean_user_id, updates = _validate_user_book_patch_fields(
             user_id,
@@ -2326,6 +2568,8 @@ class SQLiteBookRepository:
             rereads=rereads,
             notes=notes,
             read_date=read_date,
+            lent_to=lent_to,
+            lent_date=lent_date,
         )
         if not validate_isbn(isbn):
             return None
@@ -2361,6 +2605,8 @@ class SQLiteBookRepository:
         rereads: int | _UnsetType = UNSET,
         notes: str | None | _UnsetType = UNSET,
         read_date: str | None | _UnsetType = UNSET,
+        lent_to: str | None | _UnsetType = UNSET,
+        lent_date: str | None | _UnsetType = UNSET,
     ) -> UserBook | None:
         clean_user_id, updates = _validate_user_book_patch_fields(
             user_id,
@@ -2369,6 +2615,8 @@ class SQLiteBookRepository:
             rereads=rereads,
             notes=notes,
             read_date=read_date,
+            lent_to=lent_to,
+            lent_date=lent_date,
         )
         if not _is_positive_id(record_id):
             return None
@@ -2785,6 +3033,8 @@ class SQLiteBookRepository:
         language: str | None = None,
         literary_form: str | None = None,
         book_format: str | None = None,
+        shelf: str | None = None,
+        lent: bool | None = None,
         sort_by: str = "title",
         sort_dir: str = "asc",
         limit: int = DEFAULT_PAGE_LIMIT,
@@ -2874,6 +3124,23 @@ class SQLiteBookRepository:
             validated_format = validate_book_format(book_format)
             conditions.append("COALESCE(ubo.format, books_catalog.format) = ?")
             params.append(validated_format)
+
+        if shelf is not None and shelf.strip():
+            shelf_slug = shelf.strip().lower()
+            conditions.append(
+                "EXISTS ("
+                "SELECT 1 FROM user_book_shelves ubs "
+                "JOIN user_shelves us ON us.id = ubs.shelf_id "
+                "WHERE ubs.user_book_id = user_books.id "
+                "AND us.user_id = ? AND LOWER(us.slug) = ?"
+                ")"
+            )
+            params.extend([clean_user_id, shelf_slug])
+
+        if lent is True:
+            conditions.append("user_books.lent_to IS NOT NULL")
+        elif lent is False:
+            conditions.append("user_books.lent_to IS NULL")
 
         if impossible_match:
             return [], 0
@@ -4265,6 +4532,319 @@ class SQLiteBookRepository:
             )
             return cursor.rowcount > 0
 
+    def list_shelves(self, user_id: str) -> list[Shelf]:
+        clean_user_id = _validate_user_id(user_id)
+        rows = self._connection.execute(
+            """
+            SELECT us.id,
+                   us.user_id,
+                   us.name,
+                   us.slug,
+                   us.color,
+                   us.created_at,
+                   COUNT(ubs.user_book_id) AS book_count
+            FROM user_shelves us
+            LEFT JOIN user_book_shelves ubs ON ubs.shelf_id = us.id
+            WHERE us.user_id = ?
+            GROUP BY us.id
+            ORDER BY us.name COLLATE NOCASE ASC, us.id ASC
+            """,
+            (clean_user_id,),
+        ).fetchall()
+        return [_shelf_from_row(row) for row in rows]
+
+    def create_shelf(
+        self,
+        user_id: str,
+        *,
+        name: str,
+        color: str | None = None,
+    ) -> Shelf:
+        clean_user_id = _validate_user_id(user_id)
+        valid_name = validate_shelf_name(name)
+        slug = slugify_shelf_name(valid_name)
+        valid_color = validate_shelf_color(color)
+
+        with self._connection:
+            self._ensure_user(clean_user_id)
+            count_row = self._connection.execute(
+                "SELECT COUNT(*) AS cnt FROM user_shelves WHERE user_id = ?",
+                (clean_user_id,),
+            ).fetchone()
+            if count_row is not None and int(count_row["cnt"]) >= MAX_SHELVES_PER_USER:
+                raise ValueError(
+                    f"Maximum of {MAX_SHELVES_PER_USER} custom shelves per user reached."
+                )
+            try:
+                cursor = self._connection.execute(
+                    """
+                    INSERT INTO user_shelves (user_id, name, slug, color)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (clean_user_id, valid_name, slug, valid_color),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ShelfAlreadyExistsError(
+                    f"A shelf named {valid_name!r} already exists."
+                ) from exc
+            shelf_id = cursor.lastrowid
+            if shelf_id is None:
+                raise sqlite3.IntegrityError("Shelf insert did not return a row ID.")
+            row = self._connection.execute(
+                """
+                SELECT id, user_id, name, slug, color, created_at, 0 AS book_count
+                FROM user_shelves
+                WHERE id = ?
+                """,
+                (int(shelf_id),),
+            ).fetchone()
+        if row is None:
+            raise RuntimeError("Created shelf could not be reloaded.")
+        return _shelf_from_row(row)
+
+    def update_shelf(
+        self,
+        user_id: str,
+        shelf_id: int,
+        *,
+        name: str | _UnsetType = UNSET,
+        color: str | None | _UnsetType = UNSET,
+    ) -> Shelf | None:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(shelf_id):
+            return None
+
+        updates: dict[str, Any] = {}
+        if not isinstance(name, _UnsetType):
+            valid_name = validate_shelf_name(name)
+            updates["name"] = valid_name
+            updates["slug"] = slugify_shelf_name(valid_name)
+        if not isinstance(color, _UnsetType):
+            updates["color"] = validate_shelf_color(color)
+
+        with self._connection:
+            existing = self._connection.execute(
+                "SELECT id FROM user_shelves WHERE user_id = ? AND id = ?",
+                (clean_user_id, shelf_id),
+            ).fetchone()
+            if existing is None:
+                return None
+
+            if updates:
+                assignments = ", ".join(f"{col} = ?" for col in updates)
+                try:
+                    self._connection.execute(
+                        f"UPDATE user_shelves SET {assignments} WHERE user_id = ? AND id = ?",
+                        tuple([*updates.values(), clean_user_id, shelf_id]),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise ShelfAlreadyExistsError(
+                        "Another shelf with that name already exists."
+                    ) from exc
+
+            row = self._connection.execute(
+                """
+                SELECT us.id,
+                       us.user_id,
+                       us.name,
+                       us.slug,
+                       us.color,
+                       us.created_at,
+                       COUNT(ubs.user_book_id) AS book_count
+                FROM user_shelves us
+                LEFT JOIN user_book_shelves ubs ON ubs.shelf_id = us.id
+                WHERE us.user_id = ? AND us.id = ?
+                GROUP BY us.id
+                """,
+                (clean_user_id, shelf_id),
+            ).fetchone()
+        return _shelf_from_row(row) if row is not None else None
+
+    def delete_shelf(self, user_id: str, shelf_id: int) -> bool:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(shelf_id):
+            return False
+        with self._connection:
+            cursor = self._connection.execute(
+                "DELETE FROM user_shelves WHERE user_id = ? AND id = ?",
+                (clean_user_id, shelf_id),
+            )
+            return cursor.rowcount > 0
+
+    def set_user_book_shelves(
+        self,
+        user_id: str,
+        record_id: int,
+        shelf_ids: Sequence[int],
+    ) -> UserBook | None:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id):
+            return None
+
+        unique_ids: list[int] = []
+        seen: set[int] = set()
+        for raw_id in shelf_ids:
+            if not _is_positive_id(raw_id):
+                raise ValueError(f"Invalid shelf ID: {raw_id!r}.")
+            if raw_id not in seen:
+                seen.add(raw_id)
+                unique_ids.append(raw_id)
+        if len(unique_ids) > MAX_SHELVES_PER_BOOK:
+            raise ValueError(f"A book can belong to at most {MAX_SHELVES_PER_BOOK} shelves.")
+
+        with self._connection:
+            owner = self._connection.execute(
+                "SELECT id FROM user_books WHERE user_id = ? AND id = ?",
+                (clean_user_id, record_id),
+            ).fetchone()
+            if owner is None:
+                return None
+
+            if unique_ids:
+                placeholders = ", ".join("?" for _ in unique_ids)
+                owned_rows = self._connection.execute(
+                    f"SELECT id FROM user_shelves WHERE user_id = ? AND id IN ({placeholders})",
+                    tuple([clean_user_id, *unique_ids]),
+                ).fetchall()
+                owned_ids = {int(row["id"]) for row in owned_rows}
+                missing = [sid for sid in unique_ids if sid not in owned_ids]
+                if missing:
+                    raise ValueError(f"Unknown shelf ID(s): {missing}.")
+
+            self._connection.execute(
+                "DELETE FROM user_book_shelves WHERE user_book_id = ?",
+                (record_id,),
+            )
+            if unique_ids:
+                self._connection.executemany(
+                    "INSERT INTO user_book_shelves (user_book_id, shelf_id) VALUES (?, ?)",
+                    [(record_id, sid) for sid in unique_ids],
+                )
+        return self.get_user_book_by_id(clean_user_id, record_id)
+
+    def list_book_quotes(
+        self,
+        user_id: str,
+        record_id: int,
+    ) -> list[BookQuote] | None:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id):
+            return None
+        owner = self._connection.execute(
+            "SELECT id FROM user_books WHERE user_id = ? AND id = ?",
+            (clean_user_id, record_id),
+        ).fetchone()
+        if owner is None:
+            return None
+        rows = self._connection.execute(
+            f"{_BOOK_QUOTE_SELECT} WHERE user_book_id = ? ORDER BY id DESC",
+            (record_id,),
+        ).fetchall()
+        return [_book_quote_from_row(row) for row in rows]
+
+    def add_book_quote(
+        self,
+        user_id: str,
+        record_id: int,
+        *,
+        quote_text: str,
+        page_number: int | None = None,
+        chapter: str | None = None,
+        note: str | None = None,
+    ) -> BookQuote | None:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id):
+            return None
+        valid_text, valid_page, valid_chapter, valid_note = validate_book_quote_fields(
+            quote_text=quote_text,
+            page_number=page_number,
+            chapter=chapter,
+            note=note,
+        )
+        with self._connection:
+            owner = self._connection.execute(
+                "SELECT id FROM user_books WHERE user_id = ? AND id = ?",
+                (clean_user_id, record_id),
+            ).fetchone()
+            if owner is None:
+                return None
+            cursor = self._connection.execute(
+                """
+                INSERT INTO book_quotes (user_book_id, quote_text, page_number, chapter, note)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (record_id, valid_text, valid_page, valid_chapter, valid_note),
+            )
+            quote_id = cursor.lastrowid
+            if quote_id is None:
+                raise sqlite3.IntegrityError("Quote insert did not return a row ID.")
+            row = self._connection.execute(
+                f"{_BOOK_QUOTE_SELECT} WHERE id = ?",
+                (int(quote_id),),
+            ).fetchone()
+        if row is None:
+            raise RuntimeError("Saved quote could not be reloaded.")
+        return _book_quote_from_row(row)
+
+    def add_book_quotes_bulk(
+        self,
+        user_id: str,
+        record_id: int,
+        quotes: Sequence[Mapping[str, Any]],
+    ) -> int:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id) or not quotes:
+            return 0
+        validated_rows: list[tuple[int, str, int | None, str | None, str | None]] = []
+        for item in quotes:
+            valid_text, valid_page, valid_chapter, valid_note = validate_book_quote_fields(
+                quote_text=item["quote_text"],
+                page_number=item.get("page_number"),
+                chapter=item.get("chapter"),
+                note=item.get("note"),
+            )
+            validated_rows.append((record_id, valid_text, valid_page, valid_chapter, valid_note))
+        with self._connection:
+            owner = self._connection.execute(
+                "SELECT id FROM user_books WHERE user_id = ? AND id = ?",
+                (clean_user_id, record_id),
+            ).fetchone()
+            if owner is None:
+                return 0
+            self._connection.executemany(
+                """
+                INSERT INTO book_quotes (user_book_id, quote_text, page_number, chapter, note)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                validated_rows,
+            )
+        return len(validated_rows)
+
+    def delete_book_quote(
+        self,
+        user_id: str,
+        record_id: int,
+        quote_id: int,
+    ) -> bool:
+        clean_user_id = _validate_user_id(user_id)
+        if not _is_positive_id(record_id) or not _is_positive_id(quote_id):
+            return False
+        with self._connection:
+            cursor = self._connection.execute(
+                """
+                DELETE FROM book_quotes
+                WHERE id = ?
+                  AND user_book_id = ?
+                  AND EXISTS (
+                      SELECT 1 FROM user_books ub
+                      WHERE ub.id = book_quotes.user_book_id
+                        AND ub.user_id = ?
+                  )
+                """,
+                (quote_id, record_id, clean_user_id),
+            )
+            return cursor.rowcount > 0
+
     def export_user_data(self, user_id: str) -> UserDataExport | None:
         clean_user_id = _validate_user_id(user_id)
         user = self.get_user_by_id(clean_user_id)
@@ -4301,10 +4881,33 @@ class SQLiteBookRepository:
         ).fetchall()
         overrides = tuple(_edition_override_from_row(row) for row in override_rows)
         goals = tuple(self.list_reading_goals(clean_user_id))
+        shelves = tuple(self.list_shelves(clean_user_id))
+        quote_rows = self._connection.execute(
+            """
+            SELECT bq.id,
+                   bq.user_book_id,
+                   bq.quote_text,
+                   bq.page_number,
+                   bq.chapter,
+                   bq.note,
+                   bq.created_at
+            FROM book_quotes bq
+            JOIN user_books ub ON ub.id = bq.user_book_id
+            WHERE ub.user_id = ?
+            ORDER BY bq.id DESC
+            """,
+            (clean_user_id,),
+        ).fetchall()
+        quotes_by_record: dict[int, list[BookQuote]] = {}
+        for row in quote_rows:
+            quote = _book_quote_from_row(row)
+            quotes_by_record.setdefault(quote.user_book_id, []).append(quote)
+
         book_entries = tuple(
             UserBookExportEntry(
                 record=record,
                 sessions=tuple(sessions_by_record.get(record.id, ())),
+                quotes=tuple(quotes_by_record.get(record.id, ())),
             )
             for record in records
         )
@@ -4315,6 +4918,7 @@ class SQLiteBookRepository:
             books=book_entries,
             edition_overrides=overrides,
             reading_goals=goals,
+            shelves=shelves,
         )
 
     def delete_user_account(self, user_id: str) -> bool:

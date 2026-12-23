@@ -7,6 +7,8 @@ export interface LibraryFilters {
   format: BookFormat | "";
   literaryForm: LiteraryForm | "";
   status: ReadingStatus | "";
+  shelf: string;
+  lentOnly: boolean;
 }
 
 export const EMPTY_LIBRARY_FILTERS: LibraryFilters = {
@@ -16,6 +18,8 @@ export const EMPTY_LIBRARY_FILTERS: LibraryFilters = {
   format: "",
   literaryForm: "",
   status: "",
+  shelf: "",
+  lentOnly: false,
 };
 
 export function countActiveFilters(
@@ -31,5 +35,7 @@ export function countActiveFilters(
   if (filters.format) count += 1;
   if (filters.literaryForm) count += 1;
   if (showStatusFilter && filters.status) count += 1;
+  if (filters.shelf) count += 1;
+  if (filters.lentOnly) count += 1;
   return count;
 }
